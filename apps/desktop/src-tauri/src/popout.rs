@@ -111,31 +111,33 @@ pub const POPOUT_CORNER_RADIUS: f64 = 14.0;
 /// Gap between the tray icon / work-area edge and the popout, physical px.
 pub const POPOUT_GAP: f64 = 8.0;
 
-/// The popout's logical content heights, ADDITIVE over a measured base (map
-/// #168 M3's T3 pixel contract, re-measured 2026-08-26 when the Weekly-limit
-/// row joined and the Projected row left, and kept when the most used
-/// window's head replaced the Active block's, ADR-0142 §2): the BASE holds the
-/// ring head, two limit rows, Today and the two actions. Each limit row past
-/// two adds one 30px row plus its 1px gap, and one fewer takes one away: the
-/// readout's `popoutLimitRows` counts them, the ranked popout's Memberships or
-/// the one-Membership popout's 5-hour and weekly rows. A `<Model> limit` row —
-/// present exactly while the one-Membership reading carries a Model-scoped
-/// weekly limit, which the readout reports as `hasModelWindow` — adds a row
-/// too; the pending-only "Update available" row adds its 38.
+/// The popout's logical content heights, ADDITIVE over a base (map #168 M3's
+/// pixel contract, re-fixed for ADR-0163 §1's Figure): the BASE holds the
+/// 104px head, one row, Today and the Open and Quit buttons. Every block in
+/// globals.css's popout section has a whole-pixel height, so each line past
+/// one adds one 30px row, and none takes one away: the readout's
+/// `popoutLimitRows` counts them, the lines under the head, which never
+/// repeat its line (the ranked popout's next three Memberships and its
+/// `N more`, or the one-Membership popout's windows less the head's). A
+/// `<Model> limit` row — present exactly while the one-Membership reading
+/// carries a Model-scoped weekly limit that the head does not show, which the
+/// readout reports as `hasModelWindow` — adds a row too; the pending-only
+/// "Update available" row adds its 48.
 /// The BASE height is also what tauri.conf.json's `popout` window declares —
 /// a lib.rs contract test binds the two — and `toggle_popout` re-derives the
-/// height from the ambient module's state on every open, exactly where it
+/// height on every open from a readout it fetches then
+/// (`ambient::refresh_popout_sizing`, else the last poll's), exactly where it
 /// already re-asserts size against DPI drift. Every extra is a shell-side
 /// fact by design: the window is sized BEFORE it is shown (never resized by
 /// the webview — ADR-0050/0076), so a row's presence must be known here.
-pub const POPOUT_HEIGHT: f64 = 260.0;
-pub const POPOUT_LIMIT_ROW_HEIGHT: f64 = 31.0;
-pub const POPOUT_UPDATE_ROW_HEIGHT: f64 = 38.0;
-/// The limit rows the BASE holds.
-pub const POPOUT_BASE_LIMIT_ROWS: u32 = 2;
+pub const POPOUT_HEIGHT: f64 = 267.0;
+pub const POPOUT_LIMIT_ROW_HEIGHT: f64 = 30.0;
+pub const POPOUT_UPDATE_ROW_HEIGHT: f64 = 48.0;
+/// The lines under the head that the BASE holds.
+pub const POPOUT_BASE_LIMIT_ROWS: u32 = 1;
 
-/// Which height this open should re-assert: the base, its limit rows past or
-/// short of two, and each optional row that the renderer will draw. Named so
+/// Which height this open should re-assert: the base, its lines past or
+/// short of one, and each optional row that the renderer will draw. Named so
 /// the call site reads as the contract ("height follows the rows") rather
 /// than as arithmetic.
 pub fn popout_content_height(limit_rows: u32, model_row: bool, update_pending: bool) -> f64 {
@@ -549,44 +551,54 @@ mod tests {
 
     // --- popout_physical_size: the size is derived, never inherited ---
 
-    // tauri.conf.json's popout window: 236x256 logical (the T3 pixel
-    // contract's `A — leaf`). The lib.rs contract test is what pins these
-    // narrations to the real config; here they are just the numbers the story
-    // is told in.
+    // The popout window's sizes below are the numbers the story is told in
+    // (an earlier 236x256); the lib.rs contract test pins tauri.conf.json's
+    // real one to POPOUT_HEIGHT.
     #[test]
     fn content_height_is_additive_over_the_base() {
-        assert_eq!(popout_content_height(2, false, false), POPOUT_HEIGHT);
+        assert_eq!(popout_content_height(1, false, false), POPOUT_HEIGHT);
         assert_eq!(
-            popout_content_height(2, true, false),
+            popout_content_height(1, true, false),
             POPOUT_HEIGHT + POPOUT_LIMIT_ROW_HEIGHT
         );
         assert_eq!(
-            popout_content_height(2, false, true),
+            popout_content_height(1, false, true),
             POPOUT_HEIGHT + POPOUT_UPDATE_ROW_HEIGHT
         );
         assert_eq!(
-            popout_content_height(2, true, true),
+            popout_content_height(1, true, true),
             POPOUT_HEIGHT + POPOUT_LIMIT_ROW_HEIGHT + POPOUT_UPDATE_ROW_HEIGHT
         );
     }
 
     #[test]
     fn height_follows_the_limit_rows() {
-        // An Organization with no weekly limit: one row fewer than the base.
+        // A plan whose one window the head shows: no row, one fewer than the
+        // base.
         assert_eq!(
-            popout_content_height(1, false, false),
+            popout_content_height(0, false, false),
             POPOUT_HEIGHT - POPOUT_LIMIT_ROW_HEIGHT
         );
-        // The ranked popout's three Memberships: a row past the base.
+        // The ranked popout of three Memberships: two rows under the head.
         assert_eq!(
-            popout_content_height(3, false, false),
+            popout_content_height(2, false, false),
             POPOUT_HEIGHT + POPOUT_LIMIT_ROW_HEIGHT
         );
-        // Four rows and the `+N more` row: 5 × 31 in place of the base's 2.
+        // Three rows and the `N more` row: 4 × 30 in place of the base's 1.
         assert_eq!(
-            popout_content_height(5, false, true),
+            popout_content_height(4, false, true),
             POPOUT_HEIGHT + 3.0 * POPOUT_LIMIT_ROW_HEIGHT + POPOUT_UPDATE_ROW_HEIGHT
         );
+    }
+
+    #[test]
+    fn heights_are_the_whole_pixels_the_stylesheet_adds_up_to() {
+        // globals.css's popout blocks: 1 + 15 padding, the 104px head, the
+        // rows' 10px margin, Today's 43, the actions' 48, then 15 + 1. The
+        // guide's frames, captured at these heights, show any drift as a
+        // clipped or padded Popout.
+        assert_eq!(popout_content_height(0, false, false), 237.0);
+        assert_eq!(popout_content_height(4, false, true), 405.0);
     }
 
     const CONFIGURED: (f64, f64) = (236.0, 256.0);

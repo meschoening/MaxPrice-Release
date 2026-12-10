@@ -1,7 +1,9 @@
 import { useMemo } from "react";
-import type { AccountEntry, TrackedMembership } from "@maxprice/shared";
+import type { AccountEntry } from "@maxprice/shared";
+import type { ProviderMembership } from "@/lib/provider-scope-view";
 import { liveScopeMemberships, type SplitRule } from "@/lib/money-split";
 import { useAccounts } from "./use-organizations";
+import { useProviderChoice } from "./use-provider-choice";
 import { useScope } from "./use-scope";
 import { useSettings } from "./use-settings";
 
@@ -11,7 +13,7 @@ export type ScopeMemberships = {
   // while the Account filter shows; none on a one-Account install. The
   // default Scope's is the Home membership alone (its Unknown usage is no
   // Membership of its own here), so it counts one.
-  memberships: TrackedMembership[];
+  memberships: ProviderMembership[];
   // How the money tiles split (#637 D6).
   rule: SplitRule;
   // `/api/accounts`' list, undefined until it answers.
@@ -26,9 +28,10 @@ export function useScopeMemberships(): ScopeMemberships {
   const { data: settings } = useSettings();
   const { data } = useAccounts();
   const { selection } = useScope();
+  const choice = useProviderChoice((s) => s.provider);
   const accounts = data?.accounts;
   return useMemo(
-    () => ({ ...liveScopeMemberships(accounts, settings, selection), accounts }),
-    [settings, accounts, selection],
+    () => ({ ...liveScopeMemberships(accounts, settings, selection, choice), accounts }),
+    [settings, accounts, selection, choice],
   );
 }

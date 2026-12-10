@@ -51,6 +51,8 @@ export function targetSpec(target: CliTarget): TargetSpec {
 // UPDATE_CHANNEL alone and never looks the global up. Without it a compiled
 // binary would read MAXPRICE_TEST_UPDATE_CHANNEL at runtime, which
 // BUN_OPTIONS=--preload can set, and check and install from that channel.
+// The codex search's seam (src/codex-search.ts, #830) is folded away the same
+// way, so the binary searches the machine for `codex` and nothing else.
 export function compileArgv(
   entry: string,
   outfile: string,
@@ -63,6 +65,8 @@ export function compileArgv(
     `--target=${bunTarget}`,
     "--define",
     "MAXPRICE_TEST_UPDATE_CHANNEL=undefined",
+    "--define",
+    "MAXPRICE_TEST_CODEX_SEARCH=undefined",
     entry,
     "--outfile",
     outfile,

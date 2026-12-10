@@ -33,17 +33,15 @@
 import {
   effectiveScope,
   persistedScopeShown,
-  resolveScope,
+  type ProviderScopeState,
+  requestScope,
   scopeHeadOrganization,
   type AccountEntry,
-  type ResolvedScope,
   type ScopeHeadResponse,
   type ScopeSetting,
-  type ScopeState,
+  type ScopeTokens,
 } from "@maxprice/shared";
 import type { Presumption } from "./engine/presumption";
-
-export type { ScopeState } from "@maxprice/shared";
 
 // What the Scope resolves against, read live per request: the installed Home
 // membership and the two resolved tracked sets. While settings work queues,
@@ -52,26 +50,34 @@ export type { ScopeState } from "@maxprice/shared";
 // arrival can precede its queued installation by an entire rebuild, and reading
 // the requested Home would filter owner-less rows under a different Home from
 // the one that resolves them.
+// `openaiNow` is OpenAI's two sets, read only while the presumption holds a
+// ChatGPT Home membership (#826); omitted, no OpenAI half.
 export function createOrganizationScope(
   getPresumption: () => Presumption,
   trackedNow: () => ReadonlySet<string> | null,
   trackedAccountsNow: () => ReadonlySet<string> | null,
-): () => ScopeState {
-  return () => ({
-    home: getPresumption().selfHome,
-    trackedOrganizations: trackedNow(),
-    trackedAccounts: trackedAccountsNow(),
-  });
+  openaiNow?: () => { organizations: ReadonlySet<string>; accounts: ReadonlySet<string> },
+): () => ProviderScopeState {
+  return () => {
+    const presumption = getPresumption();
+    const openaiHome = presumption.openai.selfHome;
+    const openai = openaiHome !== null && openaiNow !== undefined ? openaiNow() : null;
+    return {
+      home: presumption.selfHome,
+      trackedOrganizations: trackedNow(),
+      trackedAccounts: trackedAccountsNow(),
+      ...(openai !== null && openaiHome !== null
+        ? {
+            openai: {
+              home: openaiHome,
+              trackedOrganizations: openai.organizations,
+              trackedAccounts: openai.accounts,
+            },
+          }
+        : {}),
+    };
+  };
 }
-
-// A request's raw Scope tokens: the repeated `account`, `organization` and
-// `membership` params, each possibly absent (`membership` optional for the
-// callers that name axes alone).
-export type ScopeTokens = {
-  account: readonly string[];
-  organization: readonly string[];
-  membership?: readonly string[];
-};
 
 // The persisted Scope (`Settings.scope`, #637) as the tokens a request with
 // the renderer's params for it carries (`scopeQueryParams`): none for the
@@ -122,11 +128,6 @@ export async function effectiveScopeTokens(
   return settingScopeTokens(effectivePersistedScope(setting, () => accounts));
 }
 
-// Resolve one request's tokens. `[]` on an axis is no narrowing.
-export function requestScope(tokens: ScopeTokens, state: ScopeState): ResolvedScope {
-  return resolveScope(tokens.account, tokens.organization, state, tokens.membership ?? []);
-}
-
 // The Organization the status's usage connection describes (#637): the
 // persisted Scope's head, by the app's own head rule (`SidecarApp.scopeHead`)
 // over the tokens a request carrying that Scope sends, so the status names
@@ -138,7 +139,7 @@ export function requestScope(tokens: ScopeTokens, state: ScopeState): ResolvedSc
 export function statusHeadOrganization(
   scopeHead: ((tokens: ScopeTokens) => ScopeHeadResponse) | null,
   setting: ScopeSetting | null,
-  state: ScopeState,
+  state: ProviderScopeState,
 ): string | null {
   const tokens = settingScopeTokens(setting);
   if (scopeHead !== null) return scopeHead(tokens).organizationUuid;

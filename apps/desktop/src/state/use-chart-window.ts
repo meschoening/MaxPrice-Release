@@ -7,6 +7,7 @@ import { useScope } from "./use-scope";
 import { useDaily } from "./use-daily";
 import { useMachineAxis } from "./use-machine-axis";
 import { useProjectAxis } from "./use-project-axis";
+import { useModelFilter } from "./use-model-filter";
 
 // The Live cost chart's daily-flat data slice, split out of `useLiveData` so the
 // chart's data source (`useChartSource`) can read the chart window WITHOUT
@@ -31,8 +32,8 @@ export function useChartWindow(): LiveChartSlice {
   const { params: scope } = useScope();
   // ADR-0062: closure-expanded across Repo identity before it reaches the wire.
   const projects = useProjectAxis().projectParams;
-  const models = useFilters((s) => s.models);
-  // ADR-0041 (M6): the rail's machine filter narrows the chart window too,
+  const models = useModelFilter();
+  // ADR-0041 (M6): the Machine filter narrows the chart window too,
   // alias-closure-expanded (empty when gated off — a hub-less client stays
   // byte-identical to pre-M6).
   const machineAxis = useMachineAxis();

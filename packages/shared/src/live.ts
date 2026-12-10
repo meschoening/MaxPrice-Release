@@ -5,6 +5,7 @@ import {
   usageOrganizationsSchema,
 } from "./usage-limits";
 import { hubConnectionSchema } from "./hub";
+import { chatgptMembershipStatusSchema, codexBinaryStatusSchema } from "./chatgpt-limits";
 
 // Wire contract for the Part 3 live data pipeline — the SSE channel the
 // sidecar pushes over (`GET /api/stream`) and the status snapshot endpoint
@@ -236,6 +237,20 @@ export const statusSnapshotSchema = z.object({
   // where the variable already decides (ADR-0122 §5). Optional, absent-means-
   // empty (the localArchiveDegraded channel below).
   unlistedConfigDirRoots: z.array(z.string()).optional(),
+  // The Codex homes the sidecar reads (ADR-0153 §7), in order, present only
+  // while ChatGPT is a Tracked provider, so a Claude-only status's bytes never
+  // move (#827).
+  codexHomes: z.array(z.string()).optional(),
+  // The `codex` binary the app-server read starts (ADR-0152 §5, #830): found
+  // and new enough, found but older than 0.154.0, or none. Present only
+  // while ChatGPT is a Tracked provider on a host that reads (the Headless
+  // client), from its first read on.
+  codexBinary: codexBinaryStatusSchema.optional(),
+  // `$CODEX_HOME` from the sidecar's environment, when it is a directory that
+  // the settings file's `codexPaths` leaves out (ADR-0153 §7, as #679 flags an
+  // unlisted `CLAUDE_CONFIG_DIR`). Absent with no variable, no `codexPaths`
+  // key (the variable then decides), or while ChatGPT is excluded.
+  unlistedCodexHome: z.string().optional(),
   engineVersion: z.string(),
   hasData: z.boolean(),
   // Pricing provenance (ADR-0053), replacing `pricingFreshAt`.
@@ -349,6 +364,14 @@ export const statusSnapshotSchema = z.object({
   // than to a bar frozen at 0% that says the boot is wedged when it is fine.
   // Absent is the ONE input that makes the renderer draw no bar at all.
   bootProgress: bootProgressSchema.optional(),
+  // The Tracked ChatGPT Memberships' limits (#829, ADR-0152 §4, ADR-0154):
+  // the newest of each item from either reader, ChatGPT's Home membership
+  // first, then by Account and Organization. Present only while ChatGPT is a
+  // Tracked provider, so a Claude-only install's status is byte-identical to
+  // one before ChatGPT was read; the Desktop client, whose host caps OpenAI
+  // (ADR-0155's amendment), never carries it. `maxprice live` and `maxprice
+  // status` print it, and `status --json` carries it as the route's answer.
+  chatgpt: z.array(chatgptMembershipStatusSchema).optional(),
 });
 
 export type UsageEvent = z.infer<typeof usageEventSchema>;

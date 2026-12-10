@@ -13,12 +13,12 @@ import { SETTINGS_SECTIONS, settingsSectionId, type SettingsSectionKey } from ".
 // the results group and order, and which one Enter takes. `finder.tsx` renders
 // it and carries out each result's action.
 //
-// The haystack is the sessions and projects of the rail's Date range (#665:
-// "Follow the rail") under every tracked Membership, never narrowed by
-// the rail's Project, Model or Machine filters or the Account filter
-// (`finder.tsx`'s query): a finder that could only find what those filters
-// already show would miss the one thing it is for. Following the range keeps
-// a picked project on the Projects page it opens.
+// The haystack is every session and project of all time (ADR-0159 §4) under
+// every tracked Membership, never narrowed by Filters' Project, Model or
+// Machine filters or the Account filter (`finder.tsx`'s query): a finder that
+// could only find what those filters already show would miss the one thing
+// it is for. So a session carries its whole cost and a project its cost over
+// all time (ADR-0162 §6).
 
 export const SESSION_CAP = 8;
 export const PROJECT_CAP = 5;
@@ -65,17 +65,19 @@ export interface FinderSetting {
   keywords: readonly string[];
 }
 
-// Where Settings' sections render: the five that hide on some platforms or
+// Where Settings' sections render: the six that hide on some platforms or
 // states (`Settings.tsx`).
 export interface SettingsAvailability {
   background: boolean;
   autostart: boolean;
-  mac: boolean;
   // Unattributed usage: past one Membership to assign to
   // (`useUnattributedShown`, #639).
   unattributed: boolean;
-  // Home membership: past one Account (`accountsView`'s `home`, #621).
+  // Home membership: past one Account of a tracked Provider (`accountsView`'s
+  // `home`, #621).
   homeMembership: boolean;
+  // Data's Codex rows: while ChatGPT is a Tracked provider (ADR-0168 §3).
+  chatgpt: boolean;
 }
 
 // The ⌘K words a section answers to beyond its title.
@@ -86,20 +88,26 @@ const SECTION_KEYWORDS: Partial<Record<SettingsSectionKey, readonly string[]>> =
   // Organizations live on the Claude section's cards, Home on its select.
   homeMembership: ["home", "account", "organization"],
   claude: ["account", "organization", "session key", "connect", "reconnect", "label"],
+  chatgpt: ["codex", "openai", "workspace", "track", "codex login"],
+  codexPaths: ["codex home", "codex_home"],
+  codex: ["codex binary", "app-server"],
   gateways: ["cliproxyapi", "management key"],
   // The Owner-less review's words before #639, and the Unknown tag's query.
   unattributedUsage: [UNKNOWN_QUERY, "owner-less", "assign"],
   appInfo: ["version", "user guide"],
+  timeFormat: ["24-hour", "12-hour", "am/pm", "clock"],
+  appearance: ["theme", "dark", "light", "black", "classic"],
+  darkTheme: ["theme", "black", "classic"],
 };
 
-// Whether a section renders here: the five `Settings.tsx` hides on some
-// platforms or states. Every other section always renders.
+// Whether a setting renders here: the six rows and Containers Settings
+// hides on some platforms or states. Every other one always renders.
 function sectionShown(key: SettingsSectionKey, at: SettingsAvailability): boolean {
   if (key === "background") return at.background;
   if (key === "autostart") return at.autostart;
-  if (key === "transparency") return at.mac;
   if (key === "unattributedUsage") return at.unattributed;
   if (key === "homeMembership") return at.homeMembership;
+  if (key === "codexPaths" || key === "codex") return at.chatgpt;
   return true;
 }
 
@@ -254,11 +262,12 @@ export function enterTarget(hits: readonly FinderHit[], active: number): FinderH
   return hits[active] ?? hits[0] ?? null;
 }
 
-// A session the finder opens may sit outside the rail's Scope, Model and
-// Machine filters, since the finder ignores them; filtered, its page would
-// read "no recorded usage events" (#640 Sol S1). So the finder opens it with
-// this param, and the session page then reads every tracked Membership with
-// no Model or Machine filter. In the URL, so a reload keeps it.
+// A session the finder opens may sit outside the Scope and the Model and
+// Machine filters set in Filters, since the finder ignores them; filtered,
+// its page would read "no recorded usage events" (#640 Sol S1). So the
+// finder opens it with this param, and the session page then reads every
+// tracked Membership with no Model or Machine filter. In the URL, so a reload
+// keeps it.
 export const UNFILTERED_PARAM = "unfiltered";
 
 export function finderSessionPath(sessionId: string): string {

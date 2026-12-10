@@ -141,6 +141,16 @@ export async function setTrayTone(tone: TrayTone): Promise<void> {
   await invoke("set_tray_tone", { tone });
 }
 
+// The hub Popout's shape (ADR-0163 §2): how many rows it lists under its
+// headline and whether Restart hub stands above the actions. The shell sizes
+// the popout window by it before each show, since the window is never resized
+// by the webview (ADR-0050, ADR-0076). A write on every change, a no-op
+// outside Tauri, and a rejection the caller logs, like the tooltip.
+export async function setPopoutShape(rows: number, restart: boolean): Promise<void> {
+  if (!insideTauri()) return;
+  await invoke("set_popout_shape", { rows, restart });
+}
+
 // The popout's three actions (ADR-0050). Restart hub (ADR-0112 §6) is below. All window manipulation lives in
 // Rust — these are one-shot commands, no-ops outside Tauri like the tooltip.
 // open_main_window hides the popout and shows the console in ONE command so

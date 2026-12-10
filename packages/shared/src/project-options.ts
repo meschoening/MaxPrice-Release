@@ -3,7 +3,7 @@ import type { IdentityIndex } from "./project-identity-index";
 import { deriveProjectName, deriveProjectPath } from "./project-path";
 import type { ProjectRow } from "./projects";
 
-// The sidebar's Project filter options.
+// The options of Filters' Projects list.
 //
 // One option per PROJECT: worktrees fold into their repository (ADR-0061), and
 // checkouts sharing a Repo identity fold into one group (ADR-0062) — the menu

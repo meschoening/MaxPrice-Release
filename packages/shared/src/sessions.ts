@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { modelBreakdownSchema } from "./models";
+import { OPENAI_PROVIDER } from "./provider";
 
 // The `/api/sessions` wire shape — the response the usage engine's sessions
 // aggregator produces. Each row carries `sessionId`, `projectPath` (the slug
@@ -71,6 +72,12 @@ const sessionRowSchema = z.object({
   // record and no Email record as far as rows can tell; an Email record
   // without a Login record names no evidence a row keeps (D6).
   gatewaySignature: z.literal(true).optional(),
+  // ADR-0156 §6, ADR-0158 §2: the session's Provider, ABSENT for a Claude
+  // session and `"openai"` for a Codex one, whose `sessionId` is its root
+  // thread's id. Part of the session's identity: a Codex session and a Claude
+  // one sharing an id are two rows. A consumer reads an absent `provider` as
+  // Claude, so a Claude-only install's rows never change.
+  provider: z.literal(OPENAI_PROVIDER).optional(),
 });
 
 export const sessionsResponseSchema = z.object({

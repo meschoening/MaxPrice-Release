@@ -1,12 +1,20 @@
 import { createHash } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { z } from "zod";
+import type { FleetReplicaStore } from "@maxprice/usage-core";
 import {
+  excludedProviders,
+  fleetRowKey,
   fleetDedupKey,
   forgetRowRef,
+  forgetSessionRef,
+  OPENAI_PROVIDER,
+  providerOf,
+  sessionPairKey,
   type ForgetRequestSession,
   type ForgetRowRef,
   type ForgetSessionRef,
+  type Provider,
 } from "@maxprice/shared";
 import type { ExcludedRow } from "./engine/store";
 import type { FleetForgetResult } from "./fleet";
@@ -116,8 +124,115 @@ import type { FleetForgetResult } from "./fleet";
 // Live evidence is dropped when the marker was rekeyed or reset (the whole
 // repair of the new classification covers it), and a row is dropped when the
 // live store no longer excludes its key.
+//
+// Since #827 the classification has an outermost level, the Provider
+// (ADR-0153 §1, §3), and the marker (version 5) is keyed by the resolved
+// Tracked providers too: `providers`, the sorted list. A ChatGPT Account or
+// workspace exclusion needs nothing new: the store lists a Codex thread's
+// pair with its Provider (`provider: "openai"`), whose done-list key
+// (`pairKey`, `sessionPairKey`) never meets a Claude pair's, and every
+// Claude pair's key is what it always was. Excluding a Provider is the
+// PROVIDER HALF, which runs on every run whether or not either tracked set
+// excludes anything. Every Provider not tracked is an Excluded provider, and
+// this machine's own rows of it go: every Local archive line of it (all of
+// them own) and, on the Hub, this machine's own pairs of it, whole. The
+// archive part first persists the pairs it found as owed to the Hub
+// (`providerHubOwed`), then removes the lines without barring a pair, so
+// tracking the Provider again re-reads what its logs still hold, and is done
+// (`providerArchiveDone`). The Hub part runs only against a Hub known by URL
+// and epoch (#515): the owed pairs, with this machine's own pairs of an
+// Excluded provider the replica holds at that epoch, forgotten whole with
+// their Provider (losslessly: the archive part is done), and it is done per
+// Hub target as `hubDone` is (`providerHubDone`): a different URL or epoch
+// redoes it from that Hub's replica. No rebuild: the store drops an Excluded
+// provider's rows at the door. Another machine's rows are never named, since
+// a forget is scoped to its caller. On a machine that has never tracked
+// ChatGPT, OpenAI is excluded, and the half finds no Codex line and no own
+// Codex pair: it sends nothing and rewrites nothing once its first run has
+// recorded it done.
+//
+// A v4 marker is MIGRATED as a v3 one was (#631): it knew no Provider level,
+// so the Provider set resolved at the run that reads it is taken as its key,
+// its done lists are kept, and its Provider half is not done, so it runs
+// once. On a Claude-only machine it finds nothing and sends nothing. A
+// different Provider set rekeys the marker, wiping everything, as a
+// different tracked set does, and `reset()` wipes it too.
+//
+// The marker is keyed by OpenAI's resolved sets as well (`openaiTracked`,
+// `openaiTrackedAccounts`, sorted): the workspaces and ChatGPT Accounts its
+// rows are admitted under, both empty while ChatGPT is excluded or has no
+// Home membership. ChatGPT's ids sit in the same settings lists as Claude's,
+// but Claude's resolved sets are null on a machine with no Claude Home (a
+// Codex-only machine), so they alone cannot see a ChatGPT exclusion there.
+// For the same reason the "nothing excluded" skip holds only while OpenAI is
+// not tracked: a tracked ChatGPT always excludes what its sets leave out. On
+// a Claude-only machine both are empty and never move, so its key and its
+// skip are what they were; a v4 marker takes them as resolved at the run that
+// reads it.
+
+const markerPairSchema = z.object({
+  projectSlug: z.string(),
+  sessionId: z.string(),
+  provider: z.literal(OPENAI_PROVIDER).optional(),
+});
+
+// The Provider fields' values on a machine that tracks Anthropic alone and
+// owes nothing of another Provider (#827). The file leaves out each field at
+// its default, so such a machine's marker is no larger than v4's was: the
+// Desktop client's Storage figures do not move on this map.
+const PROVIDER_FIELD_DEFAULTS = {
+  providers: ["anthropic"],
+  openaiTracked: [],
+  openaiTrackedAccounts: [],
+  providerArchiveDone: false,
+  providerHubOwed: [],
+  providerHubDone: false,
+} as const;
 
 const markerSchema = z.object({
+  version: z.literal(5),
+  tracked: z.array(z.string()),
+  trackedAccounts: z.array(z.string()).nullable(),
+  providers: z.array(z.string()).default([...PROVIDER_FIELD_DEFAULTS.providers]),
+  openaiTracked: z.array(z.string()).default([]),
+  openaiTrackedAccounts: z.array(z.string()).default([]),
+  hubTarget: z.string().nullable(),
+  hubEpoch: z.string().nullable(),
+  archiveDone: z.array(z.string()),
+  hubDone: z.array(z.string()),
+  dormant: z.string(),
+  dormantHubDone: z.array(z.string()),
+  providerArchiveDone: z.boolean().default(false),
+  providerHubOwed: z.array(markerPairSchema).default([]),
+  providerHubDone: z.boolean().default(false),
+});
+type Marker = z.infer<typeof markerSchema>;
+type MarkerPair = z.infer<typeof markerPairSchema>;
+
+// The marker as the file holds it: every Provider field at its default left
+// out (`PROVIDER_FIELD_DEFAULTS`), which the schema reads back.
+function markerBody(marker: Marker): Record<string, unknown> {
+  const body: Record<string, unknown> = { ...marker };
+  for (const [field, value] of Object.entries(PROVIDER_FIELD_DEFAULTS)) {
+    if (Bun.deepEquals(body[field], value)) delete body[field];
+  }
+  return body;
+}
+
+// The key's outer half (#827): the Tracked providers and OpenAI's resolved
+// sets, each sorted.
+type ProviderKey = Pick<Marker, "providers" | "openaiTracked" | "openaiTrackedAccounts">;
+
+function sameProviderKey(a: ProviderKey, b: ProviderKey): boolean {
+  return (
+    sameKey(a.providers, b.providers) &&
+    sameKey(a.openaiTracked, b.openaiTracked) &&
+    sameKey(a.openaiTrackedAccounts, b.openaiTrackedAccounts)
+  );
+}
+
+// #631's marker (version 4), keyed by the Organizations and the Accounts.
+const markerV4Schema = z.object({
   version: z.literal(4),
   tracked: z.array(z.string()),
   trackedAccounts: z.array(z.string()).nullable(),
@@ -128,7 +243,7 @@ const markerSchema = z.object({
   dormant: z.string(),
   dormantHubDone: z.array(z.string()),
 });
-type Marker = z.infer<typeof markerSchema>;
+type MarkerV4 = z.infer<typeof markerV4Schema>;
 
 // v0.9.2's marker (version 3, #276/#311/#515), keyed by the Organizations alone.
 const markerV3Schema = z.object({
@@ -153,21 +268,28 @@ const markerV2Schema = z.object({
   hubDone: z.array(z.string()),
 });
 
-// The on-disk document as a v4 marker, or null when it is none of the three
-// versions. `migrated` is true for a v2 or v3 body: the file must be
+// The on-disk document as a v5 marker, or null when it is none of the four
+// versions. `migrated` is true for a v2, v3 or v4 body: the file must be
 // rewritten even when the comparison keeps everything. An older body takes
 // `trackedAccounts`, the Account set resolved at the run that reads it, as its
 // own key (see the header): it excluded no Account, so its done lists hold
-// under whichever set this machine now resolves.
+// under whichever set this machine now resolves. Likewise it takes the
+// Provider key resolved now, with its Provider half not done (#827).
 function parseMarker(
   raw: unknown,
   trackedAccounts: string[] | null,
+  providerKey: ProviderKey,
 ): { data: Marker; migrated: boolean } | null {
-  const v4 = markerSchema.safeParse(raw);
-  if (v4.success) return { data: v4.data, migrated: false };
+  const v5 = markerSchema.safeParse(raw);
+  if (v5.success) return { data: v5.data, migrated: false };
+  const v4 = markerV4Schema.safeParse(raw);
+  if (v4.success) return { data: fromV4(v4.data, providerKey), migrated: true };
   const v3 = markerV3Schema.safeParse(raw);
   if (v3.success) {
-    return { data: { ...v3.data, version: 4, trackedAccounts }, migrated: true };
+    return {
+      data: fromV4({ ...v3.data, version: 4, trackedAccounts }, providerKey),
+      migrated: true,
+    };
   }
   const v2 = markerV2Schema.safeParse(raw);
   if (!v2.success) return null;
@@ -179,7 +301,22 @@ function parseMarker(
     archiveDone,
     hubDone,
   });
-  return { data: { ...v3Body, version: 4, trackedAccounts }, migrated: true };
+  return {
+    data: fromV4({ ...v3Body, version: 4, trackedAccounts }, providerKey),
+    migrated: true,
+  };
+}
+
+// A v4 body as v5: keyed by `providerKey`, with its Provider half still to run.
+function fromV4(v4: MarkerV4, providerKey: ProviderKey): Marker {
+  return {
+    ...v4,
+    version: 5,
+    ...providerKey,
+    providerArchiveDone: false,
+    providerHubOwed: [],
+    providerHubDone: false,
+  };
 }
 
 const DEFAULT_RETRY_MS = 300_000;
@@ -193,6 +330,9 @@ const OK_NOTHING: FleetForgetResult = {
 };
 
 const trackedKey = (set: ReadonlySet<string>): string[] => [...set].sort();
+
+// The Provider half of the key: the resolved Tracked providers, sorted.
+const providersKey = (providers: readonly Provider[]): string[] => [...providers].sort();
 
 // The Account half of the key: sorted, or null for no Account excluded. A
 // non-null set may be empty (a Home membership whose Account is unknown and an
@@ -224,6 +364,29 @@ export function dormantDigest(ids: ReadonlySet<string>): string {
 // (e.g. an unsupported endpoint) is permanent, retried only on a later run.
 function transient(result: Extract<FleetForgetResult, { ok: false }>): boolean {
   return result.reason === "unavailable" || result.reason === "busy" || result.retryable === true;
+}
+
+// This machine's own pairs of the named Providers in a Fleet replica, each with
+// its Provider (#827): what a Hub at `epoch` may hold of them, as far as the
+// replica knows. Null while the replica cannot answer for that Hub: it holds
+// another epoch's archive, or has not finished seeding. A detached replica
+// (sharing on, replica off) answers none: the owed pairs are all there is.
+export function replicaProviderPairs(
+  replica: FleetReplicaStore | null,
+  machineId: string,
+  providers: readonly Provider[],
+  epoch: string,
+): ForgetSessionRef[] | null {
+  if (replica === null) return [];
+  if (replica.epoch() !== epoch || !replica.seeded()) return null;
+  const pairs = new Map<string, ForgetSessionRef>();
+  for (const record of replica.records()) {
+    if (record.machineId !== machineId) continue;
+    if (!providers.includes(providerOf(record))) continue;
+    const key = sessionPairKey(record.projectSlug, record.sessionId, record.provider);
+    if (!pairs.has(key)) pairs.set(key, forgetSessionRef(record));
+  }
+  return [...pairs.values()];
 }
 
 export type OrganizationRepairDeps = {
@@ -280,6 +443,34 @@ export type OrganizationRepairDeps = {
     rows: readonly ForgetRequestSession[],
     target: string,
   ) => Promise<FleetForgetResult>;
+  // #827 (ADR-0153 §3): the Provider half. The resolved Tracked providers,
+  // the key's outermost part; the Local archive's pairs of the named
+  // Providers' lines, each with its Provider (null while the archive has never
+  // loaded); the removal of every such line, barring nothing; this machine's
+  // own pairs of the named Providers in the Fleet replica, at the Hub epoch
+  // named, or null while the replica cannot answer for that epoch (it holds
+  // another, or has not finished seeding); and the Hub forget of whole pairs,
+  // which leaves the Local archive alone.
+  trackedProviders: () => readonly Provider[];
+  // The Providers this host can track (`bootSidecar`'s `providers`): both,
+  // on the Desktop and the Headless client alike since #801. Only these can
+  // have been tracked here, so only these are repaired when excluded; on a
+  // host that names Anthropic alone OpenAI never is, and the half reads and
+  // writes nothing.
+  trackableProviders: () => readonly Provider[];
+  // OpenAI's resolved sets (`codex.scopeSets()`), empty while ChatGPT is
+  // excluded or has no Home membership: the key's other outer part.
+  openaiSets: () => { organizations: ReadonlySet<string>; accounts: ReadonlySet<string> };
+  archiveProviderPairs: (providers: readonly Provider[]) => ForgetSessionRef[] | null;
+  forgetProvidersFromLocalArchive: (providers: readonly Provider[]) => Promise<void>;
+  replicaProviderPairs: (
+    providers: readonly Provider[],
+    epoch: string,
+  ) => ForgetSessionRef[] | null;
+  forgetProviderOnHub: (
+    sessions: readonly ForgetSessionRef[],
+    target: string,
+  ) => Promise<FleetForgetResult>;
   // Injectable publication boundary for marker concurrency tests.
   renameMarker?: (from: string, to: string) => Promise<void>;
   retryMs?: number;
@@ -311,8 +502,11 @@ export type OrganizationRepair = {
   stop: () => void;
 };
 
+// A pair's done-list key: a Claude pair's is what it always was, so the lists
+// every earlier marker wrote still match; a Codex pair's names its Provider
+// (ADR-0155 §13) and never meets a Claude pair's.
 function pairKey(s: ForgetSessionRef): string {
-  return `${s.projectSlug}\u0000${s.sessionId}`;
+  return sessionPairKey(s.projectSlug, s.sessionId, s.provider);
 }
 
 // Live evidence waiting for a run (#777), by `pairKey`: whether a store listed
@@ -353,7 +547,7 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
     let entry = into.get(key);
     if (entry === undefined) {
       entry = {
-        pair: { projectSlug: pair.projectSlug, sessionId: pair.sessionId },
+        pair: forgetSessionRef(pair),
         listed: false,
         doneOn: null,
         rows: new Map(),
@@ -394,31 +588,60 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
   function freshMarker(
     tracked: string[],
     trackedAccounts: string[] | null,
+    providerKey: ProviderKey,
     dormant: string,
     hubTarget: string | null,
     hubEpoch: string | null,
   ): Marker {
     return {
-      version: 4,
+      version: 5,
       tracked,
       trackedAccounts,
+      ...providerKey,
       hubTarget,
       hubEpoch,
       archiveDone: [],
       hubDone: [],
       dormant,
       dormantHubDone: [],
+      providerArchiveDone: false,
+      providerHubOwed: [],
+      providerHubDone: false,
     };
   }
 
+  // The Hub forgets a marker owes that still stand under `providerKey` (#827):
+  // a rekey or a reset wipes every done list, but a pair owed of a Provider
+  // that is still Excluded is an obligation, not progress. Its lines have
+  // left the Local archive already, so with the replica detached the marker
+  // is its only record, and dropping it would leave this machine's rows on
+  // the Hub for good. Owing a pair twice costs an empty deletion (ADR-0100).
+  function stillOwed(owed: readonly MarkerPair[], providerKey: ProviderKey): MarkerPair[] {
+    const excluded = excludedProviders(providerKey.providers as Provider[]).filter((provider) =>
+      deps.trackableProviders().includes(provider),
+    );
+    return owed.filter((pair) => excluded.includes(providerOf(pair)));
+  }
+
+  // The Hub forgets the file owes, or none when it holds no v5 marker.
+  async function owedOnDisk(): Promise<MarkerPair[]> {
+    try {
+      const parsed = markerSchema.safeParse(JSON.parse(await readFile(deps.markerPath, "utf8")));
+      return parsed.success ? parsed.data.providerHubOwed : [];
+    } catch {
+      return [];
+    }
+  }
+
   // `persistNow` is true when a REAL, readable marker exists for a different
-  // tracked set, tracked Account set or dormant set (a rekey) — never for an
-  // absent or corrupt file, which carries no prior classification to wipe — or
-  // when the file is a v0.7.1 or v0.9.2 marker, which is rewritten as v4
-  // whatever the comparison keeps (#368, #631).
+  // tracked set, tracked Account set, Provider key or dormant set (a rekey) —
+  // never for an absent or corrupt file, which carries no prior classification
+  // to wipe — or when the file is a v0.7.1, v0.9.2 or v4 marker, which is
+  // rewritten as v5 whatever the comparison keeps (#368, #631, #827).
   async function loadMarker(
     tracked: string[],
     trackedAccounts: string[] | null,
+    providerKey: ProviderKey,
     dormant: string,
     hubTarget: string | null,
     hubEpoch: string | null,
@@ -427,12 +650,14 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
       const parsed = parseMarker(
         JSON.parse(await readFile(deps.markerPath, "utf8")),
         trackedAccounts,
+        providerKey,
       );
       if (parsed !== null) {
         const { data, migrated } = parsed;
         if (
           sameKey(data.tracked, tracked) &&
-          sameAccountsKey(data.trackedAccounts, trackedAccounts)
+          sameAccountsKey(data.trackedAccounts, trackedAccounts) &&
+          sameProviderKey(data, providerKey)
         ) {
           // #515: an unknown epoch at the marker's own URL judges nothing, so
           // the marker keeps its epoch and lists; the Hub halves skip this run.
@@ -451,13 +676,18 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
               hubDone: sameHub ? data.hubDone : [],
               dormant,
               dormantHubDone: sameHub && sameDormant ? data.dormantHubDone : [],
+              // #827: the Provider half's Hub part is per Hub target too.
+              providerHubDone: sameHub && data.providerHubDone,
             },
             persistNow: migrated || !sameDormant,
             rekeyed: false,
           };
         }
         return {
-          marker: freshMarker(tracked, trackedAccounts, dormant, hubTarget, hubEpoch),
+          marker: {
+            ...freshMarker(tracked, trackedAccounts, providerKey, dormant, hubTarget, hubEpoch),
+            providerHubOwed: stillOwed(data.providerHubOwed, providerKey),
+          },
           persistNow: true,
           rekeyed: true,
         };
@@ -466,7 +696,7 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
       // Absent or unreadable: nothing has been repaired under this tracked set.
     }
     return {
-      marker: freshMarker(tracked, trackedAccounts, dormant, hubTarget, hubEpoch),
+      marker: freshMarker(tracked, trackedAccounts, providerKey, dormant, hubTarget, hubEpoch),
       persistNow: false,
       rekeyed: false,
     };
@@ -474,7 +704,7 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
 
   async function saveMarker(marker: Marker): Promise<void> {
     const tmp = `${deps.markerPath}.tmp`;
-    await writeFile(tmp, JSON.stringify(marker));
+    await writeFile(tmp, JSON.stringify(markerBody(marker)));
     await (deps.renameMarker ?? rename)(tmp, deps.markerPath);
   }
 
@@ -483,9 +713,10 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
   // and the run's own completions are safe to lose: re-forgetting a session
   // already gone is an empty deletion (ADR-0100), so the next run simply
   // repairs the whole classification again.
-  async function persist(marker: Marker, generation: number): Promise<void> {
-    if (generation !== markerGeneration) return;
+  async function persist(marker: Marker, generation: number): Promise<boolean> {
+    if (generation !== markerGeneration) return false;
     await saveMarker(marker);
+    return true;
   }
 
   function armRetry(): void {
@@ -509,6 +740,12 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
     // Home, so the empty array can never collide with a real one.
     const trackedKeyArr = tracked === null ? [] : trackedKey(tracked);
     const accountsKeyArr = trackedAccountsKey(deps.trackedAccounts());
+    const openai = deps.openaiSets();
+    const providerKey: ProviderKey = {
+      providers: providersKey(deps.trackedProviders()),
+      openaiTracked: trackedKey(openai.organizations),
+      openaiTrackedAccounts: trackedKey(openai.accounts),
+    };
     const dormant = dormantDigest(deps.dormantSessions());
     const hubTarget = deps.hubTarget()?.replace(/\/+$/, "") ?? null;
     const hubEpoch = hubTarget === null ? null : deps.hubEpoch(hubTarget);
@@ -519,14 +756,24 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
     live = new Map();
     const { marker, persistNow, rekeyed } =
       generation === diskGeneration
-        ? await loadMarker(trackedKeyArr, accountsKeyArr, dormant, hubTarget, hubEpoch)
+        ? await loadMarker(trackedKeyArr, accountsKeyArr, providerKey, dormant, hubTarget, hubEpoch)
         : // A reset has been called whose wipe has not landed yet (or failed):
           // the file still carries the done lists it discarded. Start from an
           // empty marker instead of reading them — the wipe, when it lands,
           // only ever wipes, so nothing this run writes is trusted more than
           // it should be.
           {
-            marker: freshMarker(trackedKeyArr, accountsKeyArr, dormant, hubTarget, hubEpoch),
+            marker: {
+              ...freshMarker(
+                trackedKeyArr,
+                accountsKeyArr,
+                providerKey,
+                dormant,
+                hubTarget,
+                hubEpoch,
+              ),
+              providerHubOwed: stillOwed(await owedOnDisk(), providerKey),
+            },
             persistNow: false,
             rekeyed: true,
           };
@@ -537,28 +784,35 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
       // return early, so a set that is excluded, re-tracked, and excluded
       // again (or cleared to null and restored, or asserted, cleared and
       // asserted again) can never meet a done list the prior exclusion wrote
-      // under the same key. A migrated v0.7.1 or v0.9.2 marker (#368, #631) is
-      // persisted here too, as the v4 body its comparison produced.
+      // under the same key. A migrated v0.7.1, v0.9.2 or v4 marker (#368,
+      // #631, #827) is persisted here too, as the v5 body its comparison
+      // produced.
       await persist(marker, generation);
     }
-    if (tracked === null && accountsKeyArr === null) {
-      // Nothing is excluded on either level, so nothing is dormant either: no
-      // forget, no rebuild — just the rekey above, if any. Live evidence is
-      // moot too.
-      disarmRetry();
-      return;
-    }
+    // Nothing is excluded on either of Claude's tracked levels, and ChatGPT
+    // is not tracked, so its sets admit no row to exclude (#827): nothing is
+    // dormant either, the evidence and dormant halves have nothing to forget
+    // and no rebuild to run, and live evidence is moot. A tracked ChatGPT
+    // always excludes what its sets leave out, Claude Home or not. The
+    // Provider half still runs: an Excluded provider is excluded whatever the
+    // inner sets say.
+    const nothingExcluded =
+      tracked === null &&
+      accountsKeyArr === null &&
+      !providerKey.providers.includes(OPENAI_PROVIDER);
     // #777: live evidence a rekey or a reset outdates is the whole repair's.
     // What this pass does not serve goes back on the queue (`finally`).
-    const owed = rekeyed ? new Map<string, LivePair>() : taken;
+    const owed = rekeyed || nothingExcluded ? new Map<string, LivePair>() : taken;
     try {
       await runHalves(owed, {
         generation,
         trackedKeyArr,
         accountsKeyArr,
+        providerKey,
         dormant,
         hubTarget,
         hubKnown,
+        nothingExcluded,
         marker,
       });
     } finally {
@@ -572,26 +826,46 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
       generation: number;
       trackedKeyArr: string[];
       accountsKeyArr: string[] | null;
+      providerKey: ProviderKey;
       dormant: string;
       hubTarget: string | null;
       hubKnown: boolean;
+      nothingExcluded: boolean;
       marker: Marker;
     },
   ): Promise<void> {
-    const { generation, trackedKeyArr, accountsKeyArr, dormant, hubTarget, hubKnown, marker } = ctx;
+    const {
+      generation,
+      trackedKeyArr,
+      accountsKeyArr,
+      providerKey,
+      dormant,
+      hubTarget,
+      hubKnown,
+      nothingExcluded,
+      marker,
+    } = ctx;
     const archiveDone = new Set(marker.archiveDone);
     const hubDone = new Set(marker.hubDone);
     const dormantHubDone = new Set(marker.dormantHubDone);
+    // #827: the Provider half's progress.
+    let providerArchiveDone = marker.providerArchiveDone;
+    const providerHubOwed = new Map(marker.providerHubOwed.map((s) => [pairKey(s), s]));
+    let providerHubDone = marker.providerHubDone;
     const snapshot = (): Marker => ({
-      version: 4,
+      version: 5,
       tracked: trackedKeyArr,
       trackedAccounts: accountsKeyArr,
+      ...providerKey,
       hubTarget,
       hubEpoch: marker.hubEpoch,
       archiveDone: [...archiveDone],
       hubDone: [...hubDone],
       dormant,
       dormantHubDone: [...dormantHubDone],
+      providerArchiveDone,
+      providerHubOwed: [...providerHubOwed.values()],
+      providerHubDone,
     });
     let changed = false;
     let hubPending = false;
@@ -605,7 +879,7 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
 
     // 1. The evidence half (#276). An empty list no longer returns: the
     //    dormant half below must run whether or not anything is foreign.
-    const sessions = deps.foreignSessions();
+    const sessions = nothingExcluded ? [] : deps.foreignSessions();
     if (sessions.length === 0) owed.clear();
     if (sessions.length > 0) {
       // 1a. Live evidence's Local archive half (#777, ADR-0149 §2): every
@@ -742,7 +1016,7 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
             .map((ref) => ({
               ...ref,
               rows: (ref.rows ?? []).filter((row) =>
-                deps.isExcludedKey(fleetDedupKey(row.messageId, row.requestId)),
+                deps.isExcludedKey(fleetDedupKey(row.messageId, row.requestId, row.provider)),
               ),
             }))
             .filter((ref) => ref.rows.length > 0);
@@ -820,7 +1094,7 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
     //    pair the evidence half finished on an EARLIER run is not skipped:
     //    that forget's resync re-pushed the owner-less rows a later assertion
     //    made dormant, so only this half can take them off the Hub.
-    if (hubTarget !== null) {
+    if (hubTarget !== null && !nothingExcluded) {
       const pending = deps
         .dormantPairs()
         .filter((s) => !dormantHubDone.has(pairKey(s)) && !evidenceAttempted.has(pairKey(s)));
@@ -839,6 +1113,92 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
           console.warn(
             `[sidecar] organization repair: dormant hub forget deferred (${result.reason}: ${result.detail})`,
           );
+        }
+      }
+    }
+
+    // 3. The Provider half (#827, ADR-0153 §3): this machine's own rows of
+    //    every Excluded provider, out of the Local archive and off the Hub.
+    //    With every Provider tracked there is none: nothing is owed either,
+    //    since a key that tracks every Provider is a rekey from any that did
+    //    not, so the half is skipped and writes nothing.
+    const excluded = excludedProviders(providerKey.providers as Provider[]).filter((provider) =>
+      deps.trackableProviders().includes(provider),
+    );
+    if (excluded.length > 0 && !providerArchiveDone) {
+      // 3a. The Local archive: every line of an Excluded provider is this
+      //     machine's own. Its pairs are owed to the Hub, so they are
+      //     persisted before the lines go: once the archive no longer holds
+      //     them, the marker is the only record of what the Hub may still
+      //     hold. A pair owed anew undoes the Hub part on every Hub.
+      const pairs = deps.archiveProviderPairs(excluded);
+      if (pairs === null) {
+        // The archive has never loaded, so it holds nothing this half can
+        // read now. Its own sweep retries the open, which seeds no line of an
+        // Excluded provider into the store, and the next run (a boot, a
+        // connect, a settings change) removes them.
+        console.warn(
+          "[sidecar] organization repair: provider archive forget deferred (the local archive is not loaded)",
+        );
+      } else {
+        let added = false;
+        for (const pair of pairs) {
+          if (providerHubOwed.has(pairKey(pair))) continue;
+          providerHubOwed.set(pairKey(pair), forgetSessionRef(pair));
+          added = true;
+        }
+        // A reset that landed meanwhile discards this run's writes, the
+        // owed pairs among them (#827): the lines stay, so the run after it
+        // reads them again and owes them under its own marker.
+        let owedWritten = true;
+        if (added) {
+          providerHubDone = false;
+          owedWritten = await persist(snapshot(), generation);
+        }
+        if (owedWritten) {
+          try {
+            if (pairs.length > 0) await deps.forgetProvidersFromLocalArchive(excluded);
+            providerArchiveDone = true;
+            changed = true;
+          } catch (err: unknown) {
+            hubPending = true;
+            console.warn("[sidecar] organization repair: provider archive forget failed:", err);
+          }
+        }
+      }
+    }
+    // 3b. The Hub: the owed pairs and the replica's own pairs of an Excluded
+    //     provider, whole, with their Provider. A Hub of another URL or epoch
+    //     has its own replica to read, so it is done again from that.
+    if (excluded.length > 0 && hubTarget !== null && !providerHubDone) {
+      const epoch = marker.hubEpoch;
+      if (!hubKnown || epoch === null) {
+        // #515: done is recorded against a Hub known by its epoch.
+        hubPending = true;
+      } else {
+        const fromReplica = deps.replicaProviderPairs(excluded, epoch);
+        if (fromReplica === null) {
+          hubPending = true;
+          console.warn(
+            "[sidecar] organization repair: provider hub forget deferred (the replica has not caught up with the hub)",
+          );
+        } else {
+          const pending = new Map(providerHubOwed);
+          for (const pair of fromReplica) pending.set(pairKey(pair), forgetSessionRef(pair));
+          const result =
+            pending.size === 0
+              ? OK_NOTHING
+              : await deps.forgetProviderOnHub([...pending.values()], hubTarget);
+          if (result.ok) {
+            providerHubDone = true;
+            providerHubOwed.clear();
+            changed = true;
+          } else {
+            if (transient(result)) hubPending = true;
+            console.warn(
+              `[sidecar] organization repair: provider hub forget deferred (${result.reason}: ${result.detail})`,
+            );
+          }
         }
       }
     }
@@ -894,15 +1254,23 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
         // Earlier runs have settled; later runs wait for this wipe to publish.
         const tracked = deps.trackedOrganizations();
         const hubTarget = deps.hubTarget()?.replace(/\/+$/, "") ?? null;
-        await saveMarker(
-          freshMarker(
+        const openai = deps.openaiSets();
+        const providerKey = {
+          providers: providersKey(deps.trackedProviders()),
+          openaiTracked: trackedKey(openai.organizations),
+          openaiTrackedAccounts: trackedKey(openai.accounts),
+        };
+        await saveMarker({
+          ...freshMarker(
             tracked === null ? [] : trackedKey(tracked),
             trackedAccountsKey(deps.trackedAccounts()),
+            providerKey,
             dormantDigest(deps.dormantSessions()),
             hubTarget,
             hubTarget === null ? null : deps.hubEpoch(hubTarget),
           ),
-        );
+          providerHubOwed: stillOwed(await owedOnDisk(), providerKey),
+        });
         diskGeneration = generation;
       } catch (err: unknown) {
         // Never rejects: the settings driver awaits this in place of a repair.
@@ -920,8 +1288,7 @@ export function createOrganizationRepair(deps: OrganizationRepairDeps): Organiza
     run,
     reclassify: ({ listed, evicted }) => {
       for (const pair of listed) livePair(pair).listed = true;
-      for (const row of evicted)
-        addRow(livePair(row), fleetDedupKey(row.messageId, row.requestId), row);
+      for (const row of evicted) addRow(livePair(row), fleetRowKey(row), row);
       return run();
     },
     reset,

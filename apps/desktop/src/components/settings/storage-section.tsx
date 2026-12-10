@@ -19,6 +19,7 @@ import {
   unavailableSegments,
 } from "@/lib/storage-view";
 import { cn } from "@/lib/utils";
+import { StateLine, TryAgain } from "@/components/state-lines";
 
 // Settings › Storage › Disk usage — the facts half (map #124, ticket #133).
 // Ported from the Storage mock's variant C (`framed`); the mocks are history
@@ -84,12 +85,11 @@ function BarSegment({
   );
 }
 
-// The dwell popover itself. Portalled to `document.body` because every glass
-// surface above it declares `backdrop-filter`, and a backdrop-filtered ancestor
-// becomes the containing block for `position: fixed` descendants — rendered in
-// place, this would be positioned against the Storage panel rather than the
-// viewport, and `placeNotePopover`'s viewport clamps would be measuring the
-// wrong box.
+// The dwell popover itself. Portalled to `document.body` so no ancestor can
+// become the containing block for its `position: fixed` (a transform, filter
+// or backdrop-filter on any surface above it would) — rendered in place, it
+// could be positioned against the Storage panel rather than the viewport,
+// and `placeNotePopover`'s viewport clamps would be measuring the wrong box.
 function NotePopover({
   anchor,
   label,
@@ -225,13 +225,11 @@ function StorageReportView({ report }: { report: StorageReport }): React.ReactEl
   return (
     <div className="st">
       {archiveDegraded ? (
-        <div className="inset warn self-stretch">
-          <p className="lead">
-            The local archive can&apos;t be written — new usage isn&apos;t being made durable.
-            History still shows, but anything Claude Code cleans up meanwhile won&apos;t be
-            recoverable. Check disk space and permissions; the app retries automatically.
-          </p>
-        </div>
+        <StateLine
+          tone="warn"
+          title="The local archive can’t be written"
+          reason="New usage isn’t being made durable. History still shows, but anything Claude Code cleans up meanwhile won’t be recoverable. Check disk space and permissions; the app retries automatically."
+        />
       ) : null}
 
       {/* The corpus context line — ABOVE the bar and never a segment: it is
@@ -287,10 +285,11 @@ function StorageReportView({ report }: { report: StorageReport }): React.ReactEl
       </div>
 
       {unavailable[0] === undefined ? null : (
-        <div className="inset warn" style={{ marginTop: 4 }}>
-          <p className="lead">{STORAGE_COPY.barIncompleteLead}</p>
-          <p>{STORAGE_COPY.barIncomplete(unavailable[0])}</p>
-        </div>
+        <StateLine
+          tone="warn"
+          title={STORAGE_COPY.barIncompleteLead}
+          reason={STORAGE_COPY.barIncomplete(unavailable[0])}
+        />
       )}
 
       <div className="st-legend">
@@ -357,11 +356,11 @@ function StorageReportView({ report }: { report: StorageReport }): React.ReactEl
 }
 
 export function StorageSection(): React.ReactElement {
-  const { data, isPending, error } = useStorage();
+  const { data, isPending, error, refetch } = useStorage();
 
   // The walk is ~0.4s over a live corpus, so the section has a real loading
-  // beat. Flat tint blocks pulsing at the system cadence, never a frosted
-  // shimmer (the T6 skeleton rule).
+  // beat. Flat tint blocks pulsing at the system cadence, never a shimmer
+  // (the T6 skeleton rule).
   if (isPending) {
     return (
       <div className="skel w-full">
@@ -375,10 +374,12 @@ export function StorageSection(): React.ReactElement {
 
   if (error) {
     return (
-      <div className="inset danger" role="alert">
-        <p className="lead">Couldn&rsquo;t measure disk usage.</p>
-        <p>{error.message}</p>
-      </div>
+      <StateLine
+        tone="bad"
+        title="Couldn’t measure disk usage."
+        reason={error.message}
+        action={<TryAgain onClick={() => void refetch()} />}
+      />
     );
   }
 

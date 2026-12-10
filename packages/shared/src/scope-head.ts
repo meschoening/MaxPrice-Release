@@ -29,7 +29,8 @@ import type { HomeMembership } from "./settings";
 //      can be headed by no other: every candidate lies in it, and with none
 //      stage 3 names it too. Settings alone tell all three
 //      (`settledHeadOrganization`), so the renderer answers them without
-//      asking: every Scope the topbar's Organization scope chip writes is one.
+//      asking: every Scope the topbar's Organization scope chip (retired,
+//      ADR-0162) wrote was one.
 //   2. Otherwise the first candidate by `compareHeadCandidates` heads: one
 //      with rows before one without, so a surface never shows an empty
 //      Membership beside the one holding the usage, ties to

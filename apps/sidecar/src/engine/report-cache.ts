@@ -1,6 +1,7 @@
 import { activePricingSnapshot } from "@maxprice/shared";
 import type {
   CostMode,
+  ProviderScopeAxes,
   DailyByMachineResponse,
   DailyByProjectResponse,
   DailyResponse,
@@ -28,7 +29,7 @@ import type { ProjectBucket } from "./projects";
 import { assembleProjects, foldProjectEvent } from "./projects";
 import { isInstantBound } from "./range";
 import type { SessionBucket } from "./sessions";
-import { assembleSessions, foldSessionEvent } from "./sessions";
+import { assembleSessions, foldSessionEvent, sessionBucketKey } from "./sessions";
 import type { EventStore, StoreChange, StoredEvent } from "./store";
 import { compileAxisMatcher } from "./store";
 import { defaultTimeZone } from "./timezone";
@@ -286,6 +287,10 @@ export type ReportFilters = {
   // omitted when the Scope is named by its axes, `[]` matching no row. A KEY
   // axis: a pair-scoped answer never serves an axis-scoped one, or the reverse.
   memberships?: readonly string[] | null;
+  // OpenAI's own share of a Scope spanning both Providers (store.ts's
+  // `openai`, #826): omitted, a Codex row is matched by the axes above;
+  // `null`, by none. A KEY axis.
+  openai?: ProviderScopeAxes | null;
 };
 
 // The date window a `daily` query may carry: `YYYYMMDD` local dates in the
@@ -368,6 +373,8 @@ type Canon = {
   unknownAccount: boolean;
   // Sorted and deduplicated; null is no Membership list (axes alone).
   memberships: string[] | null;
+  // OpenAI's share, its axes sorted and deduplicated; undefined is none (#826).
+  openai: ProviderScopeAxes | null | undefined;
   since?: string;
   until?: string;
   // The by-machine nesting flag — rides along like the window fields: only
@@ -392,6 +399,14 @@ function canonicalize(
       q.memberships === undefined || q.memberships === null
         ? null
         : [...new Set(q.memberships)].sort(),
+    openai:
+      q.openai === undefined || q.openai === null
+        ? q.openai
+        : {
+            organizations: [...new Set(q.openai.organizations)].sort(),
+            accounts: [...new Set(q.openai.accounts)].sort(),
+            unknownAccount: q.openai.accounts.length > 0 && q.openai.unknownAccount,
+          },
     since: q.since,
     until: q.until,
     includeProjects: q.includeProjects,
@@ -419,6 +434,8 @@ function familyKey(c: Canon, extra?: string): string {
     c.accounts,
     c.unknownAccount,
     c.memberships,
+    // Absent from a Claude-only key, so its bytes are what they were.
+    ...(c.openai === undefined ? [] : [c.openai]),
   ]);
   return extra === undefined ? base : `${base}|${extra}`;
 }
@@ -584,7 +601,7 @@ export function createReportCache(opts: {
     // bucket at all (the fold would drop it anyway — see foldSessionEvent).
     // `localDate` is memoized per (zone, timestamp), so this is cheap on the
     // partition pass's repeats.
-    bucketOf: (e, q) => (localDate(e.timestamp, q.timeZone) === null ? null : e.sessionId),
+    bucketOf: (e, q) => (localDate(e.timestamp, q.timeZone) === null ? null : sessionBucketKey(e)),
     beginRefold: (q) => {
       // Fresh tmp map per refold — NEVER a retained acc (module header:
       // REFOLDS BUILD A FRESH ACCUMULATOR).
@@ -911,6 +928,7 @@ export function createReportCache(opts: {
           accounts: c.accounts,
           unknownAccount: c.unknownAccount,
           memberships: c.memberships,
+          openai: c.openai,
         },
         boundPresumption,
         // The bound store's tracked Account set (ADR-0137 §3's scope
@@ -952,6 +970,7 @@ export function createReportCache(opts: {
         accounts: entry.q.accounts,
         unknownAccount: entry.q.unknownAccount,
         memberships: entry.q.memberships,
+        openai: entry.q.openai,
       });
       let sinceYield = 0;
       for (const e of events) {

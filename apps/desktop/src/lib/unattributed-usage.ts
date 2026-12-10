@@ -24,10 +24,10 @@ export const UNATTRIBUTED_USAGE_PATH = `/settings#${settingsSectionId(SETTINGS_S
 // Gateway goes unless the page hands the section a nearer way to open it.
 export const GATEWAYS_SECTION_PATH = `/settings#${settingsSectionId(SETTINGS_SECTIONS.gateways)}`;
 
-// The section's own `/api/sessions` input, independent of the rail: the last
-// 30 days in the Settings timezone (today and the 29 before it, the rail's
-// `30d`), no project, model or machine filter, under a Scope holding every
-// tracked Membership and the rows whose Account is not known
+// The section's own `/api/sessions` input, independent of Filters: the last
+// 30 days in the Settings timezone (today and the 29 before it, the Date
+// range's `30d`), no project, model or machine filter, under a Scope holding
+// every tracked Membership and the rows whose Account is not known
 // (`account=all&organization=all`: ADR-0136 §6, the Account axis any and
 // Unknown held). A presumed row counts under its Presumed membership's
 // Organization with its Account not known (ADR-0137 §4's current rule), so it

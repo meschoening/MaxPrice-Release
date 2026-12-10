@@ -7,6 +7,7 @@ import {
   type RankableMembership,
 } from "./membership-rank";
 import { organizationLabel } from "./organizations";
+import { PROVIDER_NAMES, type Provider } from "./provider";
 import {
   compareMemberships,
   formatMembershipToken,
@@ -251,13 +252,6 @@ export function readoutPick(
   };
 }
 
-// The ranked Popout's limit rows: the four most used, then one `+N more` row
-// past four (#610's resolution). The shell sizes the window by it.
-export const RANKED_POPOUT_TOP = 4;
-export function rankedPopoutLimitRows(memberships: number): number {
-  return Math.min(memberships, RANKED_POPOUT_TOP) + (memberships > RANKED_POPOUT_TOP ? 1 : 0);
-}
-
 // --- The Account filter's summary --------------------------------------------
 
 // One tracked Account as the Account filter summarizes it: its label, and
@@ -297,4 +291,24 @@ export function accountFilterSummary(
   return whole
     ? plural(touched.length, "Account", "Accounts")
     : plural(on.length, "Membership", "Memberships");
+}
+
+// The same summary for a Scope that spans both Providers (ADR-0156 §5, as
+// amended by #853): `accounts` carry their Provider in their labels, and
+// `unknownOnlyProviders` are the Providers whose share holds none of the
+// Scope's Memberships, only usage whose Account is not known. Each follows
+// the summary of the Memberships held as `Account not known (<Provider>)`,
+// never counted among the Accounts.
+export function providerScopeSummary(
+  accounts: readonly ScopeSummaryAccount[],
+  isAll: boolean,
+  unknownOnlyProviders: readonly Provider[],
+): string {
+  if (isAll || unknownOnlyProviders.length === 0)
+    return accountFilterSummary(accounts, isAll, false);
+  const held = accounts.some((a) => a.memberships.some((m) => m.selected));
+  return [
+    ...(held ? [accountFilterSummary(accounts, false, false)] : []),
+    ...unknownOnlyProviders.map((p) => `${ACCOUNT_NOT_KNOWN} (${PROVIDER_NAMES[p]})`),
+  ].join(", ");
 }

@@ -11,16 +11,19 @@ import type { ScopeSetting } from "./settings";
 // the tracked entries of the Account roster, GET /api/accounts
 // (`accountFilterVisible`).
 //
-// While fewer than two Accounts are tracked the Account filter is hidden,
-// and the only control that writes `scope` is the topbar's Organization
-// scope chip, which names the Organization axis alone. So only the default
-// Scope (null) and an Organization-axis Scope apply; any other persisted
-// Scope (one written while two Accounts were tracked, or a hand-edited file)
-// reads as the default. The file is never rewritten by this rule.
+// While fewer than two Accounts are tracked the Account filter is hidden
+// (`accountFilterVisible`): Filters' Accounts list shows only in its
+// one-Account form, listing the Organizations of an Account in several. That
+// form is the only control that writes `scope` (ADR-0162 §4, once the
+// topbar's Organization scope chip), and it names the Organization axis
+// alone. So only the default Scope (null) and an Organization-axis Scope
+// apply; any other persisted Scope (one written while two Accounts were
+// tracked, or a hand-edited file) reads as the default. The file is never
+// rewritten by this rule.
 
 // Whether a persisted Scope names the Organization axis alone: what a
-// released file's `organizationScope` reads as, and what the topbar's
-// Organization scope chip writes. The one non-default Scope a hidden Account
+// released file's `organizationScope` reads as, and what Filters' one-Account
+// Accounts list writes. The one non-default Scope a hidden Account
 // filter still applies.
 export function isOrganizationAxisScope(scope: ScopeSetting | null): boolean {
   return (

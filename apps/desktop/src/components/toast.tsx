@@ -10,7 +10,7 @@ import {
 } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
-// The glass toast (T7) — the T1 pill at blur 16, bottom-center, auto-dismissed
+// The toast (T7; ADR-0166 §5) — one line at the bottom centre, auto-dismissed
 // after ~2.2s (8s when it carries an action), ONE at a time (a new message
 // replaces the current one and restarts the clock). The recipe lives in
 // @maxprice/glass (`.toast`); this is the desktop host, mounted once by
@@ -32,7 +32,17 @@ export function ToastContent({
 }): React.ReactElement {
   return (
     <div className={cn("toast", toast.show && "show")} role="status">
-      {toast.message}
+      {toast.failure === null ? null : <span className="dot bad" aria-hidden />}
+      {toast.failure === null ? (
+        toast.message
+      ) : (
+        <span>
+          {toast.message}
+          {toast.failure.reason === undefined ? null : (
+            <span className="toast-reason">{toast.failure.reason}</span>
+          )}
+        </span>
+      )}
       {toast.action !== null && (
         <button type="button" className="toast-action" disabled={!toast.show} onClick={onAction}>
           {toast.action.label}

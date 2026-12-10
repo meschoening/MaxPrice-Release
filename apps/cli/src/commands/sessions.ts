@@ -5,7 +5,7 @@ import {
   projectsResponseSchema,
   sessionsResponseSchema,
 } from "@maxprice/shared";
-import { accountProbes, rowAccounts } from "../account-column";
+import { accountProbes, rowAccounts, sessionRowKey } from "../account-column";
 import { connect } from "../daemon-client";
 import { EXIT } from "../exit";
 import type { Io, Parsed } from "../main";
@@ -76,7 +76,7 @@ export async function sessions(parsed: Parsed, io: Io, env: Env = process.env): 
           sessionsResponseSchema,
           request.input,
           probes,
-          (answer) => answer.sessions.map((s) => s.sessionId),
+          (answer) => answer.sessions.map(sessionRowKey),
         );
   io.stdout.write(
     renderSessions(

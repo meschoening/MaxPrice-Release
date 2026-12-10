@@ -434,15 +434,19 @@ const LABEL_HELP = `Usage: maxprice-hub label account <account> <label>
 Label an Account or an Organization in the Hub's Label directory, as the
 console's Rename does, or with --unset remove its label: an Account then
 reads Account <first 8 of its uuid>, an Organization its plan or
-Organization <first 8 of its id>. Every client adopts the label. The label
-is trimmed, 1 to 40 characters, and in use by no other Account, or no other
-Organization, whatever its case.
+Organization <first 8 of its id>. An <org> may be a ChatGPT workspace,
+which then reads Workspace <first 8 of its id>; a ChatGPT Account takes no
+label. Every client adopts the label. The label is trimmed, 1 to 40
+characters, and in use by no other Account, or no other Organization, or no
+other ChatGPT workspace for a workspace, whatever its case.
 
 An <account> or an <org> is its label, exactly, its uuid, or the first 8
 characters of its uuid; one that matches nothing the Hub knows, or several,
-exits 2. With no Hub running, the Accounts it knows are those secrets.json
-holds a key or a removal time for and those the Label directory names, and
-the Organizations those the roster lists and the Label directory names.
+exits 2. A workspace is matched by its name as status shows it too. With no
+Hub running, the Accounts it knows are those secrets.json holds a key or a
+removal time for and those the Label directory names, the Organizations
+those the roster lists and the Label directory names, and the ChatGPT
+workspaces those its Usage history names.
 
 Options:
   --unset  Remove the label instead of setting one
@@ -453,9 +457,10 @@ Exit codes:
 ${OPERATOR_EXIT_1}
   2  A bad command, option or argument, both or neither of <label> and
      --unset, no Hub at the data dir, or the label failed: an empty or too
-     long label, a name that matches nothing or several things, a label
-     another Account or Organization already uses, a Label directory that
-     is full, or one that could not be written
+     long label, a name that matches nothing or several things or names a
+     ChatGPT Account, a label another Account, Organization or workspace
+     already uses, a Label directory that is full, or one that could not be
+     written
 ${SKEW_EXIT_4}
 `;
 

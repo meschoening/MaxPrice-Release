@@ -48,31 +48,42 @@ const REPORT_OPTIONS: Options = {
   machine: { type: "string", multiple: true },
   account: { type: "string", multiple: true },
   org: { type: "string", multiple: true },
+  provider: { type: "string", multiple: true },
   json: { type: "boolean" },
 };
 
-// `live` takes --account, --org and --json alone: it is the popout's
-// snapshot, which has no filter rail and no range.
+// `live` takes --provider, --account, --org and --json alone: it is the
+// popout's snapshot, which has no filter rail and no range.
 const LIVE_OPTIONS: Options = Object.fromEntries(
-  Object.entries(REPORT_OPTIONS).filter(([name]) => ["account", "org", "json"].includes(name)),
+  Object.entries(REPORT_OPTIONS).filter(([name]) =>
+    ["provider", "account", "org", "json"].includes(name),
+  ),
 );
 
-// What --account and --org name (ADR-0140 §1, §2), for every report's help
-// and live's.
-const SCOPE_HELP = `--account and --org name the Scope, the Memberships a report describes.
-Each repeats to name more, and the two intersect: every tracked Membership
-whose Account is one --account names and whose Organization is one --org
-names. One left out matches any; with neither, the Scope is the Home
-membership. all on either matches any, and home names that side of the Home
-membership. The usage whose Account is not known is in the Scope unless
-every --account is a name rather than all or home.`;
+// What --provider, --account and --org name (ADR-0140 §1, §2, ADR-0156
+// §3, §4), for every report's help and live's.
+const SCOPE_HELP = `--provider, --account and --org name the Scope, the Memberships a report
+describes. Each repeats to name more, and the three intersect: every tracked
+Membership of a Provider --provider names whose Account is one --account
+names and whose Organization is one --org names. One left out matches any;
+with none, the Scope is the Home membership, each Tracked provider's. all on
+any matches any, and home names that side of each Home membership. A name is
+matched among the Accounts and Organizations of the Providers --provider
+names; a label both Providers answer to needs --provider. The usage whose
+Account is not known is in the Scope unless every --account is a name
+rather than all or home.
+
+While the Scope spans both Providers, every Cost and Total is one figure
+over both; --provider claude or --provider chatgpt splits it.`;
 
 // The exit code 2 every report shares.
 const REPORT_USAGE_EXIT = `  2  A bad option or argument, a name that matches no or several things, an
-     excluded Account or Organization, or a Scope that holds no tracked
-     Membership`;
+     excluded Provider, Account or Organization, or a Scope that holds no
+     tracked Membership`;
 
-const SCOPE_OPTIONS_HELP = `  --account <account>  Only this Account, by its label, its uuid, an
+const SCOPE_OPTIONS_HELP = `  --provider <provider>
+                       Only this Provider: claude or chatgpt
+  --account <account>  Only this Account, by its label, its uuid, an
                        8-character uuid prefix, or its email as read here
   --org <org>          Only this Organization, by its label, its uuid or an
                        8-character uuid prefix`;
@@ -84,6 +95,8 @@ const REPORT_FLAGS_HELP = `Options:
                        Without either, the range is this week, as the Week
                        setting defines it.
   --model <family>     Only this Model family: Fable, Opus, Sonnet or Haiku
+                       (Claude); Astra, Sol, Terra or Luna (ChatGPT). Each
+                       narrows the Scope to its Provider
   --project <name>     Only this project, by its path or its folder name
   --machine <name>     Only this machine, by its name, id or an 8-character
                        id prefix; needs a Hub joined with the Fleet replica on
@@ -110,9 +123,10 @@ const DAILY_HELP = `Usage: maxprice daily [options]
 Usage and cost per day, oldest first, then a Total row that sums the days.
 
 Columns: Date, Models, Input, Output, Cache create, Cache read, Total tokens,
-Cost. On a terminal too narrow for them all, columns drop in this order:
-Cache read, Cache create, Input, Models, Output, Total tokens. Piped output
-keeps every column.
+Cost. Models names each Model family used that day, and a ChatGPT model in
+none by its own name. On a terminal too narrow for them all, columns drop in
+this order: Cache read, Cache create, Input, Models, Output, Total tokens.
+Piped output keeps every column.
 
 ${REPORT_FLAGS_HELP}`;
 
@@ -162,13 +176,20 @@ readable now or no limits. Today is the Scope's day, named for it as the
 report headers name the Scope. A Scope that holds one Membership, as with
 no flag, prints the panel above.
 
+The ChatGPT lines print while ChatGPT is tracked and the Scope spans it, and
+Claude's limits while it spans Claude: under --provider chatgpt the panel is
+Limits, the ChatGPT lines and Today. While the Scope spans both Providers,
+Today is named as the report headers name the Scope.
+
 Options:
 ${SCOPE_OPTIONS_HELP}
   --json               Print {"usage":…,"today":…}: the daemon's
                        /api/usage/current and /api/daily responses the
                        panel reads, each verbatim. For the panel of several
                        Memberships, {"accounts":…,"today":…}: /api/accounts
-                       and /api/daily
+                       and /api/daily. With no Claude in the Scope,
+                       {"today":…}. While the ChatGPT lines print, each adds
+                       "chatgpt":[…]
   -h, --help           Show this help
 
 ${SCOPE_HELP}
@@ -190,15 +211,15 @@ in the range counts in the Total, so a session that began before the range
 makes the Total smaller than the rows' sum; a session with usage under two
 projects counts in the Total once for each.
 
-Columns: Session, Project, Machine, Account, Organization, Models, Input,
-Output, Total tokens, Cost, Last activity. Machine appears while a Hub is
-joined with the Fleet replica on, Account while the Scope spans two or more
-Accounts, Organization while it spans two or more Organizations. Account
-lists the Accounts with usage on that row in the range, asking the daemon
-once more for each Account. On a terminal too narrow for them all, columns
-drop in this order: Input and Output together, then Models, Total tokens,
-Machine, Organization, Account, Last activity. Piped output keeps every
-column.
+Columns: Session, Project, Provider, Machine, Account, Organization, Models,
+Input, Output, Total tokens, Cost, Last activity. Provider appears while the
+Scope spans both Providers, Machine while a Hub is joined with the Fleet
+replica on, Account while the Scope spans two or more Accounts, Organization
+while it spans two or more Organizations. Account lists the Accounts with
+usage on that row in the range, asking the daemon once more for each
+Account. On a terminal too narrow for them all, columns drop in this order:
+Input and Output together, then Models, Total tokens, Machine, Organization,
+Account, Last activity, Provider. Piped output keeps every column.
 
 ${REPORT_FLAGS_HELP}`;
 
@@ -210,14 +231,16 @@ folded from several directories, its own, its worktrees and its other
 checkouts, lists each beneath it, indented ↳: the checkouts first, then the
 worktrees by cost.
 
-Columns: Project, Path, Top model, Machines, Accounts, Organizations,
-Sessions, Total tokens, Cost, Last activity. Machines appears while a Hub is
-joined with the Fleet replica on, Accounts while the Scope spans two or more
-Accounts, Organizations while it spans two or more Organizations. Accounts
-lists the Accounts with usage on that row in the range, asking the daemon
-once more for each Account. On a terminal too narrow for them all, columns
-drop in this order: Path, Top model, Sessions, Machines, Organizations,
-Accounts, Total tokens, Last activity. Piped output keeps every column.
+Columns: Project, Path, Top model, Providers, Machines, Accounts,
+Organizations, Sessions, Total tokens, Cost, Last activity. Providers
+appears while the Scope spans both Providers, and lists those with usage on
+that row in the range; Machines while a Hub is joined with the Fleet replica
+on, Accounts while the Scope spans two or more Accounts, Organizations while
+it spans two or more Organizations. Accounts lists the Accounts with usage
+on that row in the range, asking the daemon once more for each Account. On
+a terminal too narrow for them all, columns drop in this order: Path, Top
+model, Sessions, Machines, Organizations, Accounts, Total tokens, Last
+activity, Providers. Piped output keeps every column.
 
 ${REPORT_FLAGS_HELP}`;
 
@@ -412,14 +435,20 @@ Exit codes:
 const STATUS_HELP = `Usage: maxprice status [--json]
 
 Show the daemon's state as a checklist: Daemon (its version and socket),
-Engine (the scan, a saturated event loop, a stalled watcher, an archive it
-cannot write), Limits, Hub (with, while settings.json names a Hub, its URL,
-whether a Hub password is set, and auto-heal) and Pricing, then each Tracked
-organization's limits once the scan is done, or while two or more Accounts
-are tracked each tracked Membership's (or one warning when they cannot be
-read), a line per Gateway, Update (the daemon's last check of the update
-channel), a Settings line for each value in settings.json the setting does
-not take (or one when the file cannot be read), a Secrets line when
+Engine (the scan, how many Claude log files it read and how many paths it
+watches, a saturated event loop, a stalled watcher, an archive it cannot
+write), Codex while ChatGPT is tracked (how many Codex homes it
+reads, or a $CODEX_HOME that codex-paths leaves out, with the settings set
+that lists it, and the codex binary whose app-server reads ChatGPT's limits,
+or that none 0.154.0 or later was found), Limits, Hub (with, while
+settings.json names a Hub, its URL, whether a Hub password is set, and
+auto-heal) and Pricing, then each Tracked organization's claude.ai limits
+once the scan is done (a ChatGPT workspace has none: its limits are on its
+ChatGPT line), or while two or more claude.ai Accounts are tracked each
+tracked Claude Membership's (or one warning when they cannot be read), a
+line per Gateway, Update (the daemon's last check of the update channel), a
+Settings line for each value in settings.json the setting does not take (or
+one when the file cannot be read), a Secrets line when
 secrets.json is open to group or others (the next serve tightens it) or
 cannot be used (the next serve starts without it), and the double-join
 warning when the Desktop client on this machine is joined to a Hub. Each line
@@ -427,6 +456,12 @@ is marked ✓ ok, ! warn, ✗ bad or – off, and one with a fix names the comma
 for it. The checklist shows no part of a session key, a Gateway's management
 key or the Hub password. Hub URLs hide userinfo. ${ON_MAC ? "The LaunchAgent's" : "The systemd unit's"} state is
 'maxprice service status'.
+
+While Claude is excluded, no line describes Claude alone: there is no
+Limits line and no Organization or Membership line, since no claude.ai
+limit is read, and Engine gives the scan's state and any trouble without
+the Claude file and path counts. The Codex line says what of ChatGPT is
+read.
 
 With one session key stored, or none, Limits is one line: the limits'
 connection, the age of the last sample, and the date the key was set and its
@@ -529,13 +564,26 @@ Settings:
                  watches $CLAUDE_CONFIG_DIR/projects, or with no
                  CLAUDE_CONFIG_DIR, ~/.config/claude/projects and
                  ~/.claude/projects.
+  codex-paths    One or more Codex homes to read while ChatGPT is tracked,
+                 replacing the list, the first one first; as claude-paths
+                 takes its paths. Unset, the daemon reads $CODEX_HOME, or
+                 with no CODEX_HOME, ~/.codex. A daemon run by systemd or
+                 launchd sees no shell's CODEX_HOME, so list a home it
+                 names here.
+  codex-binary   The codex binary whose app-server reads ChatGPT's limits
+                 while ChatGPT is tracked, as claude-paths takes a path; one
+                 that is no file is saved with a warning. Used while it is
+                 0.154.0 or later; else, or unset, the daemon uses the first
+                 codex 0.154.0 or later on its PATH, else the newest where
+                 Codex installs (its standalone installer, npm, Homebrew,
+                 the desktop app, the IDE extension).
   share-events   on or off: share this machine's Fleet events with the Hub
   fleet-replica  on or off: keep a Fleet replica of the Hub's events
 
-The daemon reads claude-paths, share-events and fleet-replica from the file
-and applies them live; set and unset check that it runs, and when it does
-not, the change applies when it starts. The other four apply from the next
-command on.
+The daemon reads claude-paths, codex-paths, codex-binary, share-events and
+fleet-replica from the file and applies them live; set and unset check that
+it runs, and when it does not, the change applies when it starts. The other
+four apply from the next command on.
 
 Each write takes a lock on settings.lock in the data dir and changes only its
 own setting, leaving every other key in the file as it was. A setting never
@@ -552,10 +600,11 @@ Exit codes:
 `;
 
 const ORG_HELP = `Usage: maxprice org list [--json]
-       maxprice org track <org>
-       maxprice org exclude <org> [--confirm <label>]
-       maxprice org label <org> <label>
-       maxprice org label <org> --unset
+       maxprice org track <org> [--provider <provider>]
+       maxprice org exclude <org> [--provider <provider>]
+                            [--confirm <label>]
+       maxprice org label <org> [--provider <provider>] <label>
+       maxprice org label <org> [--provider <provider>] --unset
 
 List this machine's Organizations, change which of them it counts, kept in
 settings.json in the data dir, or label one. Every verb needs the daemon,
@@ -565,26 +614,36 @@ saying scanning… on a terminal. The Home membership is maxprice home's.
 Verbs:
   list     Each Organization, Home first. Columns: Organization, Id,
            Tracking (Home, Tracked or Excluded), Current login (a login on
-           this machine names it), Seen on, Re-walking. On a terminal too
-           narrow for them all, Seen on drops, then Current login. --json
-           prints the daemon's answer verbatim.
+           this machine names it), Seen on, Re-walking. While ChatGPT is
+           tracked its workspaces are listed after Claude's organizations,
+           each by its label, else by the plan word of the newest plan
+           read for it (Pro plan), else as Workspace <first 8>, with a
+           Provider column after Organization while both are listed. On a
+           terminal too narrow for them all, Seen on drops, then Current
+           login. --json prints the daemon's answer verbatim.
   track    Count an Excluded organization again: its usage is re-walked
            from the session files into every report. It asks nothing.
   exclude  Stop counting a Tracked organization: its usage leaves every
            report on this machine, and while a Hub is joined, this
            machine's sessions for it leave the Hub. It asks first (below).
   label    Set the Organization's label, or with --unset remove it, back to
-           its default. The label rides the Hub's Label directory to every
-           machine, as the Desktop's Rename does. It is trimmed, 1 to 40
-           characters, and no other Organization's.
+           its default. A ChatGPT workspace takes one too. The label rides
+           the Hub's Label directory to every machine, as the Desktop's
+           Rename does. It is trimmed, 1 to 40 characters, and no other
+           Organization's of the same Provider.
 
 <org> is an Organization's uuid, an 8-character uuid prefix (the Id that
-org list prints), or its label, exact and case-sensitive.
+org list prints), or its label, exact and case-sensitive. A name is matched
+among both Providers' Organizations, or with --provider claude or
+--provider chatgpt among that Provider's alone; a label both Providers'
+answer to exits 2 and says which --provider names it.
 
 The Home membership's Organization is always tracked, so excluding it means
 making a Membership in another Organization Home first, with maxprice home
-set. Tracking a Tracked organization, or excluding an Excluded one, says so
-in one line and exits 0.
+set; each Provider has its own Home membership. Tracking a Tracked
+organization, or excluding an Excluded one, says so in one line and exits
+0. Until a Codex session names a workspace, ChatGPT has no Home membership,
+counts nothing, and no ChatGPT workspace can be edited.
 
 exclude prints what it removes on stderr, then, on a terminal, asks you to
 type the Organization's label, trimmed and case-sensitive. Off a terminal,
@@ -606,19 +665,76 @@ Exit codes:
      cannot be read, or its Home or a tracked list is rejected (it is left
      as it is); another maxprice held the lock for 5 s; or a daemon error
   2  A bad command or option, a name that matches no or several
-     Organizations, an empty or overlong label, or exclude off a terminal
-     with no --confirm
+     Organizations, a word that names no Provider, an empty or overlong
+     label, or exclude off a terminal with no --confirm
   3  The daemon is not running
   4  The daemon runs another version than this maxprice; nothing is
      written
   130  exclude: Ctrl-C at the label prompt; nothing is written
 `;
 
+const PROVIDER_HELP = `Usage: maxprice provider list
+       maxprice provider track <provider>
+       maxprice provider exclude <provider> [--confirm <label>]
+
+List the Providers, and change which of them this machine counts, kept in
+settings.json in the data dir. A Provider is Claude (claude), whose Agent is
+Claude Code, or ChatGPT (chatgpt), whose Agent is Codex. Claude is tracked
+and ChatGPT is not until you track it. Either may be excluded, never both.
+Every verb needs the daemon and first waits for its initial scan, saying
+scanning… on a terminal.
+
+Verbs:
+  list     Each Provider. Columns: Provider, Name (the word a command takes),
+           Tracking (Tracked or Excluded), Home membership (its Organization
+           and Account, none yet before one is chosen).
+  track    Count a Provider: its Agent's logs are read into every report.
+           Tracking ChatGPT reads the Codex homes (codex-paths in maxprice
+           settings) and makes the Account owning the most Codex sessions
+           there, in its most used workspace, ChatGPT's Home membership; its
+           other Accounts and workspaces start Excluded, for maxprice account
+           track and maxprice org track. It asks nothing, and prints the Home
+           membership. Claude's is chosen when the daemon starts, so a
+           daemon that has never had one chooses it at its next start.
+  exclude  Stop counting a Tracked provider: nothing of it is read on this
+           machine, its usage leaves every report here, and while a Hub is
+           joined, this machine's sessions of it leave the Hub. It asks
+           first, as org exclude does; the label to type is Claude or
+           ChatGPT. Excluding ChatGPT also forgets its Home membership and
+           which of its Accounts and workspaces were tracked, so tracking it
+           again starts afresh. The last Tracked provider cannot be excluded.
+
+<provider> is claude or chatgpt.
+
+Tracking a Tracked provider, or excluding an Excluded one, says so in one
+line and exits 0.
+
+A change takes a lock on settings.lock in the data dir and writes the
+Tracked providers, and for exclude chatgpt its Home membership and the
+tracked lists, then waits until the daemon shows the change and nothing is
+being re-walked, saying re-walking… on a terminal. There is no time limit:
+Ctrl-C stops the wait, and the daemon finishes on its own. It does not wait
+for the Hub to forget an Excluded provider's sessions. What changed is on
+stdout.
+
+Exit codes:
+  1  exclude of the last Tracked provider; a label that does not match;
+     settings.json cannot be read, or its Home or a tracked list is
+     rejected (it is left as it is); another maxprice held the lock for
+     5 s; or a daemon error
+  2  A bad command or option, a word that names no Provider, or exclude
+     off a terminal with no --confirm
+  3  The daemon is not running
+  4  The daemon runs another version than this maxprice; nothing is
+     written
+  130  exclude: Ctrl-C at the label prompt; nothing is written
+`;
 const ACCOUNT_HELP = `Usage: maxprice account list [--json]
-       maxprice account track <account>
-       maxprice account exclude <account> [--confirm <label>]
-       maxprice account label <account> <label>
-       maxprice account label <account> --unset
+       maxprice account track <account> [--provider <provider>]
+       maxprice account exclude <account> [--provider <provider>]
+                                [--confirm <label>]
+       maxprice account label <account> [--provider <provider>] <label>
+       maxprice account label <account> [--provider <provider>] --unset
 
 List the Accounts this machine knows, change which of them it counts, kept
 in settings.json in the data dir, or label one. Tracking is two levels: a
@@ -633,8 +749,12 @@ Verbs:
            login on this machine), Tracking (Home, Tracked or Excluded),
            Connection (its session key's), Current login (a login on this
            machine names it), Organizations (how many it is known in, and
-           how many of those are tracked: 3, 2 tracked). On a terminal too
-           narrow for them all, Email drops, then Current login, then
+           how many of those are tracked: 3, 2 tracked). While ChatGPT is
+           tracked its Accounts are listed after Claude's, with a Provider
+           column after Account while both are listed; a ChatGPT Account's
+           Email is the one Codex reported for its login here, and it has
+           no session key, so its Connection is —. On a terminal too narrow
+           for them all, Email drops, then Current login, then
            Organizations. --json prints the daemon's answer verbatim.
   track    Count an Excluded account again: its usage is re-walked from the
            session files into every report. It asks nothing.
@@ -644,19 +764,25 @@ Verbs:
   label    Set the Account's label, or with --unset remove it, back to the
            email as read here, else Account <first 8>. The label rides the
            Hub's Label directory to every machine. It is trimmed, 1 to 40
-           characters, and no other Account's. A Pending account takes none.
+           characters, and no other Account's. A Pending account takes none,
+           and neither does a ChatGPT Account.
 
-<account> is an Account's label, exact and case-sensitive, its uuid, an
-8-character uuid prefix, or its email as read here. A Pending account, one
-known only by an email no login or key has paired with its Account, is
-named by that email alone.
+<account> is an Account's label, exact and case-sensitive, its uuid, or a
+ChatGPT Account's user id, an 8-character prefix of either, or
+its email as read here. A Pending account, one known only by an email no
+login or key has paired with its Account, is named by that email alone. A
+name is matched among both Providers' Accounts, or with --provider claude
+or --provider chatgpt among that Provider's alone; a label both
+Providers' Accounts answer to exits 2 and says which --provider names it.
 
 The Home membership's Account is always tracked, so excluding it means
-making a Membership of another Account Home first, with maxprice home set.
-Tracking a Tracked account, or excluding an Excluded one, says so in one
-line and exits 0. Until the daemon has saved this machine's tracked
-Accounts after its first scan, every Account is counted and no edit is
-made.
+making a Membership of another Account Home first, with maxprice home set;
+each Provider has its own Home membership. Tracking a Tracked account, or
+excluding an Excluded one, says so in one line and exits 0. Until the
+daemon has saved this machine's tracked Accounts after its first scan,
+every Account is counted and no edit is made. Until a Codex session names a
+workspace, ChatGPT has no Home membership, counts nothing, and no ChatGPT
+Account can be edited.
 
 exclude prints what it removes on stderr, then, on a terminal, asks you to
 type the Account's label, trimmed and case-sensitive. Off a terminal,
@@ -670,13 +796,13 @@ terminal. What changed is one line on stdout.
 Exit codes:
   1  No Home membership yet, or no tracked Account list yet; exclude of
      the Home membership's Account; a label that does not match; label of
-     a Pending account; a label another Account already shows, or a full
-     Label directory; settings.json cannot be read, or its Home or a
-     tracked list is rejected (it is left as it is); another maxprice held
-     the lock for 5 s; or a daemon error
+     a Pending account or a ChatGPT Account; a label another Account
+     already shows, or a full Label directory; settings.json cannot be
+     read, or its Home or a tracked list is rejected (it is left as it
+     is); another maxprice held the lock for 5 s; or a daemon error
   2  A bad command or option, a name that matches no or several Accounts,
-     an empty or overlong label, or exclude off a terminal with no
-     --confirm
+     a word that names no Provider, an empty or overlong label, or exclude
+     off a terminal with no --confirm
   3  The daemon is not running
   4  The daemon runs another version than this maxprice; nothing is
      written
@@ -685,16 +811,19 @@ Exit codes:
 
 const HOME_HELP = `Usage: maxprice home [--json]
        maxprice home set [--account <account>] [--org <org>]
+                         [--provider <provider>]
 
 Show or choose the Home membership: the Account and Organization a report
 describes with no --account or --org, and the one this machine's usage with
 no Account or Organization evidence counts under. Every verb needs the
 daemon and first waits for its initial scan, saying scanning… on a terminal.
 
-  home  One line per Provider: the Home membership's Organization and
-        Account, by their labels, as in
-          Claude  Example Research · Alex
-        or Account not known while no evidence names its Account. --json
+  home  One line per Tracked provider: the Home membership's Organization
+        and Account, by their labels, as in
+          Claude   Example Research · Alex
+          ChatGPT  Pro plan · Account user-AbC
+        or Account not known while no evidence names its Account, and no
+        Home membership yet before one is chosen. --json
         prints {"organizations":…,"accounts":…}: the daemon's
         /api/organizations and /api/accounts answers verbatim, since no one
         route holds the Home membership.
@@ -705,7 +834,11 @@ daemon and first waits for its initial scan, saying scanning… on a terminal.
         Membership in that Organization; an Excluded organization is
         tracked in the same write, and set waits through its re-walk. The
         Account must be tracked and not Pending. The old Home's Account and
-        Organization stay tracked, so moving Home excludes nothing.
+        Organization stay tracked, so moving Home excludes nothing. Each
+        Provider has its own Home membership: set moves the one of the
+        Provider its names resolve under, or that --provider claude or
+        --provider chatgpt names; with only home or all while both
+        Providers are tracked, --provider is needed.
 
 A change takes a lock on settings.lock in the data dir and writes the Home
 membership and the tracked lists alone, then waits as org track does,
@@ -714,13 +847,15 @@ for an Organization it tracked, then the new Home and the one that stays
 tracked. Choosing the Home membership says so in one line and exits 0.
 
 Exit codes:
-  1  No Home membership yet; an Account that is excluded or Pending;
-     settings.json cannot be read, or its Home or a tracked list is
-     rejected (it is left as it is); another maxprice held the lock for
-     5 s; or a daemon error
+  1  No Home membership yet, or for ChatGPT no tracked Account list yet;
+     an Account that is excluded or Pending; settings.json cannot be read,
+     or its Home or a tracked list is rejected (it is left as it is);
+     another maxprice held the lock for 5 s; or a daemon error
   2  A bad command or option, a name that matches no or several Accounts
-     or Organizations, an Account with no Membership in the Organization,
-     or flags that leave no or several tracked Memberships
+     or Organizations, a word that names no Provider, an Account with no
+     Membership in the Organization, flags that leave no or several
+     tracked Memberships, or no --provider while both Providers are
+     tracked and no name says which
   3  The daemon is not running
   4  The daemon runs another version than this maxprice; nothing is
      written
@@ -1028,17 +1163,34 @@ export const COMMANDS: Record<string, Command> = {
     positionals: true,
     run: async (parsed, io) => (await import("./commands/settings")).settings(parsed, io),
   },
+  provider: {
+    summary: "Manage Providers: maxprice provider list|track|exclude",
+    help: PROVIDER_HELP,
+    options: { confirm: { type: "string" } },
+    positionals: true,
+    run: async (parsed, io) => (await import("./commands/provider")).provider(parsed, io),
+  },
   account: {
     summary: "Manage Accounts: maxprice account list|track|exclude|label",
     help: ACCOUNT_HELP,
-    options: { confirm: { type: "string" }, json: { type: "boolean" }, unset: { type: "boolean" } },
+    options: {
+      confirm: { type: "string" },
+      json: { type: "boolean" },
+      unset: { type: "boolean" },
+      provider: { type: "string" },
+    },
     positionals: true,
     run: async (parsed, io) => (await import("./commands/account")).account(parsed, io),
   },
   org: {
     summary: "Manage Organizations: maxprice org list|track|exclude|label",
     help: ORG_HELP,
-    options: { confirm: { type: "string" }, json: { type: "boolean" }, unset: { type: "boolean" } },
+    options: {
+      confirm: { type: "string" },
+      json: { type: "boolean" },
+      unset: { type: "boolean" },
+      provider: { type: "string" },
+    },
     positionals: true,
     run: async (parsed, io) => (await import("./commands/org")).org(parsed, io),
   },
@@ -1049,6 +1201,7 @@ export const COMMANDS: Record<string, Command> = {
       json: { type: "boolean" },
       account: { type: "string", multiple: true },
       org: { type: "string", multiple: true },
+      provider: { type: "string" },
     },
     positionals: true,
     run: async (parsed, io) => (await import("./commands/home")).home(parsed, io),
@@ -1107,7 +1260,8 @@ Exit codes:
   6  'maxprice serve' refused its settings.json
   100  'maxprice update --check' found an update
   130  Ctrl-C at a prompt: key set (the key or a Track prompt), gateway
-       connect, hub join --password, org exclude or account exclude
+       connect, hub join --password, org exclude, account exclude or
+       provider exclude
 
 User guide: ${USER_GUIDE_URL}${USER_GUIDE_PAGES.headlessClient}
 `;

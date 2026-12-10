@@ -1,94 +1,144 @@
 # Live
 
-Live is the page the Desktop client opens on. It shows what you have spent today and this week, your [Usage limits](../concepts/usage-limits.md) as claude.ai reports them, a chart of your cost over time, and your top sessions and projects. It updates as Claude Code writes its logs, with nothing for you to do.
+Live is the page the Desktop client opens on. It shows what you have spent today, your [Usage limits](../concepts/usage-limits.md), a chart of your usage over time, and where the money went. It updates as Claude Code and Codex write their logs.
 
-![The Live page: the Today tile, the limit card and the This week tile above the cost chart grouped by model](../../screenshots/landing-live.light.png "Live")
+![Live: Today at $3.72 with 2.6M tokens split by token type, Limits for Northwind Labs on the Max plan at 41% of its 5-hour limit and 44% of its weekly one, and the chart for this week at $54.88, a running total by model](../../screenshots/landing-live.light.png "Live")
 
-The topbar's title carries the stream's state: **streaming** while new usage arrives as it is written, **reconnecting** or **offline** when the window has lost the engine that reads the logs. Under the title, the Date range and where the usage comes from: **This week · streaming from this machine**, or **streaming from 3 machines** with a [Hub](../concepts/hubs.md) and its [Fleet replica](../concepts/hubs.md#fleet-replica). While the Fleet replica first copies the Hub's history it reads **This week · Syncing fleet history — 40%**, and while the engine is too busy to keep up, **This week · catching up…**, which clears by itself.
+The page has four parts, in the same order at every window size: **Today**, **Limits**, the chart, and **Where it went**. In a narrow window they stand in one column. In a window of middling width Today and Limits sit side by side over the chart and the list. In a wide window the list stands in its own column beside the rest, with a list of models under it.
 
-Until Claude Code has written any usage, Live reads **No Claude usage data yet** instead. If your logs are somewhere other than `~/.claude/projects` or `~/.config/claude/projects`, add their folder in [Settings › Data › Claude data paths](settings.md#claude-data-paths).
+The top bar's [status](filters.md#the-status-and-connections) says where the usage comes from while all is well, **Live on this machine**, or **Live from 3 machines** with a [Hub](../concepts/hubs.md) and its [Fleet replica](../concepts/hubs.md#fleet-replica), and names a fault when there is one.
 
-## The tiles
+## Before there is any usage
 
-![Live's three tiles: Today at $3.72, the limit card for Northwind Labs on the Max plan with its 5-hour and weekly meters, and This week at $54.88](../../screenshots/live-limit-meters.light.png "The tiles and the limit card")
+Until Claude Code has written any usage, Live keeps its layout. Today reads **$0.00**. Limits reads what it can, since your limits can be read before you have used anything. Under the chart's title and controls, where its plot will be, are three steps:
 
-### Today
+![Live before any usage: Today at $0.00, Limits for Northwind Labs reading Not connected, and the chart's header at $0.00 over three steps: MaxPrice is watching ~/.claude/projects, Run a Claude Code session, and Connect an Account to see its limits](../../screenshots/first-run-empty.light.png "Live before any usage")
 
-Today's cost and tokens since local midnight, in the timezone set in [Settings › Data](settings.md#timezone). The chip under it compares today so far with all of yesterday, as **−57% vs yesterday ($8.62)**: amber when you are spending more, green when less.
+1. **MaxPrice is watching**, with the folders it reads, already done.
+2. **Run a Claude Code session**. It shows up within a second or two.
+3. **Connect an Account to see its limits**, in [Settings, under Accounts](settings.md#connecting-an-account).
 
-### This week
+If your logs are somewhere other than `~/.claude/projects` or `~/.config/claude/projects`, **Add a data path in Settings** opens [Settings › Data › Claude data paths](settings.md#claude-data-paths).
 
-This week's cost. What a week is follows [Settings › Data › Week](settings.md#week): the last 7 days by default, shown as **Thu Oct 8 → now**. The chip compares it with the 7 days before, or with the previous week up to the same point when the week starts at your limit reset or at a time you set.
+## Today
 
-With the week set to start at your limit reset, it reads **⚠ weekly reset unknown — showing last 7 days** until claude.ai has reported a reset time. Where the Organization whose limits Live shows has no weekly limit, or its limits can't be read with your key, it reads **last 7 days** instead, since there is no reset to wait for.
+![The Today tile: $3.72 and 2.6M tokens, with a bar split by token type: Output 65K, Input 3K, Cache create 278K and Cache read 2.3M, and the Token types menu at its top right](../../screenshots/live-today.light.png "Today")
 
-### The limit card
+The tile shows today's cost since local midnight, in the timezone set in [Settings › Data](settings.md#timezone), with the day's tokens under it. The figure is the day's exact total, and the chart's **Today** span adds up to it to the cent.
 
-Between the two, the limit card shows your [Usage limits](../concepts/usage-limits.md) as claude.ai reports them, for one [Membership](../concepts/organizations.md#memberships): **Limits ·** and its Organization, with its plan under the name, as **Max plan** or **Ultra plan**. A ring shows its most used limit. Under it, a meter for each limit the plan has:
+Under them, a bar splits the day one way, with each part's figure beside its colour. The menu at the tile's top right names that way and lists the others.
 
-- **5-hour**, the share of your plan's 5-hour limit used;
-- **weekly**, the share of your weekly limit;
-- **weekly · Fable**, or another model, where the plan limits that model on its own.
+| Choice                    | Splits                                                                            |
+| ------------------------- | --------------------------------------------------------------------------------- |
+| **Token types** (default) | the day's tokens: **Output**, **Input**, **Cache create** and **Cache read**      |
+| **Accounts**              | the day's cost, a part per [Membership](../concepts/organizations.md#memberships) |
+| **Machines**              | the day's cost, by machine                                                        |
+| **Models**                | the day's cost, by model                                                          |
+| **Providers**             | the day's cost, **Claude** and **ChatGPT**                                        |
 
-A line under them says when they reset, as **Resets: 5-hour in 2h 20m · weekly in 1d 19h**. A limit with no window open, as between two 5-hour windows, reads **—** on an empty bar, and with no window open at all the line reads **No limit window open**. A plan with no 5-hour limit, as some Ultra plans are, shows no 5-hour meter and reads **no 5-hour limit on this plan**.
+**Providers** is offered while the Scope holds both Providers' Memberships and the top bar's Provider switch is on **All**. Its two parts are drawn in the Providers' own colours, orange for Claude and the text colour for ChatGPT, each named with its cost, and the two add up to the tile's figure to the cent.
 
-The card shows its limits only while MaxPrice can read them: once you connect a [session key](../concepts/usage-limits.md#the-claudeai-session-key) in [Settings › Claude](settings.md#connecting-an-account), or while you are joined to a Hub that has one. Otherwise it reads, as a card of [the limit area](#the-limit-area) does, **not connected** or **not readable now**; and when the key expires, **key expired · last known**, with the last reading greyed and **Reconnect**, which opens that Account's Connect. With no Account to read at all, it reads **No limits read — connect an Account in Settings.**
+![The Today tile on Providers: $4.56 and 3.3M tokens, an orange part for Claude at $3.71 and a dark one for ChatGPT at $0.85](../../screenshots/live-today-providers.light.png "Today, by Provider")
 
-The card describes one Membership's limits: the Scope's, or Home's when the Scope spans two or more Organizations ([whose limits](../concepts/organizations.md#whose-limits-a-page-shows)). With one Account it stays under every choice in the [Organization chip](filters.md#the-organization-chip), **All organizations** included, where it is Home's. With two or more Accounts tracked, once the [Scope](filters.md#the-scope) holds two or more Memberships a card per Membership takes its place ([below](#the-limit-area)).
+A choice with only one part is not offered: **Accounts** shows only with two or more [Memberships](../concepts/organizations.md#memberships) in the [Scope](filters.md#the-scope) at work today, and **Machines** only with a [Hub](../concepts/hubs.md#the-machine-filter-and-grouping-by-machine) and two or more machines at work today. When the one you chose is no longer offered, the tile shows **Token types**. MaxPrice remembers your choice on this computer.
 
-## Several Memberships
+Up to four parts are named. Past four, the three largest are named and the rest fold into one part, as **2 more**. Parts run from the largest down. A cost split's figures are rounded so that they always add up to the tile's figure to the cent, which can put a part a cent away from its own rounded cost.
 
-While the [Scope](filters.md#the-scope) holds one [Membership](../concepts/organizations.md#memberships), as it does by default, Live is as above. With one Account tracked it stays as above whatever the Scope holds: the Organization chip's **All organizations** adds up the money in Today, This week and the chart, and changes no tile. With two or more Accounts tracked, once the Scope holds two or more Memberships, as when you tick a second Account in the [Account filter](filters.md#the-account-filter), the tiles change:
+![The Today tile under all accounts: $6.40 and 5.1M tokens, a part per Membership: Northwind Labs · Account 7b2e4d6f $3.71, Northwind Labs · Account 3c9a1e5f $1.44 and Personal · Account 7b2e4d6f $1.25](../../screenshots/live-today-accounts.light.png "Today, by Membership")
 
-![Live's tiles under all accounts: Today at $6.40 and This week at $75.39, each split by Account, above three limit cards: Personal on the Ultra plan, with its weekly and weekly · Fable meters and no 5-hour limit on this plan, then Northwind Labs under Account 7b2e4d6f and Northwind Labs under Account 3c9a1e5f, each on the Max plan](../../screenshots/live-limit-area.light.png "The split tiles and the limit area")
+Each part names its Organization, and its Account too while the Scope's Memberships span two or more Accounts, as **Northwind Labs · Account 7b2e4d6f**. Usage whose Account MaxPrice can't tell gets a part of its own, as **Northwind Labs · Account not known**. Hover a part for its exact figure, unrounded.
 
-### The split bars
+## Limits
 
-Today and This week gain a bar under their cost, split by where the money went, with a legend of each part's cost:
+Limits shows your [Usage limits](../concepts/usage-limits.md) as claude.ai reports them, each [Membership](../concepts/organizations.md#memberships)'s own. Limits are never added up across Memberships. Each limit is a meter that turns amber at 75% and red at 90%, with its percent beside it:
 
-- **by Account**, while the Scope's Memberships belong to two or more Accounts. Usage whose Account MaxPrice can't tell gets a part of its own, **Account not known**, when there is some;
-- **by Organization**, while they are one Account's Memberships in two or more Organizations;
-- no bar while the Scope is one Membership.
+- **5-hour** is the share of your plan's 5-hour limit used.
+- **Weekly** is the share of your weekly limit.
+- **Weekly · Fable**, or another model, is the share of that model's own limit, where the plan limits the model on its own.
 
-Up to four parts are named; past four, the three largest are, and the rest fold into one part, as **2 more**. The parts' widths follow their exact costs. The legend's figures are rounded so that they always add up to the tile's figure to the cent, which can put a part a cent away from its own rounded cost; hover a part for its exact figure, unrounded. The tile's own figure is always the exact total.
+A ChatGPT Membership's limits are named by their length, as **5-hour** and **Weekly**. A limit ChatGPT keeps for one model carries the model's name, as **Astra weekly**, and a workspace's credit limit reads **Credit limit**. A plan shows only the limits it has.
 
-### The limit area
+### One Membership
 
-Usage limits are never added across Memberships, so Live shows each Membership's own, most used first, on a row under Today and This week:
+![Limits for one Membership, Northwind Labs, Max plan beside its heading: 5-hour at 41% on a track from 12:00 PM to Resets 5:00 PM, in 2h 20m, marked by the hour, and Weekly at 44% on a track from Fri 10:00 AM to Resets Fri 10:00 AM, in 1d 19h, marked by the day, each with a tick for the clock](../../screenshots/live-limits.light.png "Limits, one Membership")
 
-| Memberships in the Scope | What shows                                        |
-| ------------------------ | ------------------------------------------------- |
-| One                      | [The limit card](#the-limit-card), between them   |
-| Two to four              | A card for each                                   |
-| Five or more             | One board, **Limits · N Memberships**, a row each |
+While the Scope holds one Membership, as it does by default, Limits names its Organization and its plan beside its heading, as **Max plan** or **Ultra plan**. It draws each limit as its stretch of time: its name over its percent, and a track that runs from when its window opened, named at the left end, to when it resets, at the right, as **Resets 6:40 PM, in 2h 20m**.
 
-Each card is the one-Membership card without its **Limits ·**: it names its Organization, with **⌂** for the [Home membership](../concepts/organizations.md#home-membership), and under it its Account while the cards span two or more Accounts, and its plan. A ring shows its most used limit, then a meter for each window, **5-hour** and **weekly** (and a model's weekly limit where the plan has one), and one line for when they reset. A plan with no 5-hour limit reads **no 5-hour limit on this plan**. A card can also read:
+- The fill is the share of the limit used. Its end is not a time. The track's ends and its tick are.
+- The upright tick is the clock, so you can tell a limit filling faster than its window from one keeping pace.
+- The small marks under the track count its hours, its days for a weekly limit, or its weeks for a longer one.
 
-- **key expired · last known**: its Account's session key expired. The card keeps its last reading, greyed, with when it was read and **Reconnect**, which opens that Account's Connect in [Settings › Claude](settings.md#connecting-an-account);
-- **not connected**: no session key reads this Account. **Settings** opens that Account's Connect in Settings › Claude;
-- **not readable now**: there is a key, but claude.ai gave no reading;
-- **No usage limits reported.**: the Organization has no limit MaxPrice can read.
+A 5-hour window names times alone, and a weekly one its weekday too, as **Thu 6:00 PM**. A longer one, as ChatGPT's 30-day limit, names its month and day, as **Dec 19**. All follow your [Time format](settings.md#time-format) and [Timezone](settings.md#timezone). A plan with a single limit draws it larger. A limit with no window open, as between two 5-hour windows, reads **—** over an empty track and **No window open**. A plan with no 5-hour limit, as some Ultra plans are, has no 5-hour row and reads **This plan has no 5-hour limit.**
 
-![Live with six Memberships in the Scope: the Today and This week tiles split by Account above the board, Limits · 6 Memberships, whose four rows run from Fabrikam Research at 91% of its 5-hour limit to Northwind Labs at 17%, each with its 5h and week meters and its next reset, then 2 more, none above 22% and Show all](../../screenshots/live-limit-board.light.png "The board, with six Memberships")
+With one Account tracked, Limits stays on one Membership under every choice of [Organizations](filters.md#one-account-in-several-organizations) in Filters, all of them included. It describes the Scope's Organization, or Home's when the Scope spans two or more, by the rule in [whose limits a page shows](../concepts/organizations.md#whose-limits-a-page-shows).
 
-With five or more Memberships, the board lists the four most used, one row each with its **5h** and **week** meters and when its most used limit resets, as **5-hour resets in 2h 20m**. A line under them sums up the rest, as **3 more, none above 22%**, or **3 more, 1 at 90% or more** when some are close to a limit, and counts those whose limits can't be read, as **2 not readable**. **Show all** lists every row in place, and **Show fewer** goes back to four.
+### Several Memberships
 
-## The cost chart
+With two or more Accounts tracked, once the Scope holds two or more Memberships, as when you tick a second Account in the [Account filter](filters.md#the-account-filter), Limits lists them **Most used first**, one row each:
 
-![The cost chart for this week, each day's bar split by model, with last week's bars in grey beside them](../../screenshots/live-chart-by-model.light.png "The cost chart, grouped by model")
+![Limits under all accounts, most used first: Personal · Account 7b2e4d6f at 64% of its weekly limit, opened to its Weekly and Weekly · Fable meters and This plan has no 5-hour limit, then Northwind Labs under each of the two Accounts at 44% and 29%](../../screenshots/live-limits-rows.light.png "Limits, a row per Membership")
 
-The chart's own controls run along its top:
+A row names the Organization and shows its most used limit: a meter, that limit and when it resets, as **5-hour, resets in 2h 20m**, and its percent. Click a row to open it in place. It then shows its Account and plan, every limit with its own meter, percent and reset, the mark for how far through each window the clock is, and **This plan has no 5-hour limit.** where that is so. Click it again to close it.
 
-| Control                             | What it does                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| **Cost** / **Tokens**               | What the chart measures.                                                                               |
-| **Bars**, **Cumulative**, **Trend** | One bar per period; a running total; or a moving average that smooths out single busy periods.         |
-| **by model**                        | Which series each bar or line stacks. See [Grouping](#grouping).                                       |
-| **15m** to **30d**                  | The span: how much time the chart covers, which is independent of the Date range. See [Spans](#spans). |
+While both Providers' Memberships show, each row leads with its Provider's mark, **C** for Claude and **G** for ChatGPT, and the two rank in one list by the same rule. Limits are never added up across Providers either.
 
-Under the chart, **Total**, **Peak** and **Avg** sum what is drawn, and **Log scale** draws the y-axis in powers of ten, so a small model stays legible beside a large one. Log scale draws lines, and needs the chart grouped by model or by token type.
+![Limits under all accounts with both Providers, most used first, each row led by its mark: Personal under Account 7b2e4d6f at 64% of its weekly limit; Pro plan under alex@example.invalid at 62% of its Credit limit, opened to its 5-hour, Weekly, Astra weekly and Credit limit meters; Northwind Labs, ChatGPT's, at 48% weekly, read 40m ago and Not readable now; Northwind Labs, Claude's, at 44%; then Show 2 more, none above 33%, and Credits with Business plan · alex@example.invalid at 1,250](../../screenshots/live-limits-chatgpt.light.png "Limits, both Providers")
 
-Hover a bar or a point for each series' figure in that period, and their total.
+Four rows show. With five or more Memberships a link under them names the rest, as **Show 2 more, none above 22%**, or **Show 3 more, 1 at 90% or more** when some are close to a limit, and lists them in place. **Show fewer** goes back to four.
+
+![Limits with six Memberships: four rows, from Fabrikam Research · Account 9d4f2b6a at 91% of its 5-hour limit, its meter red, to Northwind Labs · Account 3c9a1e5f at 29%, then Show 2 more, none above 22%](../../screenshots/live-limits-more.light.png "Limits, six Memberships")
+
+### When a limit can't be read
+
+MaxPrice can read a limit once you connect a [session key](../concepts/usage-limits.md#the-claudeai-session-key) in [Settings › Claude](settings.md#connecting-an-account), or while you are joined to a Hub that has one. Otherwise a Membership reads, in words where its percent would be:
+
+- **Key expired**. Its Account's session key expired. The row keeps its last reading, greyed. Opened, it says when that reading was taken and offers **Reconnect**, which opens that Account's Connect in [Settings › Claude](settings.md#connecting-an-account).
+- **Not connected**. No session key reads this Account. Opened, the row offers **Connect**, which opens that Account's Connect.
+- **Not readable right now**. There is a key, but claude.ai gave no reading.
+- **No usage limits reported**. The Organization has no limit MaxPrice can read.
+
+With no Account to read at all, Limits reads **No Account is connected.**, with **Connect**, which opens Settings.
+
+### ChatGPT's limits
+
+Live shows ChatGPT's limits once you [track ChatGPT](settings.md#tracking-a-provider). MaxPrice reads them from Codex's logs, and every 5 minutes from Codex itself while a Codex home on this machine is signed in. A ChatGPT reading is never greyed, since it was true when it was read. Once a reading is older than 15 minutes, its row says how old it is, after its reset, as **Weekly, resets in 5d 1h, read 40m ago**.
+
+- A limit whose reset has passed with nothing read since reads **—** on an empty bar, as **Weekly reset 2h ago, no reading since**. The next Codex session on any machine brings a new reading.
+- While Codex is signed in to a workspace's Account but none of that Account's Codex homes has the workspace selected, the workspace keeps its last reading and adds [**Not readable now**](../concepts/usage-limits.md#chatgpts-limits). With a Hub, the Codex homes on every machine connected to it now count.
+- When Codex is signed out on this machine, or there is no Codex to read with, or it is too old, the row still shows its last reading and says nothing of the fault. What happened and **Open Settings** show under the tracks with one Membership, and in the opened row with several. The top bar's status names the fault, as **Codex signed out**. Run `codex login` in a terminal to sign Codex back in.
+
+### Credits
+
+ChatGPT workspaces that hold credits are listed under the rows, under **Credits**, a line each with its mark, its name and its balance in whole credits, or **Unlimited**. A workspace that has credits and no limit is listed there alone, not as a row. With one Membership, the same list sits under its limits. A ChatGPT limit whose length is not reported, as the credit limit's is not, draws only its fill and its reset, with no start, tick or marks.
+
+## The chart
+
+![The chart for this week: $54.88, every control beside it, a running total by model, and the legend reading Opus $35.14, Sonnet $18.99, Haiku $0.75 and Last week $50.44](../../screenshots/live-chart-by-model.light.png "The chart, grouped by model")
+
+The chart's title names its span, as **This week**, over the span's total. Every control is in view beside them:
+
+| Control                   | What it does                                                                                  |
+| ------------------------- | --------------------------------------------------------------------------------------------- |
+| **15m** to **30d**        | The span: how much time the chart covers, and the list under it with it. See [Spans](#spans). |
+| **Cost** / **Tokens**     | What the chart measures.                                                                      |
+| **Cumulative** / **Bars** | A running total through the span, the default; or one bar per period.                         |
+| **by model**              | Which series the chart is split into. See [Grouping](#grouping).                              |
+
+While the span is **Week**, a line under its total says when the week began, as **Sun Nov 29 → now**. What a week is follows [Settings › Data › Week](settings.md#week), the last 7 days by default. With the week set to start at your limit reset, the line adds **Weekly reset not read yet, so this is the last 7 days** until claude.ai has reported a reset time. Where the Organization whose limits Live shows has no weekly limit, or its limits can't be read with your key, it reads **last 7 days** instead, since there is no reset to wait for.
+
+Hover the chart for each series' figure at that moment, and their total, in a tooltip.
+
+### The legend
+
+Each entry in the legend under the chart shows its series' figure for the whole span and, while you hover the chart, its figure at that moment: the running total so far on **Cumulative**, or that bar's on **Bars**. Click an entry to mute that series. It leaves the chart until you click it again. Muting changes only this chart, never Today, the other pages or the filters.
+
+The dashed entry, named after the span, as **Last week**, **Yesterday** or **Previous hour**, compares with the period before and shows that period's total. Click it to turn the comparison off or on. On **Bars** it draws a dashed cap on each bar at the previous period's figure:
+
+![The chart as bars, one a day for this week, each split by model, with a dashed cap at last week's figure for that day, and Last week $56.77 in the legend](../../screenshots/live-chart-bars.light.png "The chart as bars, with last week's caps")
+
+On **Cumulative** it draws a dashed line beside a single line. Split into several lines, the chart draws no comparison line, and the entry's figure is the comparison.
+
+**Log scale**, at the legend's end, draws the y-axis in powers of ten, so a small model stays legible beside a large one. It draws lines, and needs the chart grouped by model or by token type.
 
 ### Spans
 
@@ -100,30 +150,42 @@ Hover a bar or a point for each series' figure in that period, and their total.
 | **Week**  | this week, as Settings › Data › Week sets it | day         |
 | **30d**   | the last 30 days                             | day         |
 
-**Cumulative** and **Trend** work in 15-minute steps on **Week** and **30d**, and in steps of a minute or two on the shorter spans. A chart left on the **Block** span by an earlier version opens on **Today**.
+**Cumulative** works in 15-minute steps on **Week** and **30d**, and in steps of a minute or two on the shorter spans. A chart left on **Trend** by an earlier version opens on **Cumulative**, and one left on the **Block** span opens on **Today**.
 
 ### Grouping
 
-The **by model** menu groups the chart **by machine**, **by model**, **by project** or **by token type**, or by two or more at once, as **by model + token type**. Whatever order you pick them in, the first of them in the menu's order sets each series' colour and the next its shade. Clear every choice for a single series. **by project** shows the five most expensive projects, or three beside another choice, and puts the rest under **Other**. **by machine** is there only with a Hub and the Fleet replica; the [Hubs page](../concepts/hubs.md#the-machine-filter-and-grouping-by-machine) shows it.
+The **by model** menu groups the chart **by machine**, **by provider**, **by model**, **by project** or **by token type**, or by two or more at once, as **by model + token type**. Whatever order you pick them in, the first of them in the menu's order sets each series' colour and the next its shade. Clear every choice for a single series. **by project** shows the five most expensive projects, or three beside another choice, and puts the rest under **Other**. **by machine** is there only with a Hub and the Fleet replica. The [Hubs page](../concepts/hubs.md#the-machine-filter-and-grouping-by-machine) shows it.
 
-### The legend
+**by provider** is there while the Scope holds both Providers' Memberships and the Provider switch is on **All**, as the Today tile's **Providers** is. Otherwise the chart draws as if the choice were cleared, and the choice comes back with both Providers. It splits the chart into **Claude**, in orange, and **ChatGPT**, in the text colour, and their figures in the legend add up to the chart's to the cent. With **by model** too, each Provider's models are shades of its colour. A model in no family is counted under Claude when its name starts with `claude`, and under ChatGPT otherwise.
 
-Each series has a chip in the legend under the chart. Click a chip to mute that series: it leaves the chart, and Total, Peak and Avg leave it out, until you click it again. Muting changes only this chart, never the tiles, the other pages or the filters.
+## Where it went
 
-The last chip, **Previous week** (or **Yesterday**, **Previous 30d**, after the span), turns the grey bars of the previous period on or off.
+![Where it went this week, on Sessions: five sessions, four in northwind-api and one in checkout-redesign, from $2.13 to $1.72, each with its id, a bar coloured by its models and the day it was last active](../../screenshots/live-lists.light.png "Where it went")
 
-## Top sessions and Top projects
+**Where it went** lists what cost the most in the chart's [span](#spans), counted in whole days: **today** for **15m**, **1h** and **Today**, **this week** for **Week**, and **in the last 30 days** for **30d**. Its title names the period. It has three tabs:
 
-Under the chart, the five sessions and the five [projects](../concepts/projects.md) that cost the most in the Date range. Either **View all →** opens [Projects](projects.md), where each project lists [its sessions](projects.md#a-projects-sessions).
+- **Sessions** lists each session's project, its id, and the day it was last active. Click one to open its [Session detail](projects.md#session-detail).
+- **Projects** lists each [project](../concepts/projects.md), its folder, and how many sessions it had in the period.
+- **Models** lists each model's cost and its share of the period.
+
+Each row's bar is as long as its share of the top row's cost and coloured by the models it used. While the Scope holds both Providers' Memberships, a session leads with its Provider's mark, a project with the mark of each Provider that worked in it, and a model with its Provider's. With the Provider switch on one Provider the marks go. Five rows show. In a wide window nine do, and **Models** leaves the tabs for a list of its own under the first. **All projects** opens [Projects](projects.md), where each project lists [its sessions](projects.md#a-projects-sessions). MaxPrice remembers the tab you chose on this computer.
+
+![Where it went this week, on Projects: northwind-api at D:\code\northwind-api led by both marks, C and G, at $20.54 over 21 sessions, then four projects Claude alone worked in, each led by C, from $10.53 to $7.45](../../screenshots/live-lists-providers.light.png "Where it went, both Providers")
 
 ## Reading the logs again
 
-MaxPrice watches Claude Code's logs and updates by itself. The pill at the topbar's right says how fresh the numbers are: **live · just now** or **live · 12s ago** after new usage, **idle** when nothing has arrived for a minute, and **reconnecting…** or **offline** when the window has lost the engine.
+The top bar's status opens [Connections](filters.md#the-status-and-connections), which says when new usage last arrived and holds **Refresh**. **Refresh**, or **Shift+R** anywhere outside a text field, reads every log again now, and then says **Refreshed · +N** with the number of new requests it found, or **Up to date**.
 
-Click the pill, or press **Shift+R** anywhere outside a text field, to read every log again now. It reads **refreshing…**, then **refreshed · +N** with the number of new requests it found, or **up to date**.
+Connections also lists anything that needs attention:
 
-The foot of the sidebar shows anything that needs attention, each with a dot: **claude.ai limits** and **Hub** with their state on hover (the limits' also says how long ago they were last read), **Session expired** when the session key needs replacing, **engine catching up** while a burst of usage is being read, and **watcher stalled** if MaxPrice stopped seeing new usage, which may not appear until you read the logs again.
+- Claude's limits, when the session key needs replacing.
+- ChatGPT's limits while ChatGPT is tracked, as **Signed in through Codex** with when it was last read, or **Codex signed out**.
+- The Hub, when it can't be reached.
+- **Engine**, **catching up**, while a burst of usage is being read.
+- **File watcher**, **stalled, refresh to catch up**, if MaxPrice stopped seeing new usage, which may not appear until you read the logs again.
+
+The status in the top bar names the worst of them.
 
 ## The filters
 
-The filter rail in the sidebar narrows Live, but not every part of it in the same way. Today and This week keep their own periods and ignore the Date range; the chart follows its span; the limit card shows what claude.ai reports, which no filter narrows. [Filters and the Scope](filters.md#which-filter-applies-where) has the whole table.
+[Filters](filters.md) narrows Live, but not every part of it in the same way. Today keeps to today. The chart and the list follow the chart's span. Limits shows what claude.ai reports, which no filter narrows. [Filters and the Scope](filters.md#which-filter-applies-where) has the whole table.

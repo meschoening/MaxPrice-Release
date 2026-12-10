@@ -29,7 +29,9 @@ export function hubConnectionDot(conn: HubConnection): string | null {
 // Text-emphasis class for the Settings status line's label — one class per
 // state, centralizing what was a bare-else ternary in HubSection. The non-null
 // return type makes a missing arm a compile error, keeping this exhaustive
-// alongside the dot map above and the shared label.
+// alongside the dot map above and the shared label. A failed state's word is in
+// the text colour: red is a mark, never small text (ADR-0161 §6), so the red
+// dot beside it carries the state.
 export function hubConnectionTextClass(conn: HubConnection): string {
   switch (conn) {
     case "connected":
@@ -41,9 +43,9 @@ export function hubConnectionTextClass(conn: HubConnection): string {
     case "keyless":
       return "text-warn";
     case "mismatch":
-      return "text-bad";
+      return "text-text";
     case "unauthorized":
-      return "text-bad";
+      return "text-text";
     case "off":
       return "text-soft";
   }

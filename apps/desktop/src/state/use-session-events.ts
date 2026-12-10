@@ -318,7 +318,7 @@ export async function streamSessionEvents(
 // ---------------------------------------------------------------------------
 
 // Drives the session detail page. `id` is the route param; `mode` is the cost
-// mode; `models` is the filter rail's model multi-select (ADR-0017); `machines`
+// mode; `models` is Filters' Models selection (ADR-0017); `machines`
 // is the alias-expanded machine multi-select (ADR-0041 M6); `organization` is
 // the Scope (ADR-0106, #637), absent under the default Scope. A change to any of the
 // five produces a new key → an automatic re-stream.

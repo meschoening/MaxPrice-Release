@@ -5,8 +5,9 @@ import { homeMembershipOf, type HomeMembership, type Settings } from "./settings
 // axis and the Organization axis, each a list of tokens:
 //   - `all`: any tracked value on that axis;
 //   - `home`: that axis's part of the Home membership;
-//   - a key: an Organization uuid, or an Account key (an account uuid, or a
-//     Pending account's `pending:<hash>`, ADR-0137 §1).
+//   - a key: an Organization uuid, or an Account key (an account uuid, a
+//     ChatGPT user id, or a Pending account's `pending:<hash>`, ADR-0137 §1,
+//     or ChatGPT's `openai-pending:<hash>`, #843).
 // Tokens on one axis are a union. An axis left unnamed matches any, and naming
 // neither axis means the Home membership (ADR-0136 §5's default), so a
 // single-Account install's default is the Home organization it always was.
@@ -95,11 +96,22 @@ export function scopeStateOf(
 // Organization's Unknown Membership, so code that narrows by axis narrows no
 // further than the list; the list itself is the exact predicate
 // (`scopeHasMembership`, the store's `memberships`). `[]` holds no Membership.
-export type ResolvedScope = {
+//
+// `openai` (#826) is OpenAI's own share of a Scope that spans both Providers,
+// matched against a Codex row instead of the axes above, which then hold
+// Claude's share alone: two Providers' axes are never joined, so a Claude
+// Account never pairs with a ChatGPT workspace, and one Provider's "any
+// Account" never widens the other's. `null` holds no Codex row. Absent, a
+// Codex row is matched by the axes above, as every row was before Map 10.
+export type ProviderScopeAxes = {
   organizations: string[];
   accounts: string[];
   unknownAccount: boolean;
+};
+
+export type ResolvedScope = ProviderScopeAxes & {
   memberships?: string[];
+  openai?: ProviderScopeAxes | null;
 };
 
 // The Scope that narrows nothing.
@@ -109,7 +121,8 @@ export const UNSCOPED: ResolvedScope = { organizations: [], accounts: [], unknow
 //
 // One Membership as a Scope token, the repeated `membership` query param:
 // `<organizationUuid>~<accountKey>`, the Account key an account uuid or a
-// Pending account's `pending:<hash>` (ADR-0137 §1), or `unknown` for the
+// Pending account's `pending:<hash>` (ADR-0137 §1; ChatGPT's keys too), or
+// `unknown` for the
 // Organization's Membership whose Account is not known (#635). The Account
 // axis's two-axis grammar cannot name an arbitrary set of Memberships (Alex in
 // Team with Blair in Blair-max would admit Blair in Team); a list of these

@@ -9,6 +9,7 @@ import {
   type WindowStates,
 } from "@maxprice/shared";
 import { terminalText } from "@maxprice/usage-core/terminal-text";
+import { type ChatgptRow, chatgptRowPhrase } from "./chatgpt-limits";
 import { limitsText, type MembershipRow, resetText, tonedPct } from "./membership-limits";
 import type { Style } from "./style";
 import type { Output } from "./table";
@@ -21,6 +22,11 @@ import type { Output } from "./table";
 // it. Nothing is estimated, and limits are never summed across Memberships.
 // The panel is never truncated: its lines are short, and a pipe keeps them
 // whole.
+//
+// While ChatGPT is a Tracked provider (#829), each Tracked ChatGPT Membership
+// adds a line after Claude's limits, before Today: `ChatGPT` (or `ChatGPT ·
+// <workspace>`, most used first) and its limits in the one phrase
+// (`chatgptLimitsPhrase`).
 
 // The popout's first-launch copy.
 export const NO_DATA = "No usage yet — MaxPrice is waiting for your first Claude Code session.";
@@ -72,9 +78,28 @@ export type LiveReport = {
   // window prints —.
   connected: boolean;
   today: LiveToday;
+  // The Tracked ChatGPT Memberships (`chatgptRows`), none while ChatGPT is
+  // excluded or the Scope spans no ChatGPT Membership.
+  chatgpt: readonly ChatgptRow[];
   now: number;
   display: TimeDisplay;
+  // Whether the Scope spans Claude (#828, ADR-0156 §3): false, as under
+  // `--provider chatgpt`, no Claude limit prints, and the panel is `Limits`,
+  // the ChatGPT lines and Today. Absent is true.
+  claude?: boolean;
 };
+
+// One line per ChatGPT Membership, its name and its phrase.
+function chatgptLimitLines(
+  rows: readonly ChatgptRow[],
+  options: { now: number; display: TimeDisplay },
+  s: Style,
+): Line[] {
+  return rows.map((row) => ({
+    key: terminalText(row.label),
+    value: chatgptRowPhrase(row, { ...options, style: s, toned: true }),
+  }));
+}
 
 // The header: `Limits · <Organization> (<plan>)`, the plan only where the
 // label is not already the plan word, as Settings' account cards print it.
@@ -93,10 +118,22 @@ function windowKey(w: MembershipWindow): string {
   return `${terminalText(w.model ?? "Model")} limit`;
 }
 
+// The first-launch copy shows only while no ChatGPT Membership holds a
+// reading either: Codex can write a reading before any usage.
+const empty = (report: { noData: boolean; chatgpt: readonly ChatgptRow[] }): boolean =>
+  report.noData && report.chatgpt.every((row) => row.reading === null);
+
 export function renderLive(report: LiveReport, out: Output): string {
-  if (report.noData) return `${NO_DATA}\n`;
+  if (empty(report)) return `${NO_DATA}\n`;
   const s = out.style;
   const { organization, now, display } = report;
+  if (report.claude === false) {
+    const lines = [
+      ...chatgptLimitLines(report.chatgpt, { now, display }, s),
+      todayLine(report.today, s),
+    ];
+    return [s.bold(LIMITS), ...rowsAt(lines, s)].join("\n") + "\n";
+  }
   const states = organization?.windowStates ?? null;
   const windows = membershipWindows(
     report.reading,
@@ -115,6 +152,7 @@ export function renderLive(report: LiveReport, out: Output): string {
   if (organization?.windowStates?.fiveHour === "absent") {
     lines.unshift({ key: "5-hour limit", value: s.dim(noFiveHourLimitWords(organization.plan)) });
   }
+  lines.push(...chatgptLimitLines(report.chatgpt, { now, display }, s));
   lines.push(todayLine(report.today, s));
   return [s.bold(limitsTitle(organization)), ...rowsAt(lines, s)].join("\n") + "\n";
 }
@@ -135,18 +173,22 @@ export type RankedLiveReport = {
   // The header's scope label, which Today's key carries.
   scopeLabel: string | null;
   today: Omit<LiveToday, "label">;
+  chatgpt: readonly ChatgptRow[];
   now: number;
   display: TimeDisplay;
 };
 
 export function renderRankedLive(report: RankedLiveReport, out: Output): string {
-  if (report.noData) return `${NO_DATA}\n`;
+  if (empty(report)) return `${NO_DATA}\n`;
   const s = out.style;
   const options = { roster: report.roster, now: report.now, display: report.display };
-  const limits: Line[] = report.rows.map((row) => ({
-    key: terminalText(row.label),
-    value: limitsText(row, options, s),
-  }));
+  const limits: Line[] = [
+    ...report.rows.map((row) => ({
+      key: terminalText(row.label),
+      value: limitsText(row, options, s),
+    })),
+    ...chatgptLimitLines(report.chatgpt, { now: report.now, display: report.display }, s),
+  ];
   const label = report.scopeLabel === null ? "Today" : `Today · ${report.scopeLabel}`;
   const listed = rowsAt([...limits, todayLine({ ...report.today, label }, s)], s);
   return [s.bold(LIMITS), ...listed.slice(0, -1), "", listed.at(-1)!].join("\n") + "\n";

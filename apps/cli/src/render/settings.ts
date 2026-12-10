@@ -22,7 +22,7 @@ export type SettingsView = {
   path: string;
   // The file's JSON object as read.
   raw: Record<string, unknown>;
-  // The rows, in order: all seven, or the one `get` named.
+  // The rows, in order: all nine, or the one `get` named.
   keys: readonly SettingKey[];
 };
 

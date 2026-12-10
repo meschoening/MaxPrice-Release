@@ -9,7 +9,8 @@ import { hubConnectionDot } from "./hub-status";
 import { STALE_HUB_LINE, STALE_USAGE_LINE } from "./stale-status";
 import { dotVariant, type DotVariant } from "./dot-variant";
 
-// The sidebar foot's live lines — claude.ai limits, the hub, and the episodic
+// The connection lines Connections draws (`connections.ts`; once the sidebar
+// foot's) — claude.ai limits, the hub, and the episodic
 // saturation line — derived away from the component so the rules that are easy
 // to get wrong are testable: the sticky-connecting rule here, and the stale rule
 // in `stale-status.ts` (shared with Settings). The semantic state → colour maps
@@ -123,7 +124,7 @@ export function usageFootLine(
   }
   if (connection === "expired") {
     // The dot comes from the same map as every other line's — only the TEXT
-    // colour is the component's own (see StatusBar).
+    // colour is the component's own (Connections' `conn-fix` link, top-bar.tsx).
     return {
       kind: "expired",
       variant: dotVariant(dot),
@@ -159,15 +160,4 @@ export function saturationFootLine(saturated: boolean, stale: boolean): boolean 
 // may not be being told.
 export function watcherFootLine(degraded: boolean, stale: boolean): boolean {
   return degraded && !stale;
-}
-
-// The foot draws a hairline above its lines; with nothing to draw, the hairline
-// is a broken-looking surface rather than a quiet one, so the whole block goes.
-export function footHasLines(
-  usage: UsageFootLine,
-  hub: HubFootLine | null,
-  showSaturation: boolean,
-  showWatcher = false,
-): boolean {
-  return usage.kind !== "hidden" || hub !== null || showSaturation || showWatcher;
 }

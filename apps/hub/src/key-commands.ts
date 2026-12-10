@@ -1,4 +1,5 @@
 import {
+  hubAnthropicAccounts,
   ACCOUNT_CREDENTIAL_KIND,
   ANTHROPIC_PROVIDER,
   CLAUDE_CODE_TOKEN_REFUSAL,
@@ -400,8 +401,9 @@ export function keyTable(rows: readonly KeyListRow[]): string {
 
 // The running Hub's rows: every Account its status lists, the unfiled key
 // first, in its order, labelled as `status` labels them (labelledAccounts).
+// A ChatGPT Account holds no key, so it has no row (ADR-0155 §9).
 export async function liveKeyRows(hub: RunningHub): Promise<KeyListRow[]> {
-  const { accounts } = liveStatus(hub);
+  const accounts = hubAnthropicAccounts(liveStatus(hub).accounts);
   return labelledAccounts(accounts, await liveAccountLabels(hub, accounts));
 }
 

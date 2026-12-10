@@ -15,6 +15,10 @@ import {
   type HubEventStamp,
   fleetCopySupersedes,
   fleetDedupKey,
+  fleetRowKey,
+  providerField,
+  OPENAI_PROVIDER,
+  type EventProvider,
   fleetDedupTokenTotal,
   fleetFullnessPartsExceed,
   internRowStrings,
@@ -82,6 +86,10 @@ export type FleetRecord = {
   readonly projectSlug: string;
   readonly sessionId: string;
   readonly bytes: number;
+  // The row's Provider, absent for a Claude row (ADR-0155 §4): the Provider
+  // exclusion's repair names this machine's own pairs of an Excluded provider
+  // from these records (ADR-0153 §3).
+  readonly provider?: EventProvider;
 };
 
 /** The record of `row`, whose canonical line costs `bytes`. */
@@ -95,6 +103,7 @@ export function fleetRecord(row: FleetEvent, bytes = fleetRowBytes(row)): FleetR
     projectSlug: row.projectSlug,
     sessionId: row.sessionId,
     bytes,
+    ...providerField(row.provider),
   };
 }
 
@@ -117,6 +126,10 @@ export type ArchiveRecord = {
   readonly projectSlug: string;
   readonly sessionId: string;
   readonly timestamp: string;
+  // The row's Provider, absent for a Claude row (ADR-0155 §4): a forget's
+  // pairs and the Provider exclusion's repair pick records by it (ADR-0153
+  // §3, ADR-0155 §13).
+  readonly provider?: EventProvider;
 };
 
 /** The archive record of `row`. */
@@ -130,6 +143,7 @@ export function archiveRecord(row: FleetEvent): ArchiveRecord {
     projectSlug: row.projectSlug,
     sessionId: row.sessionId,
     timestamp: row.timestamp,
+    ...providerField(row.provider),
   };
 }
 
@@ -341,11 +355,7 @@ function openFleetDatabase<T extends { readonly seq: number }>(
   // and seq it is stored under.
   function parseStored({ key, seq, body }: StoredRow): FleetEvent {
     const row = internRowStrings(fleetEventSchema.parse(JSON.parse(body)));
-    if (
-      !Number.isSafeInteger(seq) ||
-      key !== fleetEventKey(row.messageId, row.requestId) ||
-      seq !== row.seq
-    )
+    if (!Number.isSafeInteger(seq) || key !== fleetRowKey(row) || seq !== row.seq)
       throw new FleetDatabaseInvalid("Fleet database integrity mismatch");
     return row;
   }
@@ -452,7 +462,7 @@ function openFleetDatabase<T extends { readonly seq: number }>(
   }
   function put(row: FleetEvent): void {
     internRowStrings(row); // its strings become resident on commit (#361)
-    const key = fleetEventKey(row.messageId, row.requestId);
+    const key = fleetRowKey(row);
     const json = JSON.stringify(row);
     database()
       .query(
@@ -543,14 +553,34 @@ function hubStore(opts: FleetStoreOptions) {
   // engine's derived sets: a removed row's tag stays listed until the next
   // load. The Hub status reads it to list the Accounts the fleet names.
   let accountTagSet: Map<string, Set<string>> | null = null;
+  // Claude's tags alone: a Codex row's Account is a ChatGPT user, which the
+  // status's Anthropic entries never list (ADR-0155 §7, §9).
   function recordAccountTag(tags: Map<string, Set<string>>, row: FleetEvent): void {
-    if (row.accountUuid === undefined) return;
+    if (row.accountUuid === undefined || row.provider !== undefined) return;
     let organizations = tags.get(row.accountUuid);
     if (organizations === undefined) {
       organizations = new Set();
       tags.set(row.accountUuid, organizations);
     }
     if (row.organizationUuid !== undefined) organizations.add(row.organizationUuid);
+  }
+  // #801: the workspaces the Hub's Codex rows name, kept as the Account tags
+  // are (built at the first read after a load, extended at each committed
+  // accept, add-only between loads), so a Hub restarted before any client
+  // reports still tells a ChatGPT workspace from a Claude Organization.
+  let codexOrganizationSet: Set<string> | null = null;
+  function recordCodexOrganization(set: Set<string>, row: FleetEvent): void {
+    if (row.provider === OPENAI_PROVIDER && row.organizationUuid !== undefined) {
+      set.add(row.organizationUuid);
+    }
+  }
+  function codexOrganizations(): ReadonlySet<string> {
+    if (codexOrganizationSet === null) {
+      const set = new Set<string>();
+      for (const row of core.committed().values()) recordCodexOrganization(set, row);
+      codexOrganizationSet = set;
+    }
+    return codexOrganizationSet;
   }
   function accountTags(): ReadonlyMap<string, ReadonlySet<string>> {
     if (accountTagSet === null) {
@@ -568,8 +598,12 @@ function hubStore(opts: FleetStoreOptions) {
     return (cache ??= [...core.committed().values()].sort((a, b) => a.seq - b.seq));
   }
   // The resident row of one key, as this connection sees it (ADR-0110 §2).
-  function event(messageId: string, requestId: string | undefined): FleetEvent | undefined {
-    return core.residentByKey(fleetEventKey(messageId, requestId));
+  function event(
+    messageId: string,
+    requestId: string | undefined,
+    provider?: EventProvider,
+  ): FleetEvent | undefined {
+    return core.residentByKey(fleetEventKey(messageId, requestId, provider));
   }
   function prune(): void {
     const rows = database()
@@ -621,7 +655,7 @@ function hubStore(opts: FleetStoreOptions) {
       const upserts: FleetEvent[] = [];
       const stamps: HubEventStamp[] = [];
       for (const input of rows) {
-        const previous = event(input.messageId, input.requestId);
+        const previous = event(input.messageId, input.requestId, input.provider);
         let row = previous;
         // The one merge rule (ADR-0103, ADR-0137 §6): a larger total, or an
         // equal total gaining a tag or a better one (#374). A loser is stamped with the
@@ -633,7 +667,14 @@ function hubStore(opts: FleetStoreOptions) {
           set("eventSeq", seq);
           upserts.push(row);
         }
-        stamps.push({ messageId: input.messageId, requestId: input.requestId, seq: row!.seq });
+        // The Provider names the row's key (ADR-0155 §4): absent for Claude,
+        // so a Claude stamp is the bytes it always was.
+        stamps.push({
+          messageId: input.messageId,
+          requestId: input.requestId,
+          ...providerField(input.provider),
+          seq: row!.seq,
+        });
       }
       appendChange(upserts, []);
       accepted.push(...upserts);
@@ -646,6 +687,9 @@ function hubStore(opts: FleetStoreOptions) {
     });
     // Only a committed accept names an Account (a failed batch throws above).
     if (accountTagSet !== null) for (const row of accepted) recordAccountTag(accountTagSet, row);
+    if (codexOrganizationSet !== null) {
+      for (const row of accepted) recordCodexOrganization(codexOrganizationSet, row);
+    }
     return result;
   }
   async function remove(
@@ -668,13 +712,20 @@ function hubStore(opts: FleetStoreOptions) {
       const rows = all().filter(matches);
       const removeRow = database().query("DELETE FROM events WHERE key=?");
       for (const row of rows) {
-        const key = fleetEventKey(row.messageId, row.requestId);
+        const key = fleetRowKey(row);
         removeRow.run(key);
         core.stageDelete(key);
       }
       appendChange(
         [],
-        rows.map(({ messageId, requestId, seq }) => ({ messageId, requestId, seq })),
+        // Each deletion names its row's whole identity, its Provider included
+        // (ADR-0155 §4); a Claude row's deletion is the bytes it always was.
+        rows.map(({ messageId, requestId, provider, seq }) => ({
+          messageId,
+          requestId,
+          ...providerField(provider),
+          seq,
+        })),
       );
       const receipt: DeleteReceipt = {
         epoch: get("epoch"),
@@ -773,6 +824,7 @@ function hubStore(opts: FleetStoreOptions) {
     snapshotPage,
     all,
     accountTags,
+    codexOrganizations,
     get: event,
     getByKey: core.residentByKey,
     changeBytes: () =>
@@ -799,6 +851,7 @@ function hubStore(opts: FleetStoreOptions) {
       core.close();
       snapshots.clear();
       accountTagSet = null;
+      codexOrganizationSet = null;
     },
   };
 }
@@ -813,8 +866,12 @@ function replicaStore(opts: FleetStoreOptions) {
     () => {},
   );
   const { database, get, number, set, transaction } = core;
-  function event(messageId: string, requestId: string | undefined): FleetRecord | undefined {
-    return core.residentByKey(fleetEventKey(messageId, requestId));
+  function event(
+    messageId: string,
+    requestId: string | undefined,
+    provider?: EventProvider,
+  ): FleetRecord | undefined {
+    return core.residentByKey(fleetEventKey(messageId, requestId, provider));
   }
   function applySnapshot(page: FleetSnapshotPage): void {
     page = fleetSnapshotPageSchema.parse(page);
@@ -849,7 +906,7 @@ function replicaStore(opts: FleetStoreOptions) {
       const insert = database().query("INSERT INTO events(key,seq,body) VALUES (?,?,?)");
       for (const row of page.events) {
         internRowStrings(row); // its strings become resident on commit (#361)
-        const key = fleetEventKey(row.messageId, row.requestId);
+        const key = fleetRowKey(row);
         const json = JSON.stringify(row);
         try {
           insert.run(key, row.seq, json);
@@ -891,7 +948,7 @@ function replicaStore(opts: FleetStoreOptions) {
           throw new FleetRecoveryRequired("Invalid deletion generation");
         const removed: FleetChange["deletes"] = [];
         for (const row of change.deletes) {
-          const key = fleetEventKey(row.messageId, row.requestId);
+          const key = fleetRowKey(row);
           const result = database()
             .query("DELETE FROM events WHERE key=? AND seq=?")
             .run(key, row.seq);
@@ -971,7 +1028,7 @@ function archiveStore(opts: FleetStoreOptions) {
     return transaction(() => {
       let added = 0;
       for (const input of rows) {
-        const held = core.residentByKey(fleetEventKey(input.messageId, input.requestId));
+        const held = core.residentByKey(fleetRowKey(input));
         if (
           held !== undefined &&
           !fleetFullnessPartsExceed(
@@ -1014,8 +1071,12 @@ function archiveStore(opts: FleetStoreOptions) {
     push,
     remove,
     // The record of one key, as this connection sees it (ADR-0110 §2).
-    get: (messageId: string, requestId: string | undefined): ArchiveRecord | undefined =>
-      core.residentByKey(fleetEventKey(messageId, requestId)),
+    get: (
+      messageId: string,
+      requestId: string | undefined,
+      provider?: EventProvider,
+    ): ArchiveRecord | undefined =>
+      core.residentByKey(fleetEventKey(messageId, requestId, provider)),
     getByKey: core.residentByKey,
     // Every committed record with its key, as a fresh iterator. Read it
     // synchronously: records are published by commits.

@@ -3,10 +3,12 @@ import {
   formatCost,
   machineName,
   organizationCellLabels,
+  PROVIDER_NAMES,
+  providerOf,
   sessionProjectName,
   type SessionRow,
 } from "@maxprice/shared";
-import { type AccountCells, accountsText } from "../account-column";
+import { type AccountCells, accountsText, sessionRowKey } from "../account-column";
 import { modelFamilies, paintModels } from "./models";
 import type { ProjectsTotal } from "./projects";
 import {
@@ -18,6 +20,7 @@ import {
   renderTable,
   reportTitle,
   sortDescending,
+  spansProviders,
   titleLine,
 } from "./table";
 
@@ -67,12 +70,12 @@ function organizationCell(s: SessionRow, labels: ReadonlyMap<string, string>): s
 
 // The columns, left to right. `drop` is the order they go when the terminal
 // is too narrow: Input and Output together, then Models, Total tokens,
-// Machine, Organization, Account, Last activity. Session, Project and Cost
-// always stay. `maxprice sessions --help` says the same.
+// Machine, Organization, Account, Last activity, Provider. Session, Project
+// and Cost always stay. `maxprice sessions --help` says the same.
 export function sessionsColumns(
   report: Pick<
     SessionsReport,
-    "tz" | "now" | "spansOrganizations" | "labels" | "machines" | "accounts"
+    "tz" | "now" | "spansOrganizations" | "labels" | "machines" | "accounts" | "providers"
   >,
 ): Column<Line>[] {
   const { tz, now, labels, machines, accounts } = report;
@@ -86,11 +89,15 @@ export function sessionsColumns(
       : [
           {
             header: "Account",
-            text: text((s) => accountsText(accounts, accounts.byKey.get(s.sessionId) ?? [])),
+            text: text((s) => accountsText(accounts, accounts.byKey.get(sessionRowKey(s)) ?? [])),
             min: NAME_MIN.account,
             drop: 5,
           },
         ];
+  // ADR-0156 §2: a Session belongs to exactly one Provider.
+  const provider: Column<Line>[] = spansProviders(report)
+    ? [{ header: "Provider", text: text((s) => PROVIDER_NAMES[providerOf(s)]), drop: 7 }]
+    : [];
   const organization: Column<Line>[] = report.spansOrganizations
     ? [
         {
@@ -110,12 +117,13 @@ export function sessionsColumns(
       ),
     },
     { header: "Project", text: text(sessionProjectName), min: NAME_MIN.project },
+    ...provider,
     ...machine,
     ...account,
     ...organization,
     {
       header: "Models",
-      text: text((s) => modelFamilies(s.modelsUsed)),
+      text: text((s) => modelFamilies(s.modelsUsed, () => providerOf(s))),
       drop: 1,
       paint: paintModels,
     },

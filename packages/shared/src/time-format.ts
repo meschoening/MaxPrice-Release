@@ -290,6 +290,19 @@ export function formatWallDayMonth(instant: number | string | Date, display: Tim
   return `${MONTHS[parts.month - 1] ?? "?"} ${parts.day}`;
 }
 
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+// An instant's weekday in the zone, as "Thu". Like `formatWallDayMonth` it
+// names no clock time, so `display.timeFormat` is unread. `tzClockParts`
+// carries no weekday, so it is taken from the zone's civil date through
+// `Date.UTC`, a DST-free frame.
+export function formatWallWeekday(instant: number | string | Date, display: TimeDisplay): string {
+  const parts = partsOrNull(instant, display.tz);
+  if (parts === null) return NO_TIME;
+  const day = new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay();
+  return WEEKDAYS[day] ?? "?";
+}
+
 // A calendar date as the day a person names it: "today", "yesterday", "Oct 14"
 // earlier this year, "Oct 14, 2025" in an earlier one. For a report's Last
 // activity, which is a calendar date in the configured Timezone (the engine's

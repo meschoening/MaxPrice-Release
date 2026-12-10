@@ -4,10 +4,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { listen } from "@tauri-apps/api/event";
 import {
+  ANTHROPIC_PROVIDER,
+  chatgptTrayMemberships,
+  headOrganizationStatus,
+  organizationLabel,
   organizationLabelMap,
+  trayMemberships,
+  trayResolvedScope,
+  trayScopeHoldsChatgpt,
+  trayScopeHoldsClaudeOrganization,
+  type AccountEntry,
+  type ChatgptTrayMembership,
   type OrganizationEntry,
+  type OrganizationsResponse,
+  type Provider,
+  type TrayMembership,
+  type UsageCurrent,
   popoutQueryInputs,
-  popoutQuotaTag,
+  popoutOrganizationName,
   popoutReadings,
   scopeMembershipReadings,
   type PopoutReadings,
@@ -17,20 +31,21 @@ import {
   type StatusSnapshot,
   type TrackedMembership,
 } from "@maxprice/shared";
-import { rosterWindowState } from "@/lib/organization-scope-view";
 import { sidecarExited, sidecarFetch } from "@/lib/sidecar";
 import { insideTauri } from "@/lib/tauri";
 import { applyStoredTheme } from "@/lib/theme";
+import { UPDATE_AVAILABLE_EVENT } from "@/lib/update-offer";
 import { dailyQueryKey, fetchDaily } from "./use-daily";
 import {
   accountsQueryKey,
   fetchAccounts,
   fetchOrganizations,
   organizationsQueryKey,
+  useAccounts,
 } from "./use-organizations";
 import { fetchUsageCurrent, usageCurrentQueryKey } from "./use-usage-current";
 import { useScope } from "./use-scope";
-import { useScopeMemberships } from "./use-scope-memberships";
+import { liveScopeMemberships } from "@/lib/money-split";
 import { useSettings } from "./use-settings";
 
 // The popout's own data plumbing (map #168 M3; T5 decision 8): the popout's
@@ -131,11 +146,9 @@ export function exitProbeInterval(shown: boolean, exited: boolean | undefined): 
   return shown && exited !== true ? EXIT_PROBE_MS : false;
 }
 
-// Keep in lockstep with popout.rs's POPOUT_SHOWN_EVENT / POPOUT_HIDDEN_EVENT
-// and ambient.rs's UPDATE_AVAILABLE_EVENT.
+// Keep in lockstep with popout.rs's POPOUT_SHOWN_EVENT / POPOUT_HIDDEN_EVENT.
 const POPOUT_SHOWN_EVENT = "popout:shown";
 const POPOUT_HIDDEN_EVENT = "popout:hidden";
-const UPDATE_AVAILABLE_EVENT = "update:available";
 
 // /api/status, four-piece style (ADR-0004) — the popout needs `ready` +
 // `hasData` (the first-launch inset, which takes BOTH per ADR-0047; see
@@ -164,9 +177,10 @@ export type PopoutData = PopoutReadings & {
   // decides whether that makes the down state a stop.
   engineStopped: boolean;
   settled: boolean;
-  // The head's Organization's label for the eyebrow (`popoutQuotaTag`): the
-  // one Membership's while the source is `membership`.
-  quotaTag: string | null;
+  // The head Organization's label, which names the one-Membership head
+  // (`popoutOrganizationName`): the one Membership's while the source is
+  // `membership`.
+  organizationName: string | null;
   // Its plan word off the roster, null when unknown or not yet loaded.
   plan: string | null;
   // The Scope is every tracked Membership, and more than one
@@ -174,8 +188,86 @@ export type PopoutData = PopoutReadings & {
   allOrganizations: boolean;
   // The ranked Popout's readings (#638) while `popoutSource` is `ranked`,
   // else null: the one-Membership Popout.
-  ranked: Pick<RankedPopoutViewInput, "memberships" | "plans" | "windowState"> | null;
+  ranked: Pick<RankedPopoutViewInput, "memberships"> | null;
+  // While the Scope holds a ChatGPT Membership (#801, ADR-0168 §7), the
+  // tray's set over both Providers (`popoutTray`), which `ranked` and the
+  // one-Membership readings then give way to; null otherwise.
+  tray: PopoutTray | null;
+  // The Tracked providers, off the roster: what the first-launch inset waits
+  // for (`popoutNoDataWords`).
+  providers: readonly Provider[];
 };
+
+// The Popout over a set holding a ChatGPT Membership: a ChatGPT Membership
+// alone is the Popout of its windows, two or more, either Provider's, the
+// ranked Popout over both (`trayPopoutLines` sizes it the same way).
+export type PopoutTray =
+  | { kind: "chatgpt"; membership: ChatgptTrayMembership }
+  | { kind: "ranked"; memberships: TrayMembership[] };
+
+// The Tracked providers a roster names: Anthropic alone while it names none.
+export function rosterProviders(
+  roster: Pick<OrganizationsResponse, "providers"> | undefined,
+): readonly Provider[] {
+  return roster?.providers ?? [ANTHROPIC_PROVIDER];
+}
+
+// The tray set the Popout reads (`trayMemberships`), as the sidecar's
+// readout reads it, so the window the shell sized is the one drawn: the
+// status's ChatGPT Memberships the Scope holds, beside Claude's half, the
+// multi-Membership set's readings while it holds any, else the one-Account
+// head, from the head Organization's usage current and status entry. Null
+// while the Scope holds no ChatGPT Membership, or before `/api/accounts`
+// has answered. Pure, for its test.
+export function popoutTray(input: {
+  status: Pick<StatusSnapshot, "chatgpt" | "usageConnection" | "organizations"> | undefined;
+  settings: Parameters<typeof trayResolvedScope>[1] | undefined;
+  params: { account?: string[]; organization?: string[]; memberships?: string[] };
+  accounts: readonly AccountEntry[] | undefined;
+  roster: OrganizationsResponse | undefined;
+  claudeSet: readonly ScopeMembershipReading[];
+  quotaOrganization: string | undefined;
+  usage: UsageCurrent | undefined;
+}): PopoutTray | null {
+  const { status, settings, accounts, roster } = input;
+  const statuses = status?.chatgpt ?? [];
+  if (statuses.length === 0 || settings === undefined || accounts === undefined) return null;
+  const resolved = trayResolvedScope(
+    {
+      account: input.params.account ?? [],
+      organization: input.params.organization ?? [],
+      membership: input.params.memberships ?? [],
+    },
+    settings,
+  );
+  const labels = organizationLabelMap(roster?.organizations ?? []);
+  const chatgpt = chatgptTrayMemberships(statuses, accounts, labels, (m) =>
+    trayScopeHoldsChatgpt(resolved, m.organizationUuid, m.accountUuid),
+  );
+  const quota = input.quotaOrganization;
+  const home = settings.homeMemberships.anthropic ?? null;
+  const members = trayMemberships({
+    chatgpt,
+    claudeTracked: rosterProviders(roster).includes(ANTHROPIC_PROVIDER),
+    claudeSet: input.claudeSet,
+    claudeHead:
+      quota !== undefined && trayScopeHoldsClaudeOrganization(resolved, quota)
+        ? {
+            organizationUuid: quota,
+            accountKey: home?.organizationUuid === quota ? home.accountUuid : null,
+            label: organizationLabel(labels, quota),
+            connection: status?.usageConnection ?? "disconnected",
+            limits: headOrganizationStatus(status?.organizations, quota)?.limits ?? null,
+            reading: input.usage?.sample ?? null,
+          }
+        : null,
+  });
+  if (members === null) return null;
+  const [only] = members;
+  return members.length === 1 && only?.provider === "openai"
+    ? { kind: "chatgpt", membership: only }
+    : { kind: "ranked", memberships: members };
+}
 
 // What the Popout reads, by the Scope's multi-Membership set, which only an
 // install tracking two or more Accounts fills (`scopeMembershipSet`), as the
@@ -196,19 +288,18 @@ export function popoutSource(set: readonly TrackedMembership[]): PopoutSource {
 
 // The one-Membership Popout's head: the set's one Membership while the
 // source is `membership` and `/api/accounts` has answered, its Organization
-// naming the eyebrow (`popoutQuotaTag`) and the plan; else the Scope's head
+// naming the head (`popoutOrganizationName`) and the plan; else the Scope's head
 // Organization. Pure, for its test.
 export type PopoutHeadSource = {
   membership: ScopeMembershipReading | undefined;
   organization: string | undefined;
-  quotaTag: string | null;
+  organizationName: string | null;
   plan: string | null;
 };
 export function popoutHead(
   source: PopoutSource,
   readings: readonly ScopeMembershipReading[] | undefined,
   quotaOrganization: string | undefined,
-  multi: boolean,
   roster: readonly OrganizationEntry[] | undefined,
 ): PopoutHeadSource {
   const membership = source === "membership" ? readings?.[0] : undefined;
@@ -216,15 +307,27 @@ export function popoutHead(
   return {
     membership,
     organization,
-    quotaTag: popoutQuotaTag(multi, organization, roster),
+    organizationName: popoutOrganizationName(organization, roster),
     plan: roster?.find((o) => o.uuid === organization)?.plan ?? null,
   };
 }
 
 export function usePopoutData(): PopoutData {
   const { data: settings } = useSettings();
-  const { params: scope, quotaOrganization, isAll, multi } = useScope();
-  const { memberships: scopeSet } = useScopeMemberships();
+  const { params: scope, quotaOrganization, isAll, selection } = useScope();
+  // Claude's half of the multi-Membership set (`liveScopeMemberships`, as
+  // Live reads it), over Claude's Accounts alone, as the sidecar's readout
+  // reads it (#801): ChatGPT's Memberships join through `popoutTray`.
+  const { data: accountList } = useAccounts();
+  const scopeSet = useMemo(
+    () =>
+      liveScopeMemberships(
+        accountList?.accounts.filter((a) => a.provider === undefined),
+        settings,
+        selection,
+      ).memberships,
+    [accountList, settings, selection],
+  );
   const source = popoutSource(scopeSet);
   const rankedMode = source === "ranked";
   // The two sources that read the set read it off `/api/accounts`.
@@ -259,18 +362,19 @@ export function usePopoutData(): PopoutData {
   // while the Popout reads the set. This observer adds the deadline and,
   // while it reads the set, the popout's interval; on a one-Account install
   // it fetches nothing `useScope` does not.
+  // While ChatGPT is tracked the Popout names its Accounts off the roster.
+  const readsAccounts = readsSet || (statusQ.data?.chatgpt?.length ?? 0) > 0;
   const accountsQ = useQuery({
     queryKey: accountsQueryKey(),
     queryFn: ({ signal }) => withDeadline(signal, (s) => fetchAccounts(s)),
-    refetchInterval: shown && readsSet ? POPOUT_REFRESH_MS : false,
+    refetchInterval: shown && readsAccounts ? POPOUT_REFRESH_MS : false,
     retry: POPOUT_RETRY,
   });
   // The roster: the plan word (`none on Ultra`, ADR-0142 §2), the head
-  // Organization's label while more than one is tracked, and in ranked mode
-  // every row's name and Window states. Not part of `anyError`: a label is
-  // not a reading, so a failed roster leaves the eyebrow untagged, the plan
-  // unnamed (and ranked rows on the shared fallback label) rather than
-  // blanking the popout.
+  // Organization's label, and in ranked mode every row's name. Not part of
+  // `anyError`: a label is not a reading, so a failed roster leaves the head
+  // reading `Claude`, the plan unnamed (and ranked rows on the shared
+  // fallback label) rather than blanking the popout.
   const rosterQ = useQuery({
     queryKey: organizationsQueryKey(),
     queryFn: ({ signal }) => withDeadline(signal, (s) => fetchOrganizations(s)),
@@ -291,7 +395,7 @@ export function usePopoutData(): PopoutData {
     [readsSet, scopeSet, accountsQ.data, roster],
   );
   const rankedMemberships = rankedMode ? (setReadings ?? []) : null;
-  const head = popoutHead(source, setReadings, quotaOrganization, multi, roster);
+  const head = popoutHead(source, setReadings, quotaOrganization, roster);
   // The set's readings come off `/api/accounts`, so usage current is the
   // head Organization's popout's alone.
   const usageQ = useQuery({
@@ -303,7 +407,10 @@ export function usePopoutData(): PopoutData {
   });
 
   const anyError =
-    statusQ.isError || dailyQ.isError || (readsSet ? accountsQ.isError : usageQ.isError);
+    statusQ.isError ||
+    dailyQ.isError ||
+    (readsSet ? accountsQ.isError : usageQ.isError) ||
+    (readsAccounts && accountsQ.isError);
   const exitQ = useQuery({
     queryKey: popoutSidecarExitQueryKey(),
     queryFn: () => sidecarExited(),
@@ -320,8 +427,13 @@ export function usePopoutData(): PopoutData {
   //
   // Show: refetch everything, re-stamp the theme, and start the interval.
   // Hide: park the interval — the next show pays for the gap in one pass.
+  // The `storage` listener re-stamps too: WKWebView can hand a hidden
+  // webview the main window's write (Settings › Appearance)
+  // only after the next show, so a stamp on show alone can read the old
+  // Theme (seen on macOS, #787).
   useEffect(() => {
     if (!insideTauri()) return;
+    window.addEventListener("storage", applyStoredTheme);
     const self = getCurrentWebviewWindow();
     const unlistenShown = self.listen(POPOUT_SHOWN_EVENT, () => {
       setShown(true);
@@ -332,6 +444,7 @@ export function usePopoutData(): PopoutData {
       setShown(false);
     });
     return () => {
+      window.removeEventListener("storage", applyStoredTheme);
       void unlistenShown.then((off) => off());
       void unlistenHidden.then((off) => off());
     };
@@ -342,11 +455,24 @@ export function usePopoutData(): PopoutData {
   // once the accounts it reads have answered (they have: the source needs
   // them).
   const rosterSettled = rosterQ.data !== undefined || rosterQ.isError;
+  // While ChatGPT is tracked, once the accounts that name its Accounts
+  // have answered too.
   const settled =
     statusQ.data !== undefined &&
     dailyQ.data !== undefined &&
     rosterSettled &&
-    (readsSet ? accountsQ.data !== undefined : usageQ.data !== undefined);
+    (readsSet ? accountsQ.data !== undefined : usageQ.data !== undefined) &&
+    (!readsAccounts || accountsQ.data !== undefined);
+  const tray = popoutTray({
+    status: statusQ.data,
+    settings,
+    params: scope,
+    accounts: accountsQ.data?.accounts,
+    roster: rosterQ.data,
+    claudeSet: setReadings ?? [],
+    quotaOrganization,
+    usage: usageQ.data,
+  });
 
   return {
     anyError,
@@ -362,17 +488,12 @@ export function usePopoutData(): PopoutData {
       inputs.todayYmd,
       head.organization,
     ),
-    quotaTag: head.quotaTag,
+    organizationName: head.organizationName,
     plan: head.plan,
     allOrganizations: isAll,
-    ranked:
-      rankedMemberships === null
-        ? null
-        : {
-            memberships: rankedMemberships,
-            plans: new Map((roster ?? []).map((o) => [o.uuid, o.plan])),
-            windowState: (uuid, window) => rosterWindowState(roster, uuid, window),
-          },
+    ranked: rankedMemberships === null ? null : { memberships: rankedMemberships },
+    tray,
+    providers: rosterProviders(rosterQ.data),
   };
 }
 

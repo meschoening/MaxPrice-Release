@@ -1,6 +1,6 @@
 {
   "name": "@maxprice/sidecar",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -11,7 +11,8 @@
     "build:binaries": "bun run scripts/build-binaries.ts",
     "bench:scan": "bun run scripts/bench-scan.ts",
     "typecheck": "tsc --noEmit",
-    "test": "TZ=America/Chicago bun test"
+    "test": "TZ=America/Chicago bun test",
+    "test:codex": "TZ=America/Chicago bun test src/engine/codex scripts/codex-census"
   },
   "dependencies": {
     "@maxprice/shared": "workspace:*",

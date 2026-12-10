@@ -67,9 +67,9 @@ export function labelModeFor(span: Span | undefined, weekAnchored: boolean): Lab
 // same buckets, fewer units, the authored 10px axis type at 10px in a 240px-
 // tall box rather than 8.2px in a 196px one.
 //
-// `view.h` stays 240 VIEW UNITS at every width. The rendered px height
-// therefore stops growing above the cap (384px) and still scales below it,
-// which is the chosen behaviour, not a rounding to correct.
+// `view.h` stays 240 VIEW UNITS at every width for every chart but Live's,
+// whose box CSS sizes between a floor and a ceiling and whose view is that box,
+// one unit to the pixel (`chartViewFluid`, ADR-0165 §1).
 const K_MAX = 1.6;
 
 // Half a clamped day label, kept in view units — derived from the base view so
@@ -95,13 +95,35 @@ export function chartViewAt(w: number): ChartView {
   };
 }
 
+// Live's chart has a height of its own (ADR-0161 §4, ADR-0165 §1): its box is
+// sized by CSS between a floor and a ceiling, so its view is the box itself,
+// one unit to the pixel, and its 12px labels render at 12px at every width
+// (ADR-0161 §3). The left gutter is wider than the base view's, so a
+// four-figure tick label (`$1200` at 12px) clears the frame. Every other chart
+// keeps the fixed-height view above.
+export const FLUID_X0 = 52;
+export function chartViewFluid(boxPx: number, heightPx: number): ChartView {
+  const w = Math.max(1, Math.round(boxPx));
+  const h = Math.max(CHART_VIEW.h / 2, Math.round(heightPx));
+  return {
+    w,
+    h,
+    x0: FLUID_X0,
+    x1: w - RIGHT_GUTTER,
+    y0: CHART_VIEW.y0,
+    y1: h - (CHART_VIEW.h - CHART_VIEW.y1),
+  };
+}
+
 export type SegLayout = { x: number; y: number; w: number; h: number; color: string };
 export type ClusterLayout = {
   index: number;
   // Full-cluster hover hit rect (spans y0..y1; the renderer supplies the ys).
   hitX: number;
   hitW: number;
-  ghost: { x: number; w: number; yTop: number; r: number } | null;
+  // The comparison's dashed cap (ADR-0165 §4): a line across the bar's own
+  // width at the previous period's total for this bucket.
+  ghost: { x: number; w: number; yTop: number } | null;
   // One per model series, zero-height segs kept (morph stability: the same
   // rect count survives any same-shape data change).
   segs: SegLayout[];
@@ -114,7 +136,8 @@ export type LineLayout = {
   color: string;
   // "x,y x,y …" polyline points.
   points: string;
-  // Prev-period dashed line — same color at 0.45 (renderer's opacity).
+  // Prev-period dashed line, drawn only beside a single line: a chart of
+  // several lines compares by the legend's number alone (ADR-0165 §4).
   ghostPoints: string | null;
   // Single-series cumulative fill (non-log) else null.
   areaPath: string | null;
@@ -126,8 +149,8 @@ export type ChartLayout = {
   // for bars, clusters when sparse / bands when dense (ADR-0046).
   clusters: ClusterLayout[] | null;
   bands: BandLayout[] | null;
-  // The dense ghost: ONE step-area silhouette behind the bands, replacing the
-  // per-cluster twin (which cannot fit beside a bar at this density). Null when
+  // The dense ghost: ONE step-area silhouette behind the bands, in place of the
+  // per-cluster cap (too thin to read at this density). Null when
   // the ghost is off or the layout is not dense.
   ghostSilhouette: string | null;
   lines: LineLayout[] | null;
@@ -141,7 +164,7 @@ export type ChartLayout = {
   // Hover: index = clamp(floor((vx - x0) / clusterWidth)).
   clusterWidth: number;
   // Every bucket's center x, in bucket order (sparse bars center on the bar
-  // itself, right of the ghost twin; dense bands and lines on the whole bucket
+  // itself; dense bands and lines on the whole bucket
   // slot). The renderer reads this for its hover crosshair rather than
   // recomputing the rule, so the two can never disagree about where a bucket
   // is; the `now` marker sits on one of these centers exactly.
@@ -170,23 +193,14 @@ export function niceCeil(x: number): number {
   return 10 * pow;
 }
 
-// Rounded-top bar path (square baseline). rr clamps to half the bar height so
-// a short bar degrades to a pill-top rather than self-intersecting; exported
-// for the ghost `d` tween (Task 2), which interpolates yTop through this.
-export function roundTopPath(x: number, w: number, yTop: number, r: number, y1: number): string {
-  const rr = Math.min(r, Math.max(0, y1 - yTop) / 2);
-  const y = Math.min(yTop, y1);
-  return (
-    `M${x} ${y1}V${(y + rr).toFixed(2)}Q${x} ${y.toFixed(2)} ${(x + rr).toFixed(2)} ${y.toFixed(2)}` +
-    `H${(x + w - rr).toFixed(2)}Q${(x + w).toFixed(2)} ${y.toFixed(2)} ${(x + w).toFixed(2)} ${(y + rr).toFixed(2)}V${y1}Z`
-  );
-}
-
-// Cluster geometry: bars cap at the mock's 22px and shrink with dense windows;
-// the ghost bar is a narrower single-tone twin left of the bar. Compact strip
-// charts fill more of the slot (0.42 vs 0.28) — at 64px tall the full-chart
-// fraction reads as slivers; the mock's own mini chart fills ~0.69 of its
-// pitch, so the thicker compact bar moves toward it (M4 gate feedback).
+// Cluster geometry: the comparison is a dashed cap across the bar itself
+// (ADR-0165 §4), so it takes no width of its own. A full chart's bar fills
+// BAR_FILL of its slot up to BAR_MAX_W (#872: at the mock's old 22px cap and
+// 0.28 of the slot, a Week's bar was about a seventh of its day at 1280), and
+// shrinks with dense windows. Compact strips keep 0.42 of the slot under 22
+// (M4 gate feedback: at 64px tall a thinner bar reads as slivers).
+const BAR_FILL = 0.6;
+const BAR_MAX_W = 96;
 // The three floors below which a cluster's side-by-side content cannot shrink.
 // SPARSE_MIN_CLUSTER_W is their sum, so raising any one of them moves the dense
 // threshold with it rather than leaving it silently stale.
@@ -194,24 +208,23 @@ const BAR_MIN_W = 2.5;
 const GHOST_MIN_W = 1.5;
 const GAP_MIN_W = 1.5;
 
-function barGeom(view: ChartView, n: number, ghost: boolean, compact: boolean) {
+function barGeom(view: ChartView, n: number, compact: boolean) {
   // max(1, n): an empty window still needs finite numbers (nothing draws; the
   // DOM empty overlay covers the frame).
   const cw = (view.x1 - view.x0) / Math.max(1, n);
-  const bw = Math.min(22, Math.max(BAR_MIN_W, cw * (compact ? 0.42 : 0.28)));
-  const gw = Math.max(GHOST_MIN_W, bw * 0.55);
-  const gap = Math.min(4, Math.max(GAP_MIN_W, cw * 0.05));
-  const raw = ghost ? gw + gap + bw : bw;
-  // Scale the whole cluster's content down proportionally when the slot cannot
-  // hold the authored floors, so the marks always fit — bar, ghost and gap keep
-  // their 2.5 : 1.5 : 1.5 ratio and together fill the slot exactly.
+  const bw = compact
+    ? Math.min(22, Math.max(BAR_MIN_W, cw * 0.42))
+    : Math.min(BAR_MAX_W, Math.max(BAR_MIN_W, cw * BAR_FILL));
+  const raw = bw;
+  // Scale the bar down when the slot cannot hold its authored floor, so the
+  // marks always fit. The twin this once also fitted beside the bar is gone
+  // (ADR-0165 §4); the floors below still set the dense threshold.
   //
   // `fit === 1` AT EVERY BOX >= 720, by construction and by test: the last
   // sparse n is 121, and against the base view's 668-unit plot that is 5.521
-  // units per cluster against 5.5 of content (122 is already dense). So the base
-  // view, every above-cap view, and therefore every authored geometry number in
-  // this module are byte-identical to what shipped — the clamp only exists
-  // BELOW the base width.
+  // units per cluster against 5.5 of content (122 is already dense). So at the
+  // base view and every above-cap view a bar is exactly its authored width —
+  // the clamp only exists BELOW the base width.
   //
   // Below it the fit does bite, because the view narrows while the dense
   // threshold does not: at a 553px box the plot is 501 units, so the floors stop
@@ -224,22 +237,21 @@ function barGeom(view: ChartView, n: number, ghost: boolean, compact: boolean) {
   // ~40%-alpha ghost paint on top of bucket i's bar, which is what the
   // unclamped geometry did (up to 1.36u of a 2.5u bar, at 1 unit = 1 CSS px).
   const fit = Math.min(1, cw / raw);
-  return { cw, bw: bw * fit, gw: gw * fit, gap: gap * fit, contentW: raw * fit };
+  return { cw, bw: bw * fit, contentW: raw * fit };
 }
 
-// The narrowest cluster that still fits a side-by-side bar + ghost twin, at the
-// geometry floors in barGeom (summed from them, not restated). Below this the
-// twin would overdraw its neighbours, so the layout switches to dense mode
-// (ADR-0046). Against the 668-unit plot that lands the switch at 122 buckets,
+// The narrowest sparse cluster, summed from the three floors above. They were
+// the bar, the ghost twin that once stood beside it and the gap between; the
+// twin became a cap across the bar (ADR-0165 §4), but the sum still sets the
+// dense threshold, which ADR-0046 and ADR-0073 fixed at 121 buckets against the
+// base view. Against the 668-unit plot that lands the switch at 122 buckets,
 // which no Live span reaches since the `block` span went (ADR-0142): the
-// Projects strip's long daily ranges do. `1h` tops out at 60 one-minute buckets (~11.1 units per cluster, twice the
-// threshold) and stays comfortably sparse; `today`'s bars stay on the calendar
-// hour at 24, its line is a lines mark (never dense), and week/30d bars are daily.
+// Projects strip's long daily ranges do. `1h` tops out at 60 one-minute buckets
+// and stays comfortably sparse; `today`'s bars stay on the calendar hour at 24,
+// its line is a lines mark (never dense), and week/30d bars are daily.
 //
-// Deliberately GHOST-INDEPENDENT. With the ghost off, bars alone would keep
-// fitting to 267 buckets, but deriving the threshold from actual fit would make
-// the render mode flip when the legend's ghost pill is toggled. One fixed
-// number keeps a given window's appearance stable under that toggle.
+// Deliberately GHOST-INDEPENDENT, so a window's appearance never flips when the
+// legend's comparison key is toggled.
 export const SPARSE_MIN_CLUSTER_W = GHOST_MIN_W + GAP_MIN_W + BAR_MIN_W;
 
 // The last sparse bucket count — an ABSOLUTE `n`, derived once against the BASE
@@ -302,7 +314,7 @@ function stepAreaPath(
 // that needs the rendered text width, which this layer cannot measure: it is
 // pure geometry and its suite runs in Bun, where there is no font at all. It
 // estimates instead, from a per-character table of em advances measured in the
-// shipping WebView at the `.day` font (Manrope 500, 10px — globals.css). The
+// shipping WebView at the `.day` font (Manrope 500, then 10px — globals.css). The
 // estimate is deliberately an UPPER bound, verified against every label the app
 // can produce (606 of them: both hour cycles, dated and undated, every ISO date
 // and month name), tightest at 0.967 of the estimate. Over-estimating only
@@ -311,12 +323,13 @@ function stepAreaPath(
 //
 // The em table is SIZE- and WEIGHT-free by construction, so the same advances
 // serve every chrome text once scaled by its own font size:
-// - `.day` (10px/500) is what the table was measured at — the 0.967 floor.
-// - `.day-today` (10px/800, the `isNow` label) reuses it unchanged: Manrope's
+// - `.day` (now 12px/500, ADR-0161 §3's floor; measured at 10px) — the 0.967
+//   floor holds at any size, since the advances are in em.
+// - `.day-today` (12px/800, the `isNow` label) reuses it unchanged: Manrope's
 //   digits are tabular and do not widen at all from 500→800, and only the
 //   AM/PM letters move (~1.7%), on strings already well inside the bound.
 //   Measured worst ratio 0.9792 ("06:00"), so the table still bounds it.
-// - `.peak-label` (10.5px/600 + a 3.5px halo stroke) needs BOTH corrections and
+// - `.peak-label` (12px/600 + a 3.5px halo stroke) needs BOTH corrections and
 //   gets them through `opts`: without them "123M" measures 1.0204 of its
 //   estimate before the halo and 1.1995 with it, i.e. it still clipped after
 //   the containment fix. See PEAK_LABEL_METRICS.
@@ -327,24 +340,24 @@ function stepAreaPath(
 // bump has a documented tripwire:
 //   - `@fontsource-variable/manrope`, pinned at 5.2.8 in packages/glass/package.json
 //   - the `.day` / `.day-today` / `.peak-label` rules in
-//     apps/desktop/src/styles/globals.css (10px/500, 10px/800, 10.5px/600 + 3.5
+//     apps/desktop/src/styles/globals.css (12px/500, 12px/800, 12px/600 + 3.5
 //     stroke)
 // Change either and the drift shows up in the measured-width FLOOR fixture in
 // chart-layout.test.ts, which is the signal to re-measure. Going stale is
 // graceful — the worst case is an edge label a few units off-center, never a
-// crash — and Manrope plus the 10px `.day` size are design-system fixtures
-// (ADR-0043).
-const LABEL_FONT_PX = 10;
+// crash — and Manrope plus the 12px `.day` size are design-system fixtures
+// (ADR-0043, ADR-0161 §3).
+const LABEL_FONT_PX = 12;
 
 // Per-style corrections to the base table: `px` the rendered font size, `pad`
 // any ink painted OUTSIDE the glyph advances (a halo stroke's full outward
 // overhang, both sides summed).
 export type LabelMetrics = { px?: number; pad?: number };
 
-// The peak label paints at 10.5px/600 under `paint-order: stroke` with
+// The peak label paints at 12px/600 under `paint-order: stroke` with
 // `stroke-width: 3.5`, so its halo reaches 1.75 past each end of the text —
 // 3.5 units of extra width that must clear the frame with the glyphs.
-export const PEAK_LABEL_METRICS: LabelMetrics = { px: 10.5, pad: 3.5 };
+export const PEAK_LABEL_METRICS: LabelMetrics = { px: 12, pad: 3.5 };
 
 export function estimateLabelWidth(text: string, opts?: LabelMetrics): number {
   const px = opts?.px ?? LABEL_FONT_PX;
@@ -373,6 +386,26 @@ function clampLabelX(x: number, text: string, viewW: number, opts?: LabelMetrics
   // ~81, the widest peak label ~57 including its halo).
   if (half * 2 >= viewW) return viewW / 2;
   return Math.min(Math.max(x, half), viewW - half);
+}
+
+// The renderer ends each tick label TICK_GAP units left of the plot
+// (`glass-chart.tsx`'s `.tick`), so the gutter must hold the widest label, the
+// gap and a unit or two of margin. Live's fluid view gives 52 (FLUID_X0),
+// which holds `$1200` but not a log axis in one money format (`$100.00`,
+// #872): such an axis takes the room it needs from the plot rather than
+// clipping its labels at the view's edge. Only a gutter too narrow moves, so
+// every axis that already fitted keeps its geometry.
+export const TICK_GAP = 6;
+const TICK_MARGIN = 2;
+
+export function fitTickGutter(
+  view: ChartView,
+  gridLines: ReadonlyArray<{ label: string }>,
+): ChartView {
+  let widest = 0;
+  for (const g of gridLines) widest = Math.max(widest, estimateLabelWidth(g.label));
+  const need = Math.ceil(widest + TICK_GAP + TICK_MARGIN);
+  return need > view.x0 ? { ...view, x0: need } : view;
 }
 
 // Which buckets get an x-axis label: every `step`th plus always the last (the
@@ -415,12 +448,22 @@ export function buildChartLayout(
   // this layer emits already reads it, so going fluid changed nothing below
   // this line. Absent, the module constants stand: before the first
   // measurement, and for the compact strips, which are deliberately fixed.
-  opts: { compact: boolean; labelMode: LabelMode; span?: Span; view?: ChartView },
+  // `fitGutter` widens the left gutter to the widest tick label, as Live's
+  // chart asks (`fitTickGutter`); absent, the view's own gutter stands.
+  opts: {
+    compact: boolean;
+    labelMode: LabelMode;
+    span?: Span;
+    view?: ChartView;
+    fitGutter?: boolean;
+  },
 ): ChartLayout {
-  const view: ChartView = opts.view ?? (opts.compact ? COMPACT_VIEW : CHART_VIEW);
+  let view: ChartView = opts.view ?? (opts.compact ? COMPACT_VIEW : CHART_VIEW);
   const n = model.buckets.length;
   const plotH = view.y1 - view.y0;
-  const geom = barGeom(view, n, model.ghost, opts.compact);
+  // A chart of several lines compares by the legend's number, with no line
+  // (ADR-0165 §4); a single line keeps its one dashed twin.
+  const ghostLine = model.ghost && model.series.length === 1;
   // Dense mode is a BARS concern: lines are already one element per series at
   // any bucket count. Compact strips are daily-fed (≤30 buckets) and never
   // reach the threshold, but the check is uniform rather than mode-gated.
@@ -463,23 +506,27 @@ export function buildChartLayout(
     } else {
       for (const s of model.series) {
         s.values.forEach(consider);
-        if (model.ghost) s.prevValues?.forEach(consider);
+        if (ghostLine) s.prevValues?.forEach(consider);
       }
     }
     const step = niceCeil(max / 3);
     const top = step * 3;
-    const tickLabel = model.scale.tickLabel;
     y = (v) => view.y1 - (Math.max(0, v) / top) * plotH;
     scaleSig = "lin";
-    if (!opts.compact)
-      gridLines = [0, step, 2 * step, top].map((v) => ({ y: y(v), label: tickLabel(v) }));
+    if (!opts.compact) {
+      // Labelled as one axis: a money axis writes each tick with the same
+      // decimals (#872).
+      const values = [0, step, 2 * step, top];
+      const labels = model.scale.tickLabels(values);
+      gridLines = values.map((v, i) => ({ y: y(v), label: labels[i] ?? "" }));
+    }
   }
+  if (opts.fitGutter === true) view = fitTickGutter(view, gridLines);
+  const geom = barGeom(view, n, opts.compact);
 
   // --- marks ----------------------------------------------------------------
-  // Bucket centers: bars center on the bar itself (right of the ghost),
-  // lines on the whole cluster.
-  const barX = (i: number) =>
-    view.x0 + i * geom.cw + (geom.cw - geom.contentW) / 2 + (model.ghost ? geom.gw + geom.gap : 0);
+  // Bucket centers: bars center on the bar itself, lines on the whole cluster.
+  const barX = (i: number) => view.x0 + i * geom.cw + (geom.cw - geom.contentW) / 2;
   // Dense bands fill their whole bucket slot, so their center is the slot's —
   // the same rule lines already use.
   const centerX = (i: number) =>
@@ -565,8 +612,8 @@ export function buildChartLayout(
     });
   } else if (model.mark === "bars") {
     clusters = [];
+    const capOverhang = Math.min(4, Math.max(0, (geom.cw - geom.bw) / 4));
     for (let i = 0; i < n; i++) {
-      const sx = view.x0 + i * geom.cw + (geom.cw - geom.contentW) / 2;
       const bx = barX(i);
       // The topmost surviving segment keeps its full top (the carve
       // exception): find it up front.
@@ -594,12 +641,13 @@ export function buildChartLayout(
         index: i,
         hitX: view.x0 + i * geom.cw,
         hitW: geom.cw,
+        // The cap overhangs the bar a little each side, so it reads at a bar's
+        // own top too, while staying inside the bucket's slot.
         ghost: model.ghost
           ? {
-              x: sx,
-              w: geom.gw,
-              yTop: y(model.prevTotals?.[i] ?? 0),
-              r: Math.min(4, geom.gw / 2.2),
+              x: bx - capOverhang,
+              w: geom.bw + 2 * capOverhang,
+              yTop: Math.min(y(model.prevTotals?.[i] ?? 0), view.y1),
             }
           : null,
         segs,
@@ -627,7 +675,7 @@ export function buildChartLayout(
       color: s.color,
       points: s.values.map((v, i) => pt(i, v)).join(" "),
       ghostPoints:
-        model.ghost && s.prevValues ? s.prevValues.map((v, i) => pt(i, v)).join(" ") : null,
+        ghostLine && s.prevValues ? s.prevValues.map((v, i) => pt(i, v)).join(" ") : null,
       areaPath: singleCumArea
         ? `M${s.values.map((v, i) => pt(i, v)).join("L")}V${view.y1}H${centerX(0).toFixed(1)}Z`
         : null,

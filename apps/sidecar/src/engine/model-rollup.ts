@@ -1,5 +1,5 @@
 import type { CostBreakdown, CostMode, ModelBreakdown } from "@maxprice/shared";
-import { computeCostBreakdownInto, emptyCostBreakdown } from "@maxprice/shared";
+import { computeCostBreakdownInto, emptyCostBreakdown, pricedAsOf } from "@maxprice/shared";
 import type { StoredEvent } from "./store";
 
 // Part 4.5 — the shared model-rollup primitives for the engine aggregators.
@@ -120,7 +120,7 @@ export function foldModelUsage(rollup: ModelRollup, event: StoredEvent, cost: Co
 // their own instead: the first folds an event into several rollups, the second
 // also streams each event's total.
 export function priceAndFold(rollup: ModelRollup, event: StoredEvent, mode: CostMode): void {
-  computeCostBreakdownInto(eventCost, event.model, event, mode, event.costUSD);
+  computeCostBreakdownInto(eventCost, event.model, event, mode, event.costUSD, pricedAsOf(event));
   foldModelUsage(rollup, event, eventCost);
 }
 

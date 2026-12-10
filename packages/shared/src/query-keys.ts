@@ -12,8 +12,8 @@ import { scopeKeyPart, type ScopeQueryParams } from "./scope-params";
 // cost-mode change affects without per-key plumbing.
 
 export type DateWindow = { since?: string; until?: string };
-// Multi-value as of Part 4: the filter rail's project / model multi-selects
-// pass their full arrays through (Part 2 truncated to the first selection). An
+// Multi-value as of Part 4: Filters' Projects and Models selections pass
+// their full arrays through (Part 2 truncated to the first selection). An
 // absent or empty array means "no filter". `machines` joins as the third axis
 // (ADR-0041 M6) — exact machineId match engine-side; the RENDERER expands
 // merge-alias closures before building keys/URLs, so these are raw ids.
@@ -39,6 +39,7 @@ export type QueryInput = DateWindow &
     organization?: string[];
     account?: string[];
     memberships?: string[];
+    provider?: string[];
   };
 
 // Drop empty arrays to `undefined` and sort the surviving ones so the TanStack
@@ -60,6 +61,7 @@ function normalize(input: QueryInput): QueryInput {
     organization: normalizeList(input.organization),
     account: normalizeList(input.account),
     memberships: normalizeList(input.memberships),
+    provider: normalizeList(input.provider),
   };
 }
 

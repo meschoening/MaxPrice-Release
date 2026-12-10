@@ -2,12 +2,13 @@ import { useState } from "react";
 import { CONNECT_COPY, type ConnectOrganizationView } from "@/lib/connect-flow";
 import { UNREADABLE_PILL, UNREADABLE_TITLE, type MembershipRowView } from "@/lib/accounts-view";
 import type { ConnectSuccess } from "@/state/use-connect-flow";
+import { StateLine } from "@/components/state-lines";
 import { HomeBadge, Pill, SessionKeyText, TrackSwitch } from "./atoms";
 
 // Settings › Accounts' Connect flow (#621's "The Connect flow"; ADR-0138
 // §2–§4): its paste step and its result step, inline where it opened. The run
-// and its state live in `useConnectFlow` (state/use-connect-flow.ts), so a
-// card that regroups when Connect tracks its Account keeps its result; the
+// and its state live in `useConnectFlow` (state/use-connect-flow.ts), so an
+// Account that regroups when Connect tracks it keeps its result; the
 // page binds the run. Both steps are pure here.
 
 export function ConnectPasteContent({
@@ -88,9 +89,13 @@ export function ConnectResultContent({
         {result.title}
       </h3>
       {result.mismatch !== null ? (
-        <p className="connect-mismatch">
-          <b>{result.mismatch.lead}</b> {result.mismatch.text}
-        </p>
+        // A key for another Account: an amber line, unboxed (ADR-0166 §10).
+        <StateLine
+          tone="warn"
+          className="connect-mismatch"
+          title={result.mismatch.lead}
+          reason={result.mismatch.text}
+        />
       ) : result.sentences.length > 0 ? (
         <p className="connect-lead">{result.sentences.join(" ")}</p>
       ) : null}

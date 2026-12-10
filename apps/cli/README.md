@@ -1,6 +1,6 @@
 # The MaxPrice Headless client
 
-`maxprice` is the Headless client: MaxPrice with no window, for a Linux server or a Mac that nobody sits at. It tracks this machine's Claude Code usage from its session logs, prints the Desktop client's reports in a terminal, and can join a Hub as a Connected client. Its commands also do what the Desktop client's Settings do: choose the Accounts, Organizations and Home membership it counts, and connect session keys and Gateways. It is one binary, built for Linux x64 with glibc and for macOS on Apple Silicon.
+`maxprice` is the Headless client, MaxPrice with no window, for a Linux server or a Mac that nobody sits at. It tracks this machine's Claude Code usage from its session logs, and once you track ChatGPT with [`maxprice provider track chatgpt`](#maxprice-provider-listtrackexclude), its Codex usage too. It prints the Desktop client's reports in a terminal, and can join a Hub as a Connected client. Its commands also do what the Desktop client's Settings do: choose the Providers, Accounts, Organizations and Home memberships it counts, and connect session keys and Gateways. It is one binary, built for Linux x64 with glibc and for macOS on Apple Silicon.
 
 ## Contents
 
@@ -12,6 +12,7 @@
 - [Exit codes](#exit-codes)
 - [Updating](#updating)
 - [A Desktop client on the same machine](#a-desktop-client-on-the-same-machine)
+- [ChatGPT's limits and Codex's app-server](#chatgpts-limits-and-codexs-app-server)
 - [The data dir](#the-data-dir)
 - [Uninstalling](#uninstalling)
 - [Troubleshooting](#troubleshooting)
@@ -29,7 +30,7 @@ Download the Linux tarball, then, in the directory that holds it and no other `m
 mkdir -p ~/.local/bin && tar -xzf maxprice_*_linux-x64.tar.gz -C ~/.local/bin
 ```
 
-The same line replaces an older `maxprice` there and leaves the rest of `~/.local/bin` alone. It needs no root. A daemon already running keeps the old version, and the other commands exit 4 until it restarts, so restart it: `systemctl --user restart maxprice` for the user unit. [`maxprice update`](#updating) replaces the binary and restarts the unit in one step.
+The same line replaces an older `maxprice` there and leaves the rest of `~/.local/bin` alone. It needs no root. A daemon already running keeps the old version, and the other commands exit 4 until it restarts, so restart it, with `systemctl --user restart maxprice` for the user unit. [`maxprice update`](#updating) replaces the binary and restarts the unit in one step.
 
 On Ubuntu and Debian, the default `~/.profile` adds `~/.local/bin` to `PATH` at your next login once the directory exists. Until then, or in a shell that does not, add it yourself:
 
@@ -52,9 +53,9 @@ v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/meschoenin
 mkdir -p ~/.local/bin && curl -fsSL "https://github.com/meschoening/MaxPrice-Release/releases/download/v$v/maxprice_${v}_darwin-arm64.tar.gz" | tar -xz -C ~/.local/bin
 ```
 
-The first line sets `v` to the newest release's version, such as `0.9.4`; set it by hand for another release. If the download stops partway, `tar` may leave a half-written `maxprice`, which does not start; run the two lines again. The second line replaces an older `maxprice` there and leaves the rest of `~/.local/bin` alone. It needs no root. A daemon already running keeps the old version, and the other commands exit 4 until it restarts, so restart it: `launchctl kickstart -k gui/$(id -u)/com.maxprice.headless-client` for the LaunchAgent. [`maxprice update`](#updating) replaces the binary and restarts the agent in one step.
+The first line sets `v` to the newest release's version, such as `0.9.4`. Set it by hand for another release. If the download stops partway, `tar` may leave a half-written `maxprice`, which does not start. Run the two lines again. The second line replaces an older `maxprice` there and leaves the rest of `~/.local/bin` alone. It needs no root. A daemon already running keeps the old version, and the other commands exit 4 until it restarts, so restart it, with `launchctl kickstart -k gui/$(id -u)/com.maxprice.headless-client` for the LaunchAgent. [`maxprice update`](#updating) replaces the binary and restarts the agent in one step.
 
-A tarball downloaded in a browser carries macOS's quarantine attribute, and `tar` gives it to the `maxprice` it unpacks; `curl` sets none. Unless Apple has notarized the release, a quarantined `maxprice` never starts: over SSH macOS kills it at once (the shell prints `killed`, and the exit is 137), and in a session at the Mac's own screen it waits on Gatekeeper and prints nothing. Remove the attribute, then run it again:
+A tarball downloaded in a browser has macOS's quarantine attribute, and `tar` gives it to the `maxprice` it unpacks. `curl` sets none. Unless Apple has notarized the release, a quarantined `maxprice` never starts. Over SSH macOS kills it at once, the shell prints `killed`, and the exit is 137. In a session at the Mac's own screen it waits on Gatekeeper and prints nothing. Remove the attribute, then run it again:
 
 ```sh
 xattr -d com.apple.quarantine ~/.local/bin/maxprice
@@ -75,7 +76,7 @@ maxprice --version
 
 ## First run
 
-The daemon, `maxprice serve`, does the work: it reads this machine's Claude Code logs, keeps the Local archive, and answers the commands that need it over a Unix socket in its [data dir](#the-data-dir). Run it in one shell:
+The daemon, `maxprice serve`, does the work. It reads this machine's Claude Code logs, keeps the Local archive, and answers the commands that need it over a Unix socket in its [data dir](#the-data-dir). Run it in one shell:
 
 ```sh
 maxprice serve
@@ -87,19 +88,19 @@ It stays in the foreground and logs to stderr. `[serve] listening on …/daemon.
 maxprice status
 ```
 
-`status` prints the daemon's state as a checklist, one line per part. While the first scan runs, its Engine line says so; the reports wait for the scan to end. Then try a report:
+`status` prints the daemon's state as a checklist, one line per part. While the first scan runs, its Engine line says so, and the reports wait for the scan to end. Then try a report:
 
 ```sh
 maxprice daily
 ```
 
-By default the daemon reads `~/.config/claude/projects` and `~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects` when `CLAUDE_CONFIG_DIR` is set; `maxprice settings set claude-paths` changes the list. The Usage limits need the claude.ai session key (`maxprice key set`), and other machines' usage needs a Hub (`maxprice hub join`).
+By default the daemon reads `~/.config/claude/projects` and `~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects` when `CLAUDE_CONFIG_DIR` is set. `maxprice settings set claude-paths` changes the list. The Usage limits need the claude.ai session key, set with `maxprice key set`, and other machines' usage needs a Hub, joined with `maxprice hub join`.
 
 Ctrl-C stops `serve` with exit 0, and so does closing its terminal. To keep it running, run it [as a service](#run-it-as-a-service).
 
 ## Run it as a service
 
-`maxprice service install` runs the daemon as a service: a systemd user unit on Linux, a LaunchAgent on macOS.
+`maxprice service install` runs the daemon as a service, a systemd user unit on Linux or a LaunchAgent on macOS.
 
 ### A systemd user unit
 
@@ -107,7 +108,7 @@ Ctrl-C stops `serve` with exit 0, and so does closing its terminal. To keep it r
 maxprice service install
 ```
 
-This writes a systemd user unit, `~/.config/systemd/user/maxprice.service` (or the user manager's own config home, when it has another), then enables and starts it. The unit's `ExecStart` is the `maxprice` that ran `install`, so run it from the binary the unit should run. Run it again after moving the binary.
+This writes a systemd user unit, `~/.config/systemd/user/maxprice.service`, then enables and starts it. When the user manager has another config home, the unit goes there. The unit's `ExecStart` is the `maxprice` that ran `install`, so run it from the binary the unit should run. Run it again after moving the binary.
 
 A user unit runs while your user manager does, and by default that ends with your last login session. When linger is off, `install` says so and prints the step that keeps the manager running from boot, logged in or not:
 
@@ -138,9 +139,9 @@ RestartPreventExitStatus=5 6
 WantedBy=default.target
 ```
 
-- **Restarts.** A crash (exit 1) restarts after 10 s. Once five starts fall within 15 minutes, systemd refuses the next and leaves the unit failed; it counts every start, hand restarts and `maxprice update`'s included. Exits 5 and 6 never restart: another `serve` holds the data dir, or `serve` refused its settings.json, and a relaunch fixes neither. `maxprice service install` clears a failed state.
+- **Restarts.** A crash (exit 1) restarts after 10 s. Once five starts fall within 15 minutes, systemd refuses the next and leaves the unit failed. It counts every start, hand restarts and `maxprice update`'s included. Exits 5 and 6 never restart. They mean another `serve` holds the data dir, or `serve` refused its settings.json, and a relaunch fixes neither. `maxprice service install` clears a failed state.
 - **Your shell's variables.** The user manager never sees them. When the installing shell sets `CLAUDE_CONFIG_DIR` or `XDG_DATA_HOME`, `install` adds an `Environment=` line for each after `ExecStart`, and prints it. A relative `CLAUDE_CONFIG_DIR` entry is made absolute against the current directory.
-- **Customizing.** `install` puts the generated text back whenever the file differs from it, so a hand edit is lost, and it never touches the unit's drop-ins: put changes in one with `systemctl --user edit maxprice`. When the file changed, `install` restarts a running daemon.
+- **Customizing.** `install` puts the generated text back whenever the file differs from it, so a hand edit is lost, and it never touches the unit's drop-ins. Put changes in one with `systemctl --user edit maxprice`. When the file changed, `install` restarts a running daemon.
 
 Day to day, `systemctl --user start|stop|restart maxprice` drives the unit, `maxprice service status` describes it, and `maxprice service logs -f` follows its journal.
 
@@ -154,7 +155,7 @@ maxprice service install
 
 This writes a LaunchAgent, `~/Library/LaunchAgents/com.maxprice.headless-client.plist`, then loads it into your login session and starts it, with no root. Its `ProgramArguments` is the `maxprice` that ran `install`, so run it from the binary the agent should run. Run it again after moving the binary.
 
-A LaunchAgent runs while you are logged in to the Mac, at its screen or through Screen Sharing, and starts again at your next login. An SSH session is not a login: over SSH the `service` verbs work only while you are also logged in that way, and with no login every verb exits 1 and says so. On a Mac with FileVault, which offers no automatic login, the agent comes back after a restart once you unlock the disk and log in. For a Mac that nobody logs in to, run [a LaunchDaemon](#a-launchdaemon-on-macos) instead.
+A LaunchAgent runs while you are logged in to the Mac, at its screen or through Screen Sharing, and starts again at your next login. An SSH session is not a login. Over SSH the `service` verbs work only while you are also logged in that way, and with no login every verb exits 1 and says so. On a Mac with FileVault, which offers no automatic login, the agent comes back after a restart once you unlock the disk and log in. For a Mac that nobody logs in to, run [a LaunchDaemon](#a-launchdaemon-on-macos) instead.
 
 The agent `install` writes, for a user `dev`:
 
@@ -195,10 +196,10 @@ The agent `install` writes, for a user `dev`:
 
 - **Restarts.** launchd starts the daemon again after a crash (exit 1) or a signal it does not catch, such as `kill -9`, at most once every 10 s. SIGTERM, SIGINT and SIGHUP stop it cleanly with exit 0, and launchd leaves it stopped until the next `launchctl kickstart` or login. launchd cannot bound those relaunches, so the daemon bounds its own, in `relaunch.json` in its data dir. It counts every start, hand restarts and `maxprice update`'s included. The sixth start within 15 minutes, another `maxprice serve` holding the data dir, and a refused `settings.json` are each recorded there as the reason it stopped, and the daemon exits 0, which launchd never relaunches. launchd then reports a last exit of 0, whatever stopped it, so `maxprice service status` reads the reason from `relaunch.json`. `maxprice service install` clears the count.
 - **Your shell's variables.** launchd never sees them. When the installing shell sets `CLAUDE_CONFIG_DIR` or `XDG_DATA_HOME`, `install` adds each to `EnvironmentVariables` and prints it. As on Linux, a relative `CLAUDE_CONFIG_DIR` entry is made absolute against the current directory, and a relative `XDG_DATA_HOME`, which `serve` ignores, is kept as it is. `MAXPRICE_SUPERVISOR=launchd` is what tells `serve` that launchd runs it.
-- **Its log.** launchd writes the daemon's stdout and stderr to `serve.log` in the data dir, creating the file; `install` makes the data dir first, since launchd cannot open a log in a directory that does not exist. At each start the daemon moves a `serve.log` past 10 MB to `serve.log.1`, replacing the older one.
-- **Customizing.** There are no drop-ins. `install` puts the generated text back whenever the file differs from it, so a hand edit is lost; when the file changed, it reloads the agent, which restarts a running daemon. For another shape, run [a LaunchDaemon](#a-launchdaemon-on-macos), or your own plist under another label.
+- **Its log.** launchd writes the daemon's stdout and stderr to `serve.log` in the data dir, creating the file. `install` makes the data dir first, since launchd cannot open a log in a directory that does not exist. At each start the daemon moves a `serve.log` past 10 MB to `serve.log.1`, replacing the older one.
+- **Customizing.** There are no drop-ins. `install` puts the generated text back whenever the file differs from it, so a hand edit is lost. When the file changed, it reloads the agent, which restarts a running daemon. For another shape, run [a LaunchDaemon](#a-launchdaemon-on-macos), or your own plist under another label.
 
-Day to day, `launchctl kickstart gui/$(id -u)/com.maxprice.headless-client` starts the agent and `launchctl kickstart -k …` restarts it; `maxprice service status` describes it, and `maxprice service logs -f` follows `serve.log`. `maxprice service uninstall` stops and removes it.
+Day to day, `launchctl kickstart gui/$(id -u)/com.maxprice.headless-client` starts the agent and `launchctl kickstart -k …` restarts it. `maxprice service status` describes it, and `maxprice service logs -f` follows `serve.log`. `maxprice service uninstall` stops and removes it.
 
 ## Other inits
 
@@ -226,7 +227,7 @@ RestartPreventExitStatus=5 6
 WantedBy=multi-user.target
 ```
 
-Name it `maxprice-<user>.service`, never `maxprice.service`: `maxprice update` takes a daemon running in a `maxprice.service` cgroup for the user unit, and would not tell you to restart it. The name also lets several users run one each.
+Name it `maxprice-<user>.service`, never `maxprice.service`. `maxprice update` takes a daemon running in a `maxprice.service` cgroup for the user unit, and would not tell you to restart it. The name also lets several users run one each.
 
 systemd sets `HOME` from `User=`, so the daemon reads that user's `~/.claude` and keeps its files in that user's `~/.local/share/maxprice`, the data dir that user's own commands reach. When that user's logs or data dir are elsewhere, add `Environment=CLAUDE_CONFIG_DIR=…` or `Environment=XDG_DATA_HOME=…` under `[Service]`, with absolute paths, since a system unit runs in `/`. Then:
 
@@ -238,11 +239,11 @@ sudo systemctl enable --now maxprice-dev
 It differs from the user unit in four ways:
 
 - `maxprice service …` manages only the user unit. Use `sudo systemctl status|restart|stop maxprice-dev`, and `sudo journalctl -u maxprice-dev` for its logs.
-- The hints a command prints when the daemon is down or runs another version name the user unit or a foreground `serve`. Read them as `sudo systemctl … maxprice-dev`, and never also run `maxprice service install`: the two units would contend for one data dir, and the loser stops on exit 5.
+- The hints a command prints when the daemon is down or runs another version name the user unit or a foreground `serve`. Read them as `sudo systemctl … maxprice-dev`, and never also run `maxprice service install`. The two units would contend for one data dir, and the loser stops on exit 5.
 - `maxprice update`, run as that user from a shell whose data dir is the unit's, swaps the binary and prints `A 'maxprice serve' (pid N) still runs <old version>: restart it to finish the update.` Restart it with `sudo systemctl restart maxprice-dev`.
 - Linger is not needed.
 
-On a host where SELinux is enforcing, as RHEL and Rocky Linux ship, the system manager may be refused a binary under `/home` (`status=203/EXEC` in `systemctl status`). Then install the binary outside `/home`, such as `/usr/local/bin`, and point `ExecStart` there, or use the user unit, which is not affected.
+On a host where SELinux is enforcing, as RHEL and Rocky Linux ship, the system manager may be refused a binary under `/home`, which `systemctl status` shows as `status=203/EXEC`. Then install the binary outside `/home`, such as `/usr/local/bin`, and point `ExecStart` there, or use the user unit, which is not affected.
 
 ### A LaunchDaemon on macOS
 
@@ -290,7 +291,7 @@ The LaunchAgent runs only while you are logged in. On a Mac that nobody logs in 
 - **`UserName`** runs it as that user, and **`HOME`** points it at their home, so the daemon reads that user's `~/.claude` and keeps its files in their `~/.local/share/maxprice`, the data dir their own commands reach. When their logs or data dir are elsewhere, add `CLAUDE_CONFIG_DIR` or `XDG_DATA_HOME` to `EnvironmentVariables`, with absolute paths, and point both log paths at `serve.log` in that data dir.
 - **`MAXPRICE_SUPERVISOR=launchd`** gives it the agent's bound on relaunches and its log rotation. The rest is the agent's plist.
 
-Create the data dir and the log as that user, so the log is theirs; then install the plist, owned by root, and load it:
+Create the data dir and the log as that user, so the log is theirs. Then install the plist, owned by root, and load it:
 
 ```sh
 sudo -u dev mkdir -p /Users/dev/.local/share/maxprice
@@ -302,8 +303,8 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.maxprice.headless-cli
 
 It differs from the agent in four ways:
 
-- `maxprice service …` manages only the agent. Use `sudo launchctl print system/com.maxprice.headless-client.dev` for its state, `sudo launchctl kickstart -k system/com.maxprice.headless-client.dev` to restart it, and `tail -f /Users/dev/.local/share/maxprice/serve.log` for its log. Why it last stopped is in `relaunch.json`; after repeated crashes, delete that file to clear the count, as `service install` does for the agent, then start it.
-- The hints a command prints when the daemon is down or runs another version name the agent or a foreground `serve`. Read them as `sudo launchctl … system/com.maxprice.headless-client.dev`, and never also run `maxprice service install`: the two would contend for one data dir, and the one that starts second stops.
+- `maxprice service …` manages only the agent. Use `sudo launchctl print system/com.maxprice.headless-client.dev` for its state, `sudo launchctl kickstart -k system/com.maxprice.headless-client.dev` to restart it, and `tail -f /Users/dev/.local/share/maxprice/serve.log` for its log. Why it last stopped is in `relaunch.json`. After repeated crashes, delete that file to clear the count, as `service install` does for the agent, then start it.
+- The hints a command prints when the daemon is down or runs another version name the agent or a foreground `serve`. Read them as `sudo launchctl … system/com.maxprice.headless-client.dev`, and never also run `maxprice service install`. The two would contend for one data dir, and the one that starts second stops.
 - `maxprice update`, run as that user from a shell whose data dir is the daemon's, swaps the binary and prints `A 'maxprice serve' (pid N) still runs <old version>: restart it to finish the update.` Restart it with `sudo launchctl kickstart -k system/com.maxprice.headless-client.dev`.
 - It needs no login.
 
@@ -320,36 +321,43 @@ Give `serve` this contract:
 | 6    | It refused its settings.json                                             | Never restarts it. Its log says why; fix the file, then start it                                                            |
 
 - Run it as the user whose `~/.claude` it reads, with that user's `HOME`, and with `CLAUDE_CONFIG_DIR` or `XDG_DATA_HOME` when that user's commands set them.
-- It stays in the foreground: it never daemonizes and writes no PID file for the supervisor. `serve.lock` holds its pid for its own messages, and keeps it after it exits.
-- Stop it with SIGTERM. SIGINT and SIGHUP do the same: once it has logged `listening on`, each runs its teardown and exits 0. Before that, the signal's default action ends it.
+- It stays in the foreground. It never daemonizes and writes no PID file for the supervisor. `serve.lock` holds its pid for its own messages, and keeps it after it exits.
+- Stop it with SIGTERM. SIGINT and SIGHUP do the same. Once it has logged `listening on`, each runs its teardown and exits 0. Before that, the signal's default action ends it.
 - It logs to stderr, and its boot trace to stdout. Keep both.
 - One `serve` runs per data dir. A second one exits 5 and leaves the first running.
-- It listens on no network port: the other commands reach it over `daemon.sock` in the data dir. It connects out over HTTPS to claude.ai, the LiteLLM price list and the update channel, and to its Hub when one is joined.
+- It listens on no network port. The other commands reach it over `daemon.sock` in the data dir. It connects out over HTTPS to claude.ai, the LiteLLM price list and the update channel, and to its Hub when one is joined.
 
 ## Commands
 
-Every command takes `-h` or `--help`, and `maxprice help <command>` prints the same text. Every command exits 0 when it succeeds; each section's table lists its other codes, and [Exit codes](#exit-codes) lists them all. Errors go to stderr, and stdout carries only the answer, so `--json` output pipes cleanly.
+Every command takes `-h` or `--help`, and `maxprice help <command>` prints the same text. Every command exits 0 when it succeeds. Each section's table lists its other codes, and [Exit codes](#exit-codes) lists them all. Errors go to stderr, and stdout carries only the answer, so `--json` output pipes cleanly.
 
 ### Report options
 
-`daily`, `sessions` and `projects` take every one of these, and `live` only `--account`, `--org` and `--json`.
+`daily`, `sessions` and `projects` take every one of these, and `live` only `--provider`, `--account`, `--org` and `--json`.
 
-| Option                | Meaning                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `--since <date>`      | The first day, `YYYYMMDD` or `YYYY-MM-DD`                                                                        |
-| `--until <date>`      | The last day, in the same forms. With neither, the range is this week, as the Week setting defines it            |
-| `--model <family>`    | Only this Model family: Fable, Opus, Sonnet or Haiku                                                             |
-| `--project <name>`    | Only this project, by its path or its folder name                                                                |
-| `--machine <name>`    | Only this machine, by its name, its id or an 8-character id prefix; needs a Hub joined with the Fleet replica on |
-| `--account <account>` | Only this Account, by its label, its uuid, an 8-character uuid prefix, or its email as read here                 |
-| `--org <org>`         | Only this Organization, by its label, its uuid or an 8-character uuid prefix                                     |
-| `--json`              | Print the daemon's response verbatim                                                                             |
+| Option                  | Meaning                                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--since <date>`        | The first day, `YYYYMMDD` or `YYYY-MM-DD`                                                                                                  |
+| `--until <date>`        | The last day, in the same forms. With neither, the range is this week, as the Week setting defines it                                      |
+| `--model <family>`      | Only this Model family: Fable, Opus, Sonnet or Haiku (Claude); Astra, Sol, Terra or Luna (ChatGPT). Each narrows the Scope to its Provider |
+| `--project <name>`      | Only this project, by its path or its folder name                                                                                          |
+| `--machine <name>`      | Only this machine, by its name, its id or an 8-character id prefix; needs a Hub joined with the Fleet replica on                           |
+| `--provider <provider>` | Only this Provider: `claude` or `chatgpt`                                                                                                  |
+| `--account <account>`   | Only this Account, by its label, its uuid, an 8-character uuid prefix, or its email as read here                                           |
+| `--org <org>`           | Only this Organization, by its label, its uuid or an 8-character uuid prefix                                                               |
+| `--json`                | Print the daemon's response verbatim                                                                                                       |
 
 `--model`, `--project` and `--machine` repeat to name more. Days are local dates in the timezone setting, or with none set, the shell's `TZ`.
 
-`--account` and `--org` name the Scope, the Memberships a report describes. Each repeats to name more, and the two intersect: every tracked Membership whose Account is one `--account` names and whose Organization is one `--org` names. One left out matches any; with neither, the Scope is the Home membership, so a single-Account install's reports read as they always did. `all` on either matches any, so `--org all` is still every Tracked organization, and `home` names that side of the Home membership: `--account home` is every tracked Membership of the Home membership's Account, `--org home` every one in the Home membership's Organization, and both together the Home membership. The usage whose Account is not known is in the Scope unless every `--account` is a name rather than `all` or `home`.
+`--provider`, `--account` and `--org` name the Scope, the Memberships a report describes. Each repeats to name more, and the three intersect. The Scope is every tracked Membership of a Provider `--provider` names whose Account is one `--account` names and whose Organization is one `--org` names. One left out matches any. With none, the Scope is the Home membership, each Tracked provider's, so a single-Account install's reports read as they always did. `all` on any matches any, so `--org all` is still every Tracked organization, and `home` names that side of each Home membership. `--account home` is every tracked Membership of a Home membership's Account, `--org home` is every one in a Home membership's Organization, and both together are the Home memberships. The usage whose Account is not known is in the Scope unless every `--account` is a name, not `all` or `home`.
 
-A name that matches no Account or Organization, or several, exits 2, and so does an excluded one, `<label> is excluded`, with the `maxprice account track` or `maxprice org track` line that tracks it, and a Scope that holds no tracked Membership, `no tracked Membership matches …`. A report never prints for an empty Scope.
+`--provider` alone narrows the Scope to that Provider's Home membership. `--provider chatgpt` is ChatGPT's, and `--provider chatgpt --org all` is every tracked ChatGPT Membership. A name is matched only among the Accounts and Organizations of the Providers `--provider` names, so `--provider chatgpt --account Alex` names ChatGPT's `Alex` where Claude has an `Alex` too. Without `--provider`, a label both Providers answer to exits 2, `'Alex' names a Claude Account and a ChatGPT Account; name one with --provider claude or --provider chatgpt`. A `--model` family belongs to one Provider and narrows the Scope to it as well. `--model sol` alone is ChatGPT's Home membership, `--model opus --model sol` spans both Providers, and `--provider claude --model sol` exits 2, `sol is a ChatGPT model family, and --provider names only claude`.
+
+While the Scope spans both Providers, every row's Cost, every Total and `live`'s Today are one figure over both, with no subtotal per Provider. `--provider claude` and `--provider chatgpt` split it. The report header then names each Account with its Provider, as in `Alex (Claude), Alex (ChatGPT)`, and names a Provider whose share holds none of the Scope's Memberships, only usage whose Account is not known, after them, as in `Alex (ChatGPT), Account not known (Claude)` while Claude has no Home membership yet. `sessions` and `projects` show a Provider column. A Scope of one Provider prints what that Provider's install prints alone.
+
+A model is named by its Model family. A ChatGPT model in none of its four, such as a retired one, is named by its own name in gray (`gpt-5.5`), and a Claude model in none of its four is named `unknown`. `--json` gives every model's own name.
+
+A name that matches no Account or Organization, or several, exits 2, and so does an excluded one, `<label> is excluded`, with the `maxprice account track` or `maxprice org track` line that tracks it, and a Scope that holds no tracked Membership, `no tracked Membership matches …`. An Excluded provider, named by `--provider` or owning a family `--model` names, exits 2 before the Scope is checked, `chatgpt is excluded`, with the `maxprice provider track chatgpt` line that tracks it. A report never prints for an empty Scope.
 
 With `--json`, a report pipes into a tool such as `jq`:
 
@@ -360,48 +368,48 @@ maxprice live --json | jq '.usage'
 
 ### `maxprice daily`
 
-`maxprice daily [options]`: usage and cost per day, oldest first, then a Total row that sums the days. Its columns are Date, Models, Input, Output, Cache create, Cache read, Total tokens and Cost. On a terminal too narrow for them all, columns drop; piped output keeps every column.
+`maxprice daily [options]` prints usage and cost per day, oldest first, then a Total row that sums the days. Its columns are Date, Models, Input, Output, Cache create, Cache read, Total tokens and Cost. Models names each Model family used that day, and a ChatGPT model in none by its own name. `daily` shows no Provider column, as its Models already name each Provider's models. On a terminal too narrow for them all, columns drop. Piped output keeps every column.
 
-Options: `--since`, `--until`, `--model`, `--project`, `--machine`, `--account`, `--org`, `--json` ([Report options](#report-options)).
+Its options are the [Report options](#report-options): `--since`, `--until`, `--model`, `--project`, `--machine`, `--provider`, `--account`, `--org` and `--json`.
 
-| Exit | Meaning                                                                                                                                              |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | A daemon error, a timeout or a bad response, or a settings.json it cannot read as a JSON object                                                      |
-| 2    | A bad option or argument, a name that matches no or several things, an excluded Account or Organization, or a Scope that holds no tracked Membership |
-| 3    | The daemon is not running                                                                                                                            |
-| 4    | The daemon runs another version than this maxprice                                                                                                   |
+| Exit | Meaning                                                                                                                                                        |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | A daemon error, a timeout or a bad response, or a settings.json it cannot read as a JSON object                                                                |
+| 2    | A bad option or argument, a name that matches no or several things, an excluded Provider, Account or Organization, or a Scope that holds no tracked Membership |
+| 3    | The daemon is not running                                                                                                                                      |
+| 4    | The daemon runs another version than this maxprice                                                                                                             |
 
 ### `maxprice sessions`
 
-`maxprice sessions [options]`: usage and cost per session, newest last activity first, then a Total row. Its columns are Session, Project, Machine, Account, Organization, Models, Input, Output, Total tokens, Cost and Last activity. Machine appears while a Hub is joined with the Fleet replica on, Account while the Scope spans two or more Accounts, and Organization while it spans two or more Organizations. Account lists the Accounts with usage on that row in the range; rows carry no Account, so `sessions` asks the daemon once more for each Account in the Scope to fill it, and not at all under `--json` or while the column is hidden.
+`maxprice sessions [options]` prints usage and cost per session, newest last activity first, then a Total row. Its columns are Session, Project, Provider, Machine, Account, Organization, Models, Input, Output, Total tokens, Cost and Last activity. Provider (`Claude` or `ChatGPT`, a session being one Provider's) appears while the Scope spans both Providers, Machine while a Hub is joined with the Fleet replica on, Account while the Scope spans two or more Accounts, and Organization while it spans two or more Organizations. Account lists the Accounts with usage on that row in the range. Rows hold no Account, so `sessions` asks the daemon once more for each Account in the Scope to fill it, and not at all under `--json` or while the column is hidden.
 
-The Total row is the Desktop's Projects strip total for the same range and Scope, not the sum of the rows above it. A session counts whole in its row, but only its usage in the range counts in the Total: a session that began before the range makes the Total smaller than the rows' sum. A session with usage in the range under two projects counts in the Total once for each. `--json` prints `/api/sessions`' answer alone.
+The Total row is the Desktop's Projects strip total for the same range and Scope, not the sum of the rows above it. A session counts whole in its row, but only its usage in the range counts in the Total, so a session that began before the range makes the Total smaller than the rows' sum. A session with usage in the range under two projects counts in the Total once for each. `--json` prints `/api/sessions`' answer alone.
 
-Options: `--since`, `--until`, `--model`, `--project`, `--machine`, `--account`, `--org`, `--json` ([Report options](#report-options)).
+Its options are the [Report options](#report-options): `--since`, `--until`, `--model`, `--project`, `--machine`, `--provider`, `--account`, `--org` and `--json`.
 
-| Exit | Meaning                                                                                                                                              |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | A daemon error, a timeout or a bad response, or a settings.json it cannot read as a JSON object                                                      |
-| 2    | A bad option or argument, a name that matches no or several things, an excluded Account or Organization, or a Scope that holds no tracked Membership |
-| 3    | The daemon is not running                                                                                                                            |
-| 4    | The daemon runs another version than this maxprice                                                                                                   |
+| Exit | Meaning                                                                                                                                                        |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | A daemon error, a timeout or a bad response, or a settings.json it cannot read as a JSON object                                                                |
+| 2    | A bad option or argument, a name that matches no or several things, an excluded Provider, Account or Organization, or a Scope that holds no tracked Membership |
+| 3    | The daemon is not running                                                                                                                                      |
+| 4    | The daemon runs another version than this maxprice                                                                                                             |
 
 ### `maxprice projects`
 
-`maxprice projects [options]`: usage and cost per project over the range, by cost, then a Total row. A project folded from several directories, its own, its worktrees and its other checkouts, lists each beneath it. Its columns are Project, Path, Top model, Machines, Accounts, Organizations, Sessions, Total tokens, Cost and Last activity. Machines appears while a Hub is joined with the Fleet replica on, Accounts while the Scope spans two or more Accounts, and Organizations while it spans two or more Organizations. Accounts lists the Accounts with usage on that row in the range, filled as `sessions` fills its Account column.
+`maxprice projects [options]` prints usage and cost per project over the range, by cost, then a Total row. A project folded from several directories, its own, its worktrees and its other checkouts, lists each beneath it. Its columns are Project, Path, Top model, Providers, Machines, Accounts, Organizations, Sessions, Total tokens, Cost and Last activity. A repository both Claude Code and Codex worked in is one project, whose Cost sums both. Providers appears while the Scope spans both Providers and lists those with usage on that row in the range (`Claude, ChatGPT`). Machines appears while a Hub is joined with the Fleet replica on, Accounts while the Scope spans two or more Accounts, and Organizations while it spans two or more Organizations. Accounts lists the Accounts with usage on that row in the range, filled as `sessions` fills its Account column.
 
-Options: `--since`, `--until`, `--model`, `--project`, `--machine`, `--account`, `--org`, `--json` ([Report options](#report-options)).
+Its options are the [Report options](#report-options): `--since`, `--until`, `--model`, `--project`, `--machine`, `--provider`, `--account`, `--org` and `--json`.
 
-| Exit | Meaning                                                                                                                                              |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | A daemon error, a timeout or a bad response, or a settings.json it cannot read as a JSON object                                                      |
-| 2    | A bad option or argument, a name that matches no or several things, an excluded Account or Organization, or a Scope that holds no tracked Membership |
-| 3    | The daemon is not running                                                                                                                            |
-| 4    | The daemon runs another version than this maxprice                                                                                                   |
+| Exit | Meaning                                                                                                                                                        |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | A daemon error, a timeout or a bad response, or a settings.json it cannot read as a JSON object                                                                |
+| 2    | A bad option or argument, a name that matches no or several things, an excluded Provider, Account or Organization, or a Scope that holds no tracked Membership |
+| 3    | The daemon is not running                                                                                                                                      |
+| 4    | The daemon runs another version than this maxprice                                                                                                             |
 
 ### `maxprice live`
 
-`maxprice live [options]`: one snapshot of the Usage limits the Desktop client's tray popout reads, then today. It prints once and does not refresh.
+`maxprice live [options]` prints one snapshot of the Usage limits the Desktop client's tray popout reads, then today. It prints once and does not refresh.
 
 ```text
 Limits · Acme Research (Max plan)
@@ -410,29 +418,41 @@ Limits · Acme Research (Max plan)
   Today         $10.75  8.2M tok
 ```
 
-The limits are one Organization's: Home's while the Scope holds the Home membership, as with no flag and under `--org all`, else the one it names. Its plan follows its label in parentheses, unless the label is the plan. A line prints for each limit window the plan reports, with its reset: on a plan with no 5-hour limit, such as Ultra, the 5-hour line reads `none on Ultra`, and an Organization with no weekly limit prints no weekly line. A Model-scoped weekly limit adds its own line, named by the model it limits (`Fable limit`). A limit with no fresh reading (no limits connection, an idle window, or a reading whose reset has passed) prints `—`, with no reset. Today is the day's cost and tokens, `Today · all` under `--org all`.
+The limits are one Organization's. They are Home's while the Scope holds the Home membership, as with no flag and under `--org all`, else those of the one it names. Its plan follows its label in parentheses, unless the label is the plan. A line prints for each limit window the plan reports, with its reset. On a plan with no 5-hour limit, such as Ultra, the 5-hour line reads `none on Ultra`, and an Organization with no weekly limit prints no weekly line. A Model-scoped weekly limit adds its own line, named by the model it limits (`Fable limit`). A limit with no fresh reading (no limits connection, an idle window, or a reading whose reset has passed) prints `—`, with no reset. Today is the day's cost and tokens, `Today · all` under `--org all`.
 
-While two or more Accounts are tracked and the Scope holds two or more of their Memberships, the panel lists them all, with nothing folded: `Limits`, then one line per Membership in the Scope, most used first (by the highest percent of any live limit window, an expired key's last reading included, then the Memberships with no reading, by name). A line holds every limit window with its reset (`5-hour 41% (resets 2:36 AM) · weekly 20% (resets in 3d 3h)`), a window with no live reading as `—`, and `no 5-hour limit` where the plan has none; an expired key's last reading is marked `stale`, and a Membership with no reading says `not connected`, `not readable now` or `no limits`. Today is the Scope's day, `Today · <scope>`, named as the report headers name the Scope. It asks what the ranked popout asks: `/api/accounts` for every reading, and Today, with no `/api/usage/current`. A Scope that holds one Membership, as with no flag, prints the panel above.
+While two or more Accounts are tracked and the Scope holds two or more of their Memberships, the panel lists them all, with nothing folded. It prints `Limits`, then one line per Membership in the Scope, most used first. The order is by the highest percent of any live limit window, an expired key's last reading included, then the Memberships with no reading, by name. A line holds every limit window with its reset (`5-hour 41% (resets 2:36 AM) · weekly 20% (resets in 3d 3h)`), a window with no live reading as `—`, and `no 5-hour limit` where the plan has none. An expired key's last reading is marked `stale`, and a Membership with no reading says `not connected`, `not readable now` or `no limits`. Today is the Scope's day, `Today · <scope>`, named as the report headers name the Scope. It asks what the ranked popout asks: `/api/accounts` for every reading, and Today, with no `/api/usage/current`. A Scope that holds one Membership, as with no flag, prints the panel above.
 
-Options: `--account` and `--org` ([Report options](#report-options)), and `--json`, which prints `{"usage":…,"today":…}`: the `/api/usage/current` and `/api/daily` responses the panel reads, each verbatim. For the panel of several Memberships it prints `{"accounts":…,"today":…}`: `/api/accounts` and `/api/daily`.
+Each Provider's limits print while the Scope holds it. Claude's panel prints unless `--provider` or `--model` leaves Claude out, and the ChatGPT lines below print unless they leave ChatGPT out. Under `--provider chatgpt` the panel is `Limits`, the ChatGPT lines and Today. While the Scope spans both Providers, Today is named as the report headers name the Scope, `Today · Alex (Claude), Alex (ChatGPT)`.
 
-| Exit | Meaning                                                                                                                                              |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | A daemon error, a timeout or a bad response, or a settings.json it cannot read as a JSON object                                                      |
-| 2    | A bad option or argument, a name that matches no or several things, an excluded Account or Organization, or a Scope that holds no tracked Membership |
-| 3    | The daemon is not running                                                                                                                            |
-| 4    | The daemon runs another version than this maxprice                                                                                                   |
+While ChatGPT is a Tracked provider, either panel adds a line before Today for each tracked ChatGPT Membership, after Claude's limits. The line is `ChatGPT` for one, or `ChatGPT · <workspace>` for several, with the Account after it while they span Accounts, most used first. A workspace is named by its label, else by the plan word of the newest plan read for it (`ChatGPT · Pro plan`), else `Workspace <first 8>`, and two workspaces of one name each add their first 8 (`Pro plan · 3f2a91c0`). An Account is named by the email Codex reported for its login on this machine, else `Account <first 8>` of its id. Its limits are read from Codex's session logs, as Codex wrote them beside each response, and filed under the Account and workspace the thread belongs to. A thread served through a Gateway gives none. Every 5 minutes they are also read through [Codex's own app-server](#chatgpts-limits-and-codexs-app-server), which alone reads the credit limit. For each window, the credit limit and the balance, the newest reading is the one shown. The line holds every window ChatGPT reports, named by its length (`5-hour`, `daily`, `weekly`, `30-day`, `yearly`) and each extra bucket's after them by ChatGPT's name for it, then the credit limit, then the credit balance in whole credits, rounded down, while the workspace has credits:
+
+```text
+  ChatGPT       weekly 41% (resets in 3d 4h) · 1,250 credits
+```
+
+A workspace with credits and no window reads `credits only · 8,400 credits`. A reading more than 15 minutes old shows its read time (`read 40m ago`). A window whose reset has passed with no reading since reads `weekly — (reset 2h ago, no reading since)`, never 0%, and does not count toward the order. A Membership with no reading yet says `no reading yet`.
+
+A line ends with its Account's Codex login when that keeps its limits from being read: `Codex signed out` while the Codex home signed in to it is signed out, its sign-in has expired, or it signed in with an API key (run `codex login` on this machine); `no codex to read limits with` while no `codex` 0.154.0 or later is found (set one with `maxprice settings set codex-binary <path>`); and `unreadable: no Codex home has this workspace selected` for a workspace of a signed-in Account that no Codex home here has selected. Each still shows its readings from the logs.
+
+Options: `--provider`, `--account` and `--org` ([Report options](#report-options)), and `--json`, which prints `{"usage":…,"today":…}`: the `/api/usage/current` and `/api/daily` responses the panel reads, each verbatim. For the panel of several Memberships it prints `{"accounts":…,"today":…}`: `/api/accounts` and `/api/daily`; with no Claude in the Scope, `{"today":…}`. While the ChatGPT lines print, the object ends with `"chatgpt":[…]`, the status's ChatGPT entries: for each tracked ChatGPT Membership its Account and workspace, whether it is ChatGPT's Home membership, its limits answer (`windows`, `credits-only` or `none`), and its reading, with each window, the credit limit and the balance (`balance`, the decimal string ChatGPT sent) carrying its own `readAt`.
+
+| Exit | Meaning                                                                                                                                                        |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | A daemon error, a timeout or a bad response, or a settings.json it cannot read as a JSON object                                                                |
+| 2    | A bad option or argument, a name that matches no or several things, an excluded Provider, Account or Organization, or a Scope that holds no tracked Membership |
+| 3    | The daemon is not running                                                                                                                                      |
+| 4    | The daemon runs another version than this maxprice                                                                                                             |
 
 ### `maxprice serve`
 
-`maxprice serve`: run the daemon in the foreground, as [First run](#first-run) does. It takes no options.
+`maxprice serve` runs the daemon in the foreground, as [First run](#first-run) does. It takes no options.
 
 - It keeps its files in the [data dir](#the-data-dir), tightens that dir to 0700, listens on `daemon.sock` there (0600), and holds a lock on `serve.lock`, so one daemon runs per data dir.
-- It reads `settings.json` and refuses to start on a file it cannot read as a JSON object, or one whose Home membership or a tracked list is a value the setting does not take. On a first boot it saves the Home membership it chose there. On the first boot of a file that names no tracked Accounts (a first boot, or the first after an upgrade from a release before them) it saves which Accounts it tracks, and the Account of its Home: every Account it knew of at the upgrade, or on a first boot only its Home's.
-- It reads `secrets.json` once, at start. It tightens one that group or others can reach to 0600, and skips one it cannot use with one log line; it never exits for that file. A change made by hand applies at the next start.
+- It reads `settings.json` and refuses to start on a file it cannot read as a JSON object, or one whose Home membership or a tracked list is a value the setting does not take. On a first boot it saves the Home membership it chose there. On the first boot of a file that names no tracked Accounts (a first boot, or the first after an upgrade from a release before them) it saves which Accounts it tracks, and the Account of its Home. It tracks every Account it knew of at the upgrade, or on a first boot only its Home's.
+- It reads `secrets.json` once, at start. It tightens one that group or others can reach to 0600, and skips one it cannot use with one log line. It never exits for that file. A change made by hand applies at the next start.
 - It checks the update channel at boot and every 6 hours, writes what it found to `update-check.json`, and never installs anything.
 - It logs to stderr, and its boot trace to stdout. SIGTERM, SIGINT and SIGHUP stop it cleanly, with exit 0.
-- On macOS, under launchd (`MAXPRICE_SUPERVISOR=launchd`, which its LaunchAgent sets), it bounds its own relaunches: a sixth start within 15 minutes, another `maxprice serve` holding the data dir, or a refused `settings.json` is recorded in `relaunch.json` in the data dir, and it exits 0, which launchd does not relaunch. It moves a `serve.log` past 10 MB to `serve.log.1` at boot.
+- On macOS, under launchd (`MAXPRICE_SUPERVISOR=launchd`, which its LaunchAgent sets), it bounds its own relaunches. A sixth start within 15 minutes, another `maxprice serve` holding the data dir, or a refused `settings.json` is recorded in `relaunch.json` in the data dir, and it exits 0, which launchd does not relaunch. It moves a `serve.log` past 10 MB to `serve.log.1` at boot.
 
 | Exit | Meaning                                                                                                               |
 | ---- | --------------------------------------------------------------------------------------------------------------------- |
@@ -443,7 +463,7 @@ Options: `--account` and `--org` ([Report options](#report-options)), and `--jso
 
 ### `maxprice service install|uninstall|status|logs`
 
-`maxprice service <verb>`: the daemon as a systemd user unit ([Run it as a service](#run-it-as-a-service)). There is no start, stop or restart verb: `systemctl --user` does those.
+`maxprice service <verb>` manages the daemon as a [systemd user unit](#run-it-as-a-service). There is no start, stop or restart verb, since `systemctl --user` does those.
 
 - `install` writes the unit, enables it and starts it, as above.
 - `uninstall` stops and disables the unit and removes its file. The data dir, its secrets.json, the drop-ins and linger stay.
@@ -458,7 +478,7 @@ Options: `--account` and `--org` ([Report options](#report-options)), and `--jso
 
 #### On macOS
 
-`maxprice service <verb>`: the daemon as a LaunchAgent, `com.maxprice.headless-client`, in your login session (`~/Library/LaunchAgents/com.maxprice.headless-client.plist`). It runs while you are logged in to the Mac and starts again at your next login; on a Mac with FileVault, that is after you unlock the disk and log in. There is no start, stop or restart verb: `launchctl kickstart [-k] gui/$(id -u)/com.maxprice.headless-client` starts or restarts it.
+`maxprice service <verb>` manages the daemon as a LaunchAgent, `com.maxprice.headless-client`, in your login session. Its plist is `~/Library/LaunchAgents/com.maxprice.headless-client.plist`. It runs while you are logged in to the Mac and starts again at your next login. On a Mac with FileVault, that is after you unlock the disk and log in. There is no start, stop or restart verb. `launchctl kickstart [-k] gui/$(id -u)/com.maxprice.headless-client` starts or restarts it.
 
 - `install` clears the relaunch count in `relaunch.json`, makes the data dir, writes the plist when it changed, loads it and starts the agent. It bakes in `CLAUDE_CONFIG_DIR` and `XDG_DATA_HOME` when the shell sets them.
 - `uninstall` unloads the agent, which stops it, and removes its plist. The data dir, its `secrets.json`, `serve.log` and `relaunch.json` stay.
@@ -473,11 +493,28 @@ Options: `--account` and `--org` ([Report options](#report-options)), and `--jso
 
 ### `maxprice status`
 
-`maxprice status [--json]`: the daemon's state as a checklist. Daemon (its version and socket), Engine (the scan, a saturated event loop, a stalled watcher, an archive it cannot write), Limits, Hub and Pricing come first; then each Tracked organization's limits once the scan is done, or while two or more Accounts are tracked each tracked Membership's; a line per Gateway; Update (the daemon's last check of the update channel); a Settings line for each value in settings.json the setting does not take; a Secrets line when secrets.json is open to group or others or cannot be used; and the [double-join warning](#a-desktop-client-on-the-same-machine). Each line is marked `✓` ok, `!` warn, `✗` bad or `–` off, and one with a fix names the command for it. No line shows any part of a session key, a Gateway's management key or the Hub password.
+`maxprice status [--json]` prints the daemon's state as a checklist. Its lines come in this order:
+
+- Daemon, with its version and socket.
+- Engine, with the scan, how many Claude log files it read and how many paths it watches, a saturated event loop, a stalled watcher, and an archive it cannot write.
+- Codex, while ChatGPT is tracked. It says how many Codex homes it reads, or names a `$CODEX_HOME` that `codex-paths` leaves out, with the `maxprice settings set codex-paths …` that lists it. Then it names the `codex` binary whose app-server reads ChatGPT's limits, as `codex 0.171.0 at /opt/homebrew/bin/codex`, or warns that none 0.154.0 or later was found and the limits come from the logs alone, with `maxprice settings set codex-binary <path>`.
+- Limits, Hub and Pricing.
+- Each Tracked organization's claude.ai limits once the scan is done, or while two or more claude.ai Accounts are tracked each tracked Claude Membership's. A ChatGPT workspace has none, since its limits are on its ChatGPT line.
+- A ChatGPT line per tracked ChatGPT Membership.
+- A line per Gateway.
+- Update, the daemon's last check of the update channel.
+- A Settings line for each value in settings.json the setting does not take.
+- A Secrets line when secrets.json is open to group or others or cannot be used.
+- The [double-join warning](#a-desktop-client-on-the-same-machine).
+
+Each line is marked `✓` ok, `!` warn, `✗` bad or `–` off, and one with a fix names the command for it. No line shows any part of a session key, a Gateway's management key or the Hub password.
+
+While Claude is excluded (`maxprice provider exclude claude`), no line describes Claude alone. There is no Limits line and no Organization or Membership line, since no claude.ai limit is read, and the Engine line gives the scan's state and any trouble without the Claude file and path counts. The Codex line says what of ChatGPT is read.
 
 - **Limits.** With one session key stored, or none, it is one line: the limits' connection, how long ago the Home membership's limits were last read (`read 3m ago`; none until a read succeeds after the daemon starts), and the date the key was set and its age, or `key not set`. With several, it is one line per key, the Home membership's Account first: the Account's label, the key's connection, and the date it was set and its age. When any Account's key has expired, a first line counts them, as in `2 Accounts need reconnecting`, and each expired key's line names `maxprice key set`. A key stored before keys were kept per Account is `Unfiled key`; once it has expired, its line reads `Your saved key has expired; maxprice key set replaces it`.
-- **Memberships.** While two or more Accounts are tracked, the Organization lines give way to one line per tracked Membership, named by its Organization's label and, while the lines span several Accounts, its Account's (`Work · Blair`), the Home membership marked `(Home)`. They are ranked most used first, as `live`'s Limits list is, and none is folded. Each says `not connected` or `key expired` for an Account whose key is missing or has expired, else its last limits answer, as an Organization line does.
-- **Gateways.** One line per Gateway this client holds: its host, its state (Draining, Statistics off, Unreachable, Key refused or Error) and the age of its last record, and `drained by the Hub` while the joined Hub drains it. A Gateway that refuses its key names `maxprice gateway connect <url>`; one with statistics off says what to turn on.
+- **Memberships.** While two or more claude.ai Accounts are tracked, the Organization lines are replaced by one line per tracked Claude Membership, named by its Organization's label and, while the lines span several Accounts, its Account's (`Work · Blair`), the Home membership marked `(Home)`. A ChatGPT Account neither counts nor gets one, since its limits are on its ChatGPT line. They are ranked most used first, as `live`'s Limits list is, and none is folded. Each says `not connected` or `key expired` for an Account whose key is missing or has expired, else its last limits answer, as an Organization line does.
+- **ChatGPT.** While ChatGPT is a Tracked provider, one line per tracked ChatGPT Membership after the Organization or Membership lines, named as `live` names it, the Home membership marked `(Home)`, with its limits in the words of `live`'s ChatGPT line (`ChatGPT (Home): weekly 41% (resets in 3d 4h) · 1,250 credits`), its Codex login's state included. A line whose Codex home is signed out names `codex login`, and one with no `codex` to read with `maxprice settings set codex-binary <path>`.
+- **Gateways.** One line per Gateway this client holds: its host, its state (Draining, Statistics off, Unreachable, Key refused or Error) and the age of its last record, and `drained by the Hub` while the joined Hub drains it. A Gateway that refuses its key names `maxprice gateway connect <url>`. One with statistics off says what to turn on.
 
 ```
 ✓ Daemon    running 0.10.0 · ~/.local/share/maxprice/daemon.sock
@@ -493,7 +530,7 @@ Options: `--account` and `--org` ([Report options](#report-options)), and `--jso
 ✓ Update    current
 ```
 
-Once the daemon answers, `status` exits 0, whatever the marks say. `--json` prints the daemon's `/api/status` answer verbatim. Colour shows only on a terminal, and `NO_COLOR` or `TERM=dumb` turns it off.
+Once the daemon answers, `status` exits 0, whatever the marks say. `--json` prints the daemon's `/api/status` answer verbatim. While ChatGPT is a Tracked provider it holds `chatgpt`, the entries `live --json` has. Colour shows only on a terminal, and `NO_COLOR` or `TERM=dumb` turns it off.
 
 | Exit | Meaning                                            |
 | ---- | -------------------------------------------------- |
@@ -504,7 +541,7 @@ Once the daemon answers, `status` exits 0, whatever the marks say. `--json` prin
 
 ### `maxprice rescan`
 
-`maxprice rescan [--json]`: re-read every JSONL file under the Watched roots, a full walk that catches what the watcher missed. It only adds: an event already counted is never counted twice, and nothing is removed. It waits for the daemon's initial scan first, saying `scanning…` on a terminal, then prints how many events it added or updated and the total; `--json` prints the daemon's answer verbatim.
+`maxprice rescan [--json]` re-reads every JSONL file under the Watched roots, a full walk that catches what the watcher missed. It only adds. An event already counted is never counted twice, and nothing is removed. It waits for the daemon's initial scan first, saying `scanning…` on a terminal, then prints how many events it added or updated and the total. `--json` prints the daemon's answer verbatim.
 
 | Exit | Meaning                                            |
 | ---- | -------------------------------------------------- |
@@ -515,7 +552,7 @@ Once the daemon answers, `status` exits 0, whatever the marks say. `--json` prin
 
 ### `maxprice pricing refresh`
 
-`maxprice pricing refresh [--json]`: fetch the LiteLLM price list once and make it the active Price snapshot. The daemon also refreshes at startup, daily, and when it sees usage on a model it cannot price; a refresh already running is joined, and for 10 s after one ends, another reports that one's outcome again. A failed fetch leaves the active snapshot as it was. `--json` prints the daemon's answer verbatim, a failed attempt's too.
+`maxprice pricing refresh [--json]` fetches the LiteLLM price list once and makes it the active Price snapshot. The daemon also refreshes at startup, daily, and when it sees usage on a model it cannot price. A refresh already running is joined, and for 10 s after one ends, another reports that one's outcome again. A failed fetch leaves the active snapshot as it was. `--json` prints the daemon's answer verbatim, a failed attempt's too.
 
 | Exit | Meaning                                                                                                  |
 | ---- | -------------------------------------------------------------------------------------------------------- |
@@ -526,19 +563,21 @@ Once the daemon answers, `status` exits 0, whatever the marks say. `--json` prin
 
 ### `maxprice settings get|set|unset`
 
-`maxprice settings get [<setting>]`, `maxprice settings set <setting> <value>...` and `maxprice settings unset <setting>`: show or change this client's settings, kept in `settings.json` in the data dir. `get` shows each value that applies and its source: set in the file, the default, or rejected (the file holds a value the setting does not take, and the default applies). `set` refuses a value the setting does not take with exit 2, writing nothing. `unset` removes the setting from the file, so it follows its default.
+`maxprice settings get [<setting>]`, `maxprice settings set <setting> <value>...` and `maxprice settings unset <setting>` show or change this client's settings, kept in `settings.json` in the data dir. `get` shows each value that applies and its source: set in the file, the default, or rejected (the file holds a value the setting does not take, and the default applies). `set` refuses a value the setting does not take with exit 2, writing nothing. `unset` removes the setting from the file, so it follows its default.
 
-| Setting         | Values                                                                                                                                              |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `timezone`      | An IANA time zone, such as `Europe/Berlin`. Unset, the shell's `TZ`                                                                                 |
-| `cost-mode`     | `auto`, `calculate` or `display`. Unset, `auto`                                                                                                     |
-| `week`          | `rolling`, `limit-reset`, or `custom <day> <HH:MM>`, the day `sun` to `sat` and the time on a 24-hour clock. Unset, `rolling`                       |
-| `time-format`   | `12h` or `24h`. Unset, the host's                                                                                                                   |
-| `claude-paths`  | One or more directories to watch, replacing the list. Unset, `$CLAUDE_CONFIG_DIR/projects`, or `~/.config/claude/projects` and `~/.claude/projects` |
-| `share-events`  | `on` or `off`: share this machine's Fleet events with the Hub. Unset, `on`                                                                          |
-| `fleet-replica` | `on` or `off`: keep a Fleet replica of the Hub's events. Unset, `on`                                                                                |
+| Setting         | Values                                                                                                                                                |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timezone`      | An IANA time zone, such as `Europe/Berlin`. Unset, the shell's `TZ`                                                                                   |
+| `cost-mode`     | `auto`, `calculate` or `display`. Unset, `auto`                                                                                                       |
+| `week`          | `rolling`, `limit-reset`, or `custom <day> <HH:MM>`, the day `sun` to `sat` and the time on a 24-hour clock. Unset, `rolling`                         |
+| `time-format`   | `12h` or `24h`. Unset, the host's                                                                                                                     |
+| `claude-paths`  | One or more directories to watch, replacing the list. Unset, `$CLAUDE_CONFIG_DIR/projects`, or `~/.config/claude/projects` and `~/.claude/projects`   |
+| `codex-paths`   | One or more Codex homes to read while ChatGPT is tracked, replacing the list, the first one first. Unset, `$CODEX_HOME`, or `~/.codex`                |
+| `codex-binary`  | The `codex` binary whose app-server reads ChatGPT's limits. Unset, the first `codex` 0.154.0 or later on `PATH`, else the newest where Codex installs |
+| `share-events`  | `on` or `off`: share this machine's Fleet events with the Hub. Unset, `on`                                                                            |
+| `fleet-replica` | `on` or `off`: keep a Fleet replica of the Hub's events. Unset, `on`                                                                                  |
 
-The daemon applies `claude-paths`, `share-events` and `fleet-replica` live; when it is not running, the change applies when it starts. The other four apply from the next command on. Each write takes a lock on `settings.lock` and changes only its own setting.
+`claude-paths` and `codex-paths` take paths alike. A relative path is made absolute against the current directory, `~/...` is kept as typed, and a path that is no directory is saved with a warning. A daemon run by systemd or launchd sees no shell's `CODEX_HOME`, so list a home it names in `codex-paths`. `maxprice status` flags a `$CODEX_HOME` the listed homes leave out. `codex-binary` takes one path the same way, and a path that is no file is saved with a warning. Once set, it is the `codex` the daemon starts while it is 0.154.0 or later, as [ChatGPT's limits and Codex's app-server](#chatgpts-limits-and-codexs-app-server) describes. The daemon applies `claude-paths`, `codex-paths`, `codex-binary`, `share-events` and `fleet-replica` live. When it is not running, the change applies when it starts. The other four apply from the next command on. Each write takes a lock on `settings.lock` and changes only its own setting.
 
 ```sh
 maxprice settings set week custom mon 09:00
@@ -550,39 +589,63 @@ maxprice settings set week custom mon 09:00
 | 2    | A bad command, option, setting or value                                                                                                                                                                      |
 | 4    | The daemon runs another version than this maxprice; the change is still written                                                                                                                              |
 
+### `maxprice provider list|track|exclude`
+
+`maxprice provider list`, `maxprice provider track <provider>` and `maxprice provider exclude <provider> [--confirm <label>]` list the Providers, and change which of them this machine counts, which is kept in settings.json. A Provider is Claude (`claude`), whose Agent is Claude Code, or ChatGPT (`chatgpt`), whose Agent is Codex. Claude is tracked and ChatGPT is not until you track it, on a fresh install and an upgrade alike. Either may be excluded, never both. Every verb needs the daemon, and first waits for its initial scan.
+
+- `list` shows each Provider. Its columns are Provider, Name (the word a command takes), Tracking (Tracked or Excluded) and Home membership (its Organization and Account, `none yet` before one is chosen).
+- `track` counts a Provider. Its Agent's logs are read into every report. Tracking ChatGPT reads the Codex homes (`codex-paths` in [`maxprice settings`](#maxprice-settings-getsetunset)) and makes the Account owning the most Codex sessions there, in its most used workspace, ChatGPT's Home membership. Its other Accounts and workspaces start Excluded, for `maxprice account track` and `maxprice org track`. It asks nothing, and prints the Home membership. Claude's is chosen when the daemon starts, so a daemon that has never had one, as on a machine that tracked ChatGPT alone, chooses it at its next start.
+- `exclude` stops counting a Tracked provider. Nothing of it is read on this machine, its usage leaves every report here, and while a Hub is joined, this machine's sessions of it leave the Hub. What other machines recorded stays. It asks first, as `org exclude` does. Type `Claude` or `ChatGPT`, or give it with `--confirm <label>`. Excluding ChatGPT also forgets its Home membership and which of its Accounts and workspaces were tracked, so tracking it again starts afresh. Tracking a Provider again reads back what its Agent's logs still hold. The last Tracked provider cannot be excluded.
+
+Tracking a Tracked provider, or excluding an Excluded one, says so in one line and exits 0. A change takes a lock on `settings.lock`, then waits until the daemon shows it and nothing is being re-walked. Ctrl-C stops the wait, and the daemon finishes on its own. It does not wait for the Hub to forget an Excluded provider's sessions.
+
+```sh
+maxprice provider track chatgpt
+```
+
+| Exit | Meaning                                                                                                                                                                                                                     |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | exclude of the last Tracked provider; a label that does not match; settings.json cannot be read, or its Home or a tracked list is rejected (it is left as it is); another maxprice held the lock for 5 s; or a daemon error |
+| 2    | A bad command or option, a word that names no Provider, or exclude off a terminal with no `--confirm`                                                                                                                       |
+| 3    | The daemon is not running                                                                                                                                                                                                   |
+| 4    | The daemon runs another version than this maxprice; nothing is written                                                                                                                                                      |
+| 130  | `exclude`: Ctrl-C at the label prompt; nothing is written                                                                                                                                                                   |
+
 ### `maxprice account list|track|exclude|label`
 
-`maxprice account list [--json]`, `maxprice account track <account>`, `maxprice account exclude <account> [--confirm <label>]`, `maxprice account label <account> <label>` and `maxprice account label <account> --unset`: list the Accounts this machine knows, change which of them it counts, or label one. The tracked Accounts are kept in settings.json. Tracking is two levels: a session counts only when both its Account and its Organization are tracked, and an Account's Organizations are [`maxprice org`](#maxprice-org-listtrackexcludelabel)'s. Every verb needs the daemon, and first waits for its initial scan.
+`maxprice account list [--json]`, `maxprice account track <account> [--provider <provider>]`, `maxprice account exclude <account> [--provider <provider>] [--confirm <label>]`, `maxprice account label <account> [--provider <provider>] <label>` and `maxprice account label <account> [--provider <provider>] --unset` list the Accounts this machine knows, change which of them it counts, or label one. The tracked Accounts are kept in settings.json. Tracking has two levels. A session counts only when both its Account and its Organization are tracked, and an Account's Organizations are [`maxprice org`](#maxprice-org-listtrackexcludelabel)'s. Every verb needs the daemon, and first waits for its initial scan.
 
-- `list` shows each Account, the Home membership's first. Its columns are Account, Id (its uuid's first 8, or `pending`), Email (as read here, from a login on this machine), Tracking (Home, Tracked or Excluded), Connection (its session key's), Current login (a login on this machine names it) and Organizations (how many it is known in, and how many of those are tracked: `3, 2 tracked`). On a narrow terminal Email drops first, then Current login, then Organizations. `--json` prints the daemon's answer verbatim.
-- `track` counts an Excluded account again: its usage is re-walked from the session files into every report.
-- `exclude` stops counting a Tracked account: its usage leaves every report on this machine, and while a Hub is joined, this machine's sessions for it leave the Hub. It asks for the Account's label exactly as `org exclude` does, or takes `--confirm <label>`. There is no `--yes`.
-- `label` sets the Account label, which rides the Hub's Label directory to every machine; `--unset` removes it, so the Account shows its email as read here, else `Account <first 8>`. A label is trimmed, 1 to 40 characters, and no other Account's. A Pending account takes no label: this machine keeps only a hash of its email, so it shows as `Account <first 8>` of that hash until a key or a login names its Account.
+- `list` shows each Account, the Home membership's first. Its columns are Account, Id (its uuid's first 8, or `pending`), Email (as read here, from a login on this machine), Tracking (Home, Tracked or Excluded), Connection (its session key's), Current login (a login on this machine names it) and Organizations (how many it is known in, and how many of those are tracked: `3, 2 tracked`). While ChatGPT is tracked its Accounts are listed after Claude's, with a Provider column after Account while both are listed. A ChatGPT Account is named, and its Email shown, by the email Codex's app-server reported for its login on this machine, else `Account <first 8>` of its id, and it has no session key, so its Connection is `—`. A ChatGPT Account seen only through a Gateway is a Pending account, listed under ChatGPT with Id `pending` and the workspace of the credential that served it. On a narrow terminal Email drops first, then Current login, then Organizations. `--json` prints the daemon's answer verbatim.
+- `track` counts an Excluded account again. Its usage is re-walked from the session files into every report.
+- `exclude` stops counting a Tracked account. Its usage leaves every report on this machine, and while a Hub is joined, this machine's sessions for it leave the Hub. It asks for the Account's label exactly as `org exclude` does, or takes `--confirm <label>`. There is no `--yes`.
+- `label` sets the Account label, which the Hub's Label directory sends to every machine. `--unset` removes it, so the Account shows its email as read here, else `Account <first 8>`. A label is trimmed, 1 to 40 characters, and no other Account's. A Pending account takes no label. This machine keeps only a hash of its email, so it shows as `Account <first 8>` of that hash until a key or a login names its Account. Neither does a ChatGPT Account, whose id the Label directory cannot key.
 
-`<account>` is an Account's label, exact and case-sensitive, its uuid, an 8-character uuid prefix, or its email as read here. A Pending account, one known only by an email no login or key has paired with its Account, is named by that email alone. The Home membership's Account is always tracked: to exclude it, make a Membership of another Account Home first, with [`maxprice home set`](#maxprice-home-set). Until the daemon has saved this machine's tracked Accounts after its first scan, every Account is counted and `track` and `exclude` refuse. After a change, `account` waits until the daemon shows it and nothing is being re-walked; Ctrl-C stops the wait, and the daemon finishes on its own.
+A ChatGPT Pending account is the email of a [Gateway](#maxprice-gateway-connectlistremove) credential that served Codex. Nothing on this machine ever names the ChatGPT Account behind that email, since MaxPrice never reads Codex's login, so it stays Pending for good. It is never merged with the ChatGPT Account a Codex session names, even when they are one person, and it cannot be Home. It starts Excluded. `track` with its email counts the Gateway's responses under it, and `exclude` stops again. The same email can name a claude.ai Pending account too, a different Account. Name either with `--provider chatgpt` or `--provider claude`.
+
+`<account>` is an Account's label, exact and case-sensitive, its uuid, or a ChatGPT Account's user id, an 8-character prefix of either, or its email as read here. A Pending account, one known only by an email no login or key has paired with its Account, is named by that email alone. A name is matched among both Providers' Accounts, or with `--provider claude` or `--provider chatgpt` among that Provider's alone. A label both Providers' Accounts answer to exits 2 and says which `--provider` names it. The Home membership's Account is always tracked. To exclude it, make a Membership of another Account Home first, with [`maxprice home set`](#maxprice-home-set). Each Provider has its own Home membership. Until the daemon has saved this machine's tracked Accounts after its first scan, every Account is counted and `track` and `exclude` refuse. Until a Codex session names a workspace, ChatGPT has no Home membership, counts nothing, and no ChatGPT Account can be edited. After a change, `account` waits until the daemon shows it and nothing is being re-walked. Ctrl-C stops the wait, and the daemon finishes on its own.
 
 ```sh
 maxprice account exclude Alex --confirm Alex
 ```
 
-| Exit | Meaning                                                                                                                                                                                                                                                                                                                                                                               |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | No Home membership yet, or no tracked Account list yet; exclude of the Home membership's Account; a label that does not match; label of a Pending account; a label another Account already shows, or a full Label directory; settings.json cannot be read, or its Home or a tracked list is rejected (it is left as it is); another maxprice held the lock for 5 s; or a daemon error |
-| 2    | A bad command or option, a name that matches no or several Accounts, an empty or overlong label, or exclude off a terminal with no `--confirm`                                                                                                                                                                                                                                        |
-| 3    | The daemon is not running                                                                                                                                                                                                                                                                                                                                                             |
-| 4    | The daemon runs another version than this maxprice; nothing is written                                                                                                                                                                                                                                                                                                                |
-| 130  | `exclude`: Ctrl-C at the label prompt; nothing is written                                                                                                                                                                                                                                                                                                                             |
+| Exit | Meaning                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | No Home membership yet, or no tracked Account list yet; exclude of the Home membership's Account; a label that does not match; label of a Pending account or a ChatGPT Account; a label another Account already shows, or a full Label directory; settings.json cannot be read, or its Home or a tracked list is rejected (it is left as it is); another maxprice held the lock for 5 s; or a daemon error |
+| 2    | A bad command or option, a name that matches no or several Accounts, a word that names no Provider, an empty or overlong label, or exclude off a terminal with no `--confirm`                                                                                                                                                                                                                              |
+| 3    | The daemon is not running                                                                                                                                                                                                                                                                                                                                                                                  |
+| 4    | The daemon runs another version than this maxprice; nothing is written                                                                                                                                                                                                                                                                                                                                     |
+| 130  | `exclude`: Ctrl-C at the label prompt; nothing is written                                                                                                                                                                                                                                                                                                                                                  |
 
 ### `maxprice org list|track|exclude|label`
 
-`maxprice org list [--json]`, `maxprice org track <org>`, `maxprice org exclude <org> [--confirm <label>]`, `maxprice org label <org> <label>` and `maxprice org label <org> --unset`: list this machine's Organizations, change which of them it counts, or label one. The Tracked organizations are kept in settings.json. Every verb needs the daemon, and first waits for its initial scan. The Home membership is [`maxprice home`](#maxprice-home-set)'s.
+`maxprice org list [--json]`, `maxprice org track <org> [--provider <provider>]`, `maxprice org exclude <org> [--provider <provider>] [--confirm <label>]`, `maxprice org label <org> [--provider <provider>] <label>` and `maxprice org label <org> [--provider <provider>] --unset` list this machine's Organizations, change which of them it counts, or label one. The Tracked organizations are kept in settings.json. Every verb needs the daemon, and first waits for its initial scan. The Home membership is [`maxprice home`](#maxprice-home-set)'s.
 
-- `list` shows each Organization, Home first. Its columns are Organization, Id, Tracking (Home, Tracked or Excluded), Current login (a login on this machine names it), Seen on and Re-walking. `--json` prints the daemon's answer verbatim.
-- `track` counts an Excluded organization again: its usage is re-walked from the session files into every report.
-- `exclude` stops counting a Tracked organization: its usage leaves every report on this machine, and while a Hub is joined, this machine's sessions for it leave the Hub. It prints what it removes, then on a terminal asks you to type the Organization's label. Off a terminal, `--confirm <label>` gives the label instead. There is no `--yes`.
-- `label` sets the Organization label, which rides the Hub's Label directory to every machine as the Desktop's Rename does; `--unset` removes it, back to its default. A label is trimmed, 1 to 40 characters, and no other Organization's.
+- `list` shows each Organization, Home first. Its columns are Organization, Id, Tracking (Home, Tracked or Excluded), Current login (a login on this machine names it), Seen on and Re-walking. While ChatGPT is tracked its workspaces are listed after Claude's organizations, each by its label, else by the plan word of the newest plan this machine has read for it from Codex (`Pro plan`; see [ChatGPT's limits and Codex's app-server](#chatgpts-limits-and-codexs-app-server)), else as `Workspace <first 8>`, with a Provider column after Organization while both are listed. `--json` prints the daemon's answer verbatim.
+- `track` counts an Excluded organization again. Its usage is re-walked from the session files into every report.
+- `exclude` stops counting a Tracked organization. Its usage leaves every report on this machine, and while a Hub is joined, this machine's sessions for it leave the Hub. It prints what it removes, then on a terminal asks you to type the Organization's label. Off a terminal, `--confirm <label>` gives the label instead. There is no `--yes`.
+- `label` sets the Organization label, which the Hub's Label directory sends to every machine as the Desktop's Rename does. `--unset` removes it, back to its default. A ChatGPT workspace takes one too. A label is trimmed, 1 to 40 characters, and no other Organization's of the same Provider, so a ChatGPT workspace and a Claude Organization may both be `Personal`.
 
-`<org>` is an Organization's uuid, an 8-character uuid prefix (the Id `org list` prints), or its label, exact and case-sensitive. The Home membership's Organization is always tracked: to exclude it, make a Membership in another Organization Home first, with `maxprice home set`. After a change, `org` waits until the daemon shows it and nothing is being re-walked; Ctrl-C stops the wait, and the daemon finishes on its own.
+`<org>` is an Organization's uuid, an 8-character uuid prefix (the Id `org list` prints), or its label, exact and case-sensitive. A name is matched among both Providers' Organizations, or with `--provider claude` or `--provider chatgpt` among that Provider's alone. A label both Providers' answer to exits 2 and says which `--provider` names it. The Home membership's Organization is always tracked. To exclude it, make a Membership in another Organization Home first, with `maxprice home set`. Each Provider has its own Home membership. Until a Codex session names a workspace, ChatGPT has no Home membership, counts nothing, and no ChatGPT workspace can be edited. After a change, `org` waits until the daemon shows it and nothing is being re-walked. Ctrl-C stops the wait, and the daemon finishes on its own.
 
 ```sh
 maxprice org exclude 1a2b3c4d --confirm "Example Research"
@@ -591,43 +654,44 @@ maxprice org exclude 1a2b3c4d --confirm "Example Research"
 | Exit | Meaning                                                                                                                                                                                                                                                                                                                             |
 | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1    | No Home membership yet; exclude of the Home membership's Organization; a label that does not match; a label another Organization already shows, or a full Label directory; settings.json cannot be read, or its Home or a tracked list is rejected (it is left as it is); another maxprice held the lock for 5 s; or a daemon error |
-| 2    | A bad command or option, a name that matches no or several Organizations, an empty or overlong label, or exclude off a terminal with no `--confirm`                                                                                                                                                                                 |
+| 2    | A bad command or option, a name that matches no or several Organizations, a word that names no Provider, an empty or overlong label, or exclude off a terminal with no `--confirm`                                                                                                                                                  |
 | 3    | The daemon is not running                                                                                                                                                                                                                                                                                                           |
 | 4    | The daemon runs another version than this maxprice; nothing is written                                                                                                                                                                                                                                                              |
 | 130  | `exclude`: Ctrl-C at the label prompt; nothing is written                                                                                                                                                                                                                                                                           |
 
 ### `maxprice home [set]`
 
-`maxprice home [--json]` and `maxprice home set [--account <account>] [--org <org>]`: show or choose the Home membership, the Account and Organization a report describes with no `--account` or `--org`, and the one this machine's usage with no Account or Organization evidence counts under. Both need the daemon, and first wait for its initial scan.
+`maxprice home [--json]` and `maxprice home set [--account <account>] [--org <org>] [--provider <provider>]` show or choose the Home membership, the Account and Organization a report describes with no `--account` or `--org`, and the one this machine's usage with no Account or Organization evidence counts under. Both need the daemon, and first wait for its initial scan.
 
-- `home` prints one line per Provider, the Home membership's Organization and Account by their labels, or `Account not known` while no evidence names its Account:
+- `home` prints one line per Tracked provider, the Home membership's Organization and Account by their labels, `Account not known` while no evidence names its Account, or `no Home membership yet` before one is chosen:
 
   ```
-  Claude  Example Research · Alex
+  Claude   Example Research · Alex
+  ChatGPT  Pro plan · Account user-AbC
   ```
 
-  `--json` prints `{"organizations":…,"accounts":…}`: the daemon's `/api/organizations` and `/api/accounts` answers verbatim, since no one route holds the Home membership.
+  `--json` prints `{"organizations":…,"accounts":…}`, the daemon's `/api/organizations` and `/api/accounts` answers verbatim, since no one route holds the Home membership.
 
-- `set` makes a Membership Home. `--account` and `--org` name it as a report's do, one of each: a name, `home` (that side of the Home membership) or `all` (any). Either may be left out while the other names exactly one tracked Membership. With both, the Account must hold a Membership in that Organization; an Excluded organization is tracked in the same write, and `set` waits through its re-walk. As in Settings, the Account must be tracked and not Pending. The old Home's Account and Organization stay tracked, so moving Home excludes nothing.
+- `set` makes a Membership Home. `--account` and `--org` name it as a report's do, one of each: a name, `home` (that side of the Home membership) or `all` (any). Either may be left out while the other names exactly one tracked Membership. With both, the Account must hold a Membership in that Organization. An Excluded organization is tracked in the same write, and `set` waits through its re-walk. As in Settings, the Account must be tracked and not Pending. The old Home's Account and Organization stay tracked, so moving Home excludes nothing. Each Provider has its own Home membership. `set` moves the one of the Provider its names resolve under, or that `--provider claude` or `--provider chatgpt` names. With only `home` or `all` while both Providers are tracked, `--provider` is needed.
 
-A change takes a lock on `settings.lock`, writes the Home membership and the tracked lists alone, and waits as `org track` does. It prints a `Tracked …` line for an Organization it tracked, then the new Home and the one that stays tracked; choosing the Home membership says so and exits 0.
+A change takes a lock on `settings.lock`, writes the Home membership and the tracked lists alone, and waits as `org track` does. It prints a `Tracked …` line for an Organization it tracked, then the new Home and the one that stays tracked. Choosing the Home membership says so and exits 0.
 
 ```sh
 maxprice home set --account Alex --org "Example Research"
 ```
 
-| Exit | Meaning                                                                                                                                                                                                                  |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1    | No Home membership yet; an Account that is excluded or Pending; settings.json cannot be read, or its Home or a tracked list is rejected (it is left as it is); another maxprice held the lock for 5 s; or a daemon error |
-| 2    | A bad command or option, a name that matches no or several Accounts or Organizations, an Account with no Membership in the Organization, or flags that leave no or several tracked Memberships                           |
-| 3    | The daemon is not running                                                                                                                                                                                                |
-| 4    | The daemon runs another version than this maxprice; nothing is written                                                                                                                                                   |
+| Exit | Meaning                                                                                                                                                                                                                                                                                                |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1    | No Home membership yet, or for ChatGPT no tracked Account list yet; an Account that is excluded or Pending; settings.json cannot be read, or its Home or a tracked list is rejected (it is left as it is); another maxprice held the lock for 5 s; or a daemon error                                   |
+| 2    | A bad command or option, a name that matches no or several Accounts or Organizations, a word that names no Provider, an Account with no Membership in the Organization, flags that leave no or several tracked Memberships, or no `--provider` while both Providers are tracked and no name says which |
+| 3    | The daemon is not running                                                                                                                                                                                                                                                                              |
+| 4    | The daemon runs another version than this maxprice; nothing is written                                                                                                                                                                                                                                 |
 
 ### `maxprice key set|list|remove`
 
-`maxprice key set`, `maxprice key list [--json]`, `maxprice key remove <account>` and `maxprice key remove --unfiled`: connect, list or remove the claude.ai session keys the daemon reads the Usage limits with, one for each Account. They are kept in `secrets.json` in the data dir, readable by this user alone (0600), and never in settings.json. No command prints any part of a key.
+`maxprice key set`, `maxprice key list [--json]`, `maxprice key remove <account>` and `maxprice key remove --unfiled` connect, list or remove the claude.ai session keys the daemon reads the Usage limits with, one for each Account. They are kept in `secrets.json` in the data dir, readable by this user alone (0600), and never in settings.json. No command prints any part of a key.
 
-- `set` connects an Account. It reads a key, checks it with claude.ai through the daemon, and stores it as the key of the Account it signs in to, replacing that Account's earlier key. It then hands the daemon every stored key and tracks that Account. A key for another Account is stored beside the first. On a terminal it asks for the key and shows nothing as it is typed or pasted; otherwise it reads all of stdin, as in `maxprice key set < key.txt`. The key is never an argument, since argv lands in shell history and `ps`. It needs the daemon running, waits for its initial scan, and stores nothing until claude.ai lists the key's Organizations and names its Account. It then prints `Connected Blair (22222222), now tracked` and each of the key's Memberships with its Organization's tracking (Home, Tracked or Excluded), marked `(new)` when this machine did not know the Organization before the key:
+- `set` connects an Account. It reads a key, checks it with claude.ai through the daemon, and stores it as the key of the Account it signs in to, replacing that Account's earlier key. It then hands the daemon every stored key and tracks that Account. A key for another Account is stored beside the first. On a terminal it asks for the key and shows nothing as it is typed or pasted. Otherwise it reads all of stdin, as in `maxprice key set < key.txt`. The key is never an argument, since argv lands in shell history and `ps`. It needs the daemon running, waits for its initial scan, and stores nothing until claude.ai lists the key's Organizations and names its Account. It then prints `Connected Blair (22222222), now tracked` and each of the key's Memberships with its Organization's tracking (Home, Tracked or Excluded), marked `(new)` when this machine did not know the Organization before the key:
 
   ```
   Connected Blair (22222222), now tracked
@@ -644,11 +708,11 @@ maxprice home set --account Alex --org "Example Research"
 
 A key stored before keys were kept per Account moves into its Account's entry by itself, once the daemon has read which Account it signs in to. While that key is expired or claude.ai cannot be reached it stays as it is, as the one key, and the daemon tries again at each start. A `set` of a key for its Account replaces it, as does any `set` while it is expired with its Account never read.
 
-Joined to a Hub, the keys are the fallback poller's, and auto-heal pushes each one the Hub holds no working key for its Account, unless that Account's key was removed at the Hub after this key was set. A key stored before keys were kept per Account goes only to a Hub none of whose keys works.
+On a client joined to a Hub, the keys are the fallback poller's, and auto-heal pushes each one the Hub holds no working key for its Account, unless that Account's key was removed at the Hub after this key was set. A key stored before keys were kept per Account goes only to a Hub none of whose keys works.
 
-The key is the `sessionKey` cookie of a browser signed in to claude.ai, a value starting `sk-ant-sid01-`. To copy it from a browser on another machine, open the developer tools at claude.ai, then Application (Chrome, Edge) or Storage (Firefox), Cookies, `https://claude.ai`, and copy the value of `sessionKey`. It is not Claude Code's OAuth token (`sk-ant-oat…`), which `set` refuses; maxprice never reads `~/.claude/.credentials.json`.
+The key is the `sessionKey` cookie of a browser signed in to claude.ai, a value starting `sk-ant-sid01-`. To copy it from a browser on another machine, open the developer tools at claude.ai, then Application (Chrome, Edge) or Storage (Firefox), Cookies, `https://claude.ai`, and copy the value of `sessionKey`. It is not Claude Code's OAuth token (`sk-ant-oat…`), which `set` refuses. maxprice never reads `~/.claude/.credentials.json`.
 
-Ctrl-C at the key prompt exits 130, having stored nothing. Ctrl-C at a Track prompt exits 130 too: the key and its Account's tracking stay, and no Organization is tracked.
+Ctrl-C at the key prompt exits 130, having stored nothing. Ctrl-C at a Track prompt exits 130 too. The key and its Account's tracking stay, and no Organization is tracked.
 
 | Exit | Meaning                                                                                                                                                                                                                                                                                                                  |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -660,15 +724,17 @@ Ctrl-C at the key prompt exits 130, having stored nothing. Ctrl-C at a Track pro
 
 ### `maxprice gateway connect|list|remove`
 
-`maxprice gateway connect <url>`, `maxprice gateway list [--json]` and `maxprice gateway remove <url>`: connect, list or remove the Gateways this client drains, CLIProxyAPI services that serve Claude Code's requests on credentials of their own and keep a Gateway record of each. Each Gateway's URL and management key are kept in `secrets.json` in the data dir, readable by this user alone (0600), under its Gateway id, the first 16 hex digits of a hash of its URL. No command prints any part of a management key.
+`maxprice gateway connect <url>`, `maxprice gateway list [--json]` and `maxprice gateway remove <url>` connect, list or remove the Gateways this client drains. They are CLIProxyAPI services that serve Claude Code's and Codex's requests on credentials of their own and keep a Gateway record of each. Each Gateway's URL and management key are kept in `secrets.json` in the data dir, readable by this user alone (0600), under its Gateway id, the first 16 hex digits of a hash of its URL. No command prints any part of a management key.
 
-- `connect` reads the Gateway's management key, checks through the daemon that the Gateway at `<url>` answers and takes the key, and stores the URL and key, replacing the key of a Gateway already connected at that URL. It then hands the daemon every stored Gateway. On a terminal it asks for the key and shows nothing as it is typed or pasted; otherwise it reads all of stdin, as in `maxprice gateway connect http://gw.example:8317 < key.txt`. The key is never an argument, since argv lands in shell history and `ps`. It needs the daemon running, and stores nothing when the check fails: a Gateway that does not answer, refuses the key, or answers something unreadable exits 1, saying `The Gateway didn't answer at that URL.`, `The Gateway refused that management key.` or `The Gateway answered, but not as CLIProxyAPI's management API does.`, then `Nothing was stored.` It then prints `Connected Gateway gw.example:8317 (0123456789abcdef)` and two warnings, since MaxPrice can read neither: set the Gateway's usage queue retention to 3600 seconds or more, and let nothing else drain its usage queue, since anything else that drains it takes records MaxPrice then never sees. Connecting tracks nothing: an Account first seen through the Gateway starts Excluded, which [`maxprice account list`](#maxprice-account-listtrackexcludelabel) shows and `maxprice account track` changes.
+- `connect` reads the Gateway's management key, checks through the daemon that the Gateway at `<url>` answers and takes the key, and stores the URL and key, replacing the key of a Gateway already connected at that URL. It then hands the daemon every stored Gateway. On a terminal it asks for the key and shows nothing as it is typed or pasted. Otherwise it reads all of stdin, as in `maxprice gateway connect http://gw.example:8317 < key.txt`. The key is never an argument, since argv lands in shell history and `ps`. It needs the daemon running, and stores nothing when the check fails. A Gateway that does not answer, refuses the key, or answers something unreadable exits 1, saying `The Gateway didn't answer at that URL.`, `The Gateway refused that management key.` or `The Gateway answered, but not as CLIProxyAPI's management API does.`, then `Nothing was stored.` It then prints `Connected Gateway gw.example:8317 (0123456789abcdef)` and two warnings, since MaxPrice can read neither: set the Gateway's usage queue retention to 3600 seconds or more, and let nothing else drain its usage queue, since anything else that drains it takes records MaxPrice then never sees. Connecting tracks nothing. An Account first seen through the Gateway starts Excluded, which [`maxprice account list`](#maxprice-account-listtrackexcludelabel) shows and `maxprice account track` changes.
 - `list` shows each stored Gateway, one row each: Gateway (its URL), Id (its Gateway id), State (`Draining`, `Statistics off`, `Unreachable`, `Key refused`, `Error`, or `not in use` when the daemon does not hold it), Last record (the age of the last record drained this run, or `none yet`), Drained by (`this machine`, or `the Hub` while the joined Hub drains it) and Set at (the date and its age). On a narrow terminal Set at, Last record and Drained by drop in that order. It needs the daemon running. `--json` prints `{"gateways":[…]}`: each row's `id`, `url`, `state` (`draining`, `unreachable`, `unauthorized`, `statistics-off`, `error`, or null), `lastRecordAt`, `drainedBy` (`this-machine`, `hub`, or null) and `setAt`.
-- `remove` removes one Gateway, named by its URL or its Gateway id, and the daemon's copy when it runs. It needs no daemon: one that is down starts without the Gateway. A Gateway this client sent to its Hub stays on the Hub, where a Gateway is removed only at the Hub; while settings.json names a Hub, a line says so.
+- `remove` removes one Gateway, named by its URL or its Gateway id, and the daemon's copy when it runs. It needs no daemon. One that is down starts without the Gateway. A Gateway this client sent to its Hub stays on the Hub, where a Gateway is removed only at the Hub. While settings.json names a Hub, a line says so.
 
 A URL is `http` or `https`, with no username, password, query or fragment. Its scheme and host are read in any case and a trailing slash is dropped, so `http://GW.example:8317/` is `http://gw.example:8317`. A URL that is not one is never printed back, since it may be a key pasted in its place.
 
-Joined to a Hub, the daemon sends each Gateway up to the Hub once, and the Hub drains it while it holds a working connection to it; this client drains it only while the Hub cannot. Ctrl-C at the key prompt exits 130, having stored nothing.
+While the client is joined to a Hub, the daemon sends each Gateway up to the Hub once, and the Hub drains it while it holds a working connection to it. This client drains it only while the Hub cannot. Ctrl-C at the key prompt exits 130, having stored nothing.
+
+A Gateway can serve Codex as well, from the ChatGPT credentials it holds. Codex's logs never name the Gateway that served a response, so MaxPrice knows Codex's Gateway use only by the provider Codex was set to. Configure the Gateway as a custom provider in Codex's `config.toml`, a `[model_providers.<id>]` table whose `base_url` is the Gateway, with an id other than `openai`, chosen by `model_provider`. Until its Gateway record is matched, each response counts under this machine's ChatGPT Home membership. Once it is, the response belongs to the ChatGPT workspace of the credential that served it. A record this client drained also names that credential's ChatGPT Account, a Pending account known by the credential's email, which starts Excluded like any newly seen Account, so the response is counted only once that Account and the workspace are tracked, with `maxprice account track <email> --provider chatgpt` and `maxprice org track <workspace>`. A record the Hub drained names the workspace alone. A Gateway reached only by overriding `openai_base_url` looks in the logs like direct use of this machine's own ChatGPT login. Its usage counts under that login, and its Gateway records are ignored. While ChatGPT is not tracked, every Codex record is ignored.
 
 | Exit | Meaning                                                                                                                                                                                                                                                                       |
 | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -680,14 +746,14 @@ Joined to a Hub, the daemon sends each Gateway up to the Hub once, and the Hub d
 
 ### `maxprice hub join|leave`
 
-`maxprice hub join <url> [--password] [--no-auto-heal]` and `maxprice hub leave`: join this client to a MaxPrice Hub, or leave it. The Hub's URL and auto-heal are kept in settings.json, and its Hub password in secrets.json (0600).
+`maxprice hub join <url> [--password] [--no-auto-heal]` and `maxprice hub leave` join this client to a MaxPrice Hub, or leave it. The Hub's URL and auto-heal are kept in settings.json, and its Hub password in secrets.json (0600).
 
 - `join` joins the Hub at `<url>`: a host, `host:port` or a full URL, with `http://` and port 47100 when it names none. The URL cannot carry a username or password. It needs the daemon running, saves the config, hands it to the daemon and waits up to 10 s for the daemon to reach the Hub. Each join writes the URL, the password and auto-heal together, so re-run it to change any one of them.
 - `leave` removes the Hub's URL and password, and tells the daemon when it runs. It needs no daemon, and keeps the auto-heal setting.
-- `--password`: the Hub has a password. `join` asks for it, showing nothing as it is typed, or with no terminal reads all of stdin. Without it the join is passwordless, and a stored password is removed.
-- `--no-auto-heal`: never push this client's session keys to the Hub when it holds no working key for their Account. Auto-heal is on without it.
+- `--password` says the Hub has a password. `join` asks for it, showing nothing as it is typed, or with no terminal reads all of stdin. Without it the join is passwordless, and a stored password is removed.
+- `--no-auto-heal` never pushes this client's session keys to the Hub when it holds no working key for their Account. Auto-heal is on without it.
 
-A rejected password, a Hub version mismatch or no answer in 10 s exits 1, with the config still saved; the daemon keeps retrying a Hub that did not answer. While the Desktop client on this machine is joined to a Hub too, `join` [warns](#a-desktop-client-on-the-same-machine). Ctrl-C at the password prompt exits 130, having saved nothing.
+A rejected password, a Hub version mismatch or no answer in 10 s exits 1, with the config still saved. The daemon keeps retrying a Hub that did not answer. While the Desktop client on this machine is joined to a Hub too, `join` [warns](#a-desktop-client-on-the-same-machine). Ctrl-C at the password prompt exits 130, having saved nothing.
 
 ```sh
 maxprice hub join hub.example:47100 --password
@@ -703,7 +769,7 @@ maxprice hub join hub.example:47100 --password
 
 ### `maxprice update`
 
-`maxprice update [--check [--json]]`: install the newest maxprice from the update channel over this binary. `--check` only says whether a newer one is available, exiting 100 when it is and 0 when this one is current; with it, `--json` prints `{"current":…,"latest":…,"available":…}`. [Updating](#updating) says what it checks and what it restarts.
+`maxprice update [--check [--json]]` installs the newest maxprice from the update channel over this binary. `--check` only says whether a newer one is available, exiting 100 when it is and 0 when this one is current. With it, `--json` prints `{"current":…,"latest":…,"available":…}`. [Updating](#updating) says what it checks and what it restarts.
 
 | Exit | Meaning                                                                                                                                                                                    |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -713,7 +779,7 @@ maxprice hub join hub.example:47100 --password
 
 ### `maxprice help`
 
-`maxprice help [<command>]`: with no command, the list of commands, the global options, the exit codes and the address of the User guide's Headless client Overview; with one, that command's help, as `maxprice <command> --help` prints it. `maxprice` alone prints the list too.
+`maxprice help [<command>]` prints, with no command, the list of commands, the global options, the exit codes and the address of the User guide's Headless client Overview. With one, it prints that command's help, as `maxprice <command> --help` prints it. `maxprice` alone prints the list too.
 
 | Exit | Meaning                                  |
 | ---- | ---------------------------------------- |
@@ -721,7 +787,7 @@ maxprice hub join hub.example:47100 --password
 
 ### `maxprice --version`
 
-`maxprice --version`: print the bare version, such as `0.9.0`, with no name, and nothing else.
+`maxprice --version` prints the bare version, such as `0.9.0`, with no name, and nothing else.
 
 | Exit | Meaning                    |
 | ---- | -------------------------- |
@@ -729,19 +795,19 @@ maxprice hub join hub.example:47100 --password
 
 ## Exit codes
 
-| Exit | Meaning                                                                                                                                 |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | Success                                                                                                                                 |
-| 1    | Failure: a daemon error, a timeout, a bad response or a crash                                                                           |
-| 2    | Usage error                                                                                                                             |
-| 3    | The daemon is not running                                                                                                               |
-| 4    | The daemon runs another version than this maxprice                                                                                      |
-| 5    | Another `maxprice serve` holds this data dir                                                                                            |
-| 6    | `maxprice serve` refused its settings.json                                                                                              |
-| 100  | `maxprice update --check` found an update                                                                                               |
-| 130  | Ctrl-C at a prompt: `key set` (the key or a Track prompt), `gateway connect`, `hub join --password`, `org exclude` or `account exclude` |
+| Exit | Meaning                                                                                                                                                     |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Success                                                                                                                                                     |
+| 1    | Failure: a daemon error, a timeout, a bad response or a crash                                                                                               |
+| 2    | Usage error                                                                                                                                                 |
+| 3    | The daemon is not running                                                                                                                                   |
+| 4    | The daemon runs another version than this maxprice                                                                                                          |
+| 5    | Another `maxprice serve` holds this data dir                                                                                                                |
+| 6    | `maxprice serve` refused its settings.json                                                                                                                  |
+| 100  | `maxprice update --check` found an update                                                                                                                   |
+| 130  | Ctrl-C at a prompt: `key set` (the key or a Track prompt), `gateway connect`, `hub join --password`, `org exclude`, `account exclude` or `provider exclude` |
 
-Nothing is written when a prompt is interrupted, but for a `key set` Track prompt, which comes after the key is stored. `key set`, `gateway connect` and `hub join --password` exit 130 themselves; at the `org exclude` and `account exclude` prompts the SIGINT ends the process, which a shell reports as 130 and a supervisor as a signal.
+Nothing is written when a prompt is interrupted, but for a `key set` Track prompt, which comes after the key is stored. `key set`, `gateway connect` and `hub join --password` exit 130 themselves. At the `org exclude`, `account exclude` and `provider exclude` prompts the SIGINT ends the process, which a shell reports as 130 and a supervisor as a signal.
 
 ## Updating
 
@@ -750,33 +816,51 @@ maxprice update --check
 maxprice update
 ```
 
-`update` reads the Headless client's own channel entry, `headless-latest.json`, and installs a release only when it is signed by MaxPrice's key, under its own version, newer than this maxprice, and its binary runs here and prints that version. Anything else leaves this binary as it is. There is no downgrade and no rollback: the previous release stays on its release page. It never runs sudo, so this user must be able to read, write and search the binary's directory, as it can `~/.local/bin`.
+`update` reads the Headless client's own channel entry, `headless-latest.json`, and installs a release only when it is signed by MaxPrice's key, under its own version, newer than this maxprice, and its binary runs here and prints that version. Anything else leaves this binary as it is. There is no downgrade and no rollback. The previous release stays on its release page. It never runs sudo, so this user must be able to read, write and search the binary's directory, as it can `~/.local/bin`.
 
 After the swap:
 
 - A running `maxprice.service` whose `ExecStart` is this binary is restarted with `systemctl --user restart maxprice.service`, and `update` waits up to 30 s for it to report the new version. If it does not, `update` exits 1 and names `maxprice service logs`.
 - A unit that runs another binary is left running, and `update` says so.
 - A `maxprice serve` outside the user unit, in a terminal, a [system unit](#a-systemd-system-unit) or another init, is left running, and `update` says to restart it. Until you do, commands exit 4 and name the two versions.
-- Run as root, as for a shared `/usr/local/bin`, it restarts nothing: each user restarts their own unit with `systemctl --user restart maxprice`.
-- On macOS the same holds for the LaunchAgent: a running `com.maxprice.headless-client` whose program is this binary is restarted with `launchctl kickstart -k gui/$(id -u)/com.maxprice.headless-client`, and `update` waits on the agent's own data dir; one that runs another binary is left running; as root it restarts nothing, and each user runs that `launchctl kickstart -k` line.
+- Run as root, as for a shared `/usr/local/bin`, it restarts nothing. Each user restarts their own unit with `systemctl --user restart maxprice`.
+- On macOS the same holds for the LaunchAgent. A running `com.maxprice.headless-client` whose program is this binary is restarted with `launchctl kickstart -k gui/$(id -u)/com.maxprice.headless-client`, and `update` waits on the agent's own data dir. One that runs another binary is left running. As root it restarts nothing, and each user runs that `launchctl kickstart -k` line.
 
 The daemon checks the channel at boot and every 6 hours, and never installs anything. `maxprice status`'s Update line shows what it found: `! Update` with `→ maxprice update` when a newer release is out, `✓ Update current`, `– Update check failed` with the reason, or `– Update not checked yet` just after a boot. A failed check is not `✗`, since a server with no route to GitHub is not broken.
 
 ## A Desktop client on the same machine
 
-A Desktop client and a Headless client on one machine can both join a Hub. They do not double-count: the Hub keeps one copy of each usage event. But this machine's usage then splits between two Machine directory entries, so the Machine filter misleads. Join only one of them to a Hub.
+A Desktop client and a Headless client on one machine can both join a Hub. They do not double-count, since the Hub keeps one copy of each usage event. But this machine's usage then splits between two Machine directory entries, so the Machine filter misleads. Join only one of them to a Hub.
 
-The Headless client cannot tell whether the Desktop client's Hub is its own, so it warns whenever the Desktop client's settings name any Hub. On Linux they are `$XDG_DATA_HOME/com.maxprice.desktop/settings.json` (`~/.local/share/com.maxprice.desktop/settings.json` by default); on macOS, `~/Library/Application Support/com.maxprice.desktop/settings.json`, whatever `XDG_DATA_HOME` is. It warns at `maxprice hub join`, as a line in `maxprice status`, and once in the daemon's log at boot. It never blocks.
+The Headless client cannot tell whether the Desktop client's Hub is its own, so it warns whenever the Desktop client's settings name any Hub. On Linux they are `$XDG_DATA_HOME/com.maxprice.desktop/settings.json`, by default `~/.local/share/com.maxprice.desktop/settings.json`. On macOS they are `~/Library/Application Support/com.maxprice.desktop/settings.json`, whatever `XDG_DATA_HOME` is. It warns at `maxprice hub join`, as a line in `maxprice status`, and once in the daemon's log at boot. It never blocks.
+
+## ChatGPT's limits and Codex's app-server
+
+While ChatGPT is a Tracked provider, the daemon reads each tracked ChatGPT Membership's limits two ways. Codex writes a reading into its session log beside each response, and the daemon reads those with the rest of the logs. Every 5 minutes it also asks Codex itself, once for each Codex home it reads (`codex-paths`), by starting Codex's own app-server in that home:
+
+```sh
+CODEX_HOME=<home> codex -c features.plugins=false -c skills.bundled.enabled=false -c analytics.enabled=false app-server
+```
+
+It asks the app-server which account the home is signed in to, then for its limits, then closes its input, which ends it. A read that has not finished in 30 seconds is killed, as is an app-server still running 5 seconds after its input closed. It is never left running between reads, and it is the only program the daemon starts besides `codex --version`, which it runs once on each `codex` it finds, to know its version. Through the app-server the daemon reads what the logs never carry: the credit limit a workspace sets for each member, and the limits of use the logs never saw (Codex cloud, another machine). It reads only the workspace selected in that home. To read another workspace's limits, sign in to it in another Codex home on this machine and add that home to `codex-paths`. The app-server also reports the login's email and its workspace's plan, which the logs report too. The daemon names an Account by that email and a workspace by that plan's word (`Pro plan`), keeping both in memory alone. Neither is written to disk or reported to a Hub, so after a restart an Account whose home is still signed out reads `Account <first 8>` until it signs in again.
+
+**The daemon never reads a Codex home's login.** It never opens `auth.json` or the keyring entry Codex keeps its sign-in in, and it takes no ChatGPT password, token or cookie. Only Codex touches the login. The app-server refreshes an expiring sign-in as any Codex window does, under Codex's own locks, and the daemon never signs in, signs out, switches workspace, redeems a limit reset or starts a Codex session. When a home is signed out, its sign-in has expired, or it signed in with an API key, its Account's lines say `Codex signed out`. Run `codex login` on this machine, with `CODEX_HOME` set to the home for a home other than `~/.codex`.
+
+**Through a Hub.** While this client is [joined to a Hub](#maxprice-hub-joinleave), it reports to the Hub what its Codex homes read and how each is signed in, once it connects and again within 10 seconds of a new reading. The Hub never reads ChatGPT itself. It joins what every connected client reports, the newest of each window, credit limit and balance from any machine, and the ChatGPT lines of `live` and `status` show the Hub's: a reading another machine made, the credit limit only the machine signed in to a workspace reads, and a login state that is the best of every connected machine's homes. A line then says `Codex signed out` only when no connected machine's home is signed in to that Account, and `codex login` runs on the machine whose home signed out. A Membership the Hub has nothing of yet shows this machine's own reading. A client that has never tracked ChatGPT reports nothing. One that excludes Anthropic stays joined to a Hub that holds no working claude.ai key, since it reads no Claude limit. One that tracks Claude falls back to its own polling there.
+
+A start writes nothing in `sessions/`. It writes to the home what any Codex program writes there: Codex's SQLite databases (`state_5.sqlite`, `logs_2.sqlite` and their siblings, with their `-wal` and `-shm` files), `installation_id`, `models_cache.json` and a temporary directory under `tmp/`. The `-c` options keep it from syncing plugins, rewriting the bundled skills and sending analytics. A `codex` of another version than the one you use can update those databases to its own version, so keep them alike, or set `codex-binary` to the one you use.
+
+The daemon starts the `codex` set by `maxprice settings set codex-binary <path>` while it is 0.154.0 or later. Otherwise it starts the first `codex` 0.154.0 or later on its `PATH`, else the newest it finds where Codex installs: `~/.local/bin/codex` (the standalone installer), npm's global packages (the native binary inside `@openai/codex`, never its Node script), Homebrew's `bin`, the desktop app (`/Applications/Codex.app` on macOS, `/usr/lib/chatgpt` on Linux) and the IDE extension (`openai.chatgpt` in VS Code's, Cursor's and Windsurf's extension directories, remote servers' included). A daemon run by systemd or launchd has no shell's `PATH`, so it relies on those places, or on `codex-binary`. With no `codex` 0.154.0 or later, ChatGPT's limits come from the logs alone, and `maxprice status` says so. It looks again before every read, so a Codex installed, updated or set later is used from that home's next read on. `maxprice status` names the one in use.
 
 ## The data dir
 
-The data dir is `$XDG_DATA_HOME/maxprice`, or `~/.local/share/maxprice` when `XDG_DATA_HOME` is unset or not absolute, on macOS as on Linux. The daemon and every command compute it the same way, so a shell with another `XDG_DATA_HOME` reaches another daemon; `maxprice service status` flags a unit or agent whose data dir is not the shell's. `serve` creates it 0700 and tightens one that group or others can reach, so only this user can open the files in it. Keep it on a local filesystem: its locks, its socket and its SQLite files are unsupported on a network filesystem.
+The data dir is `$XDG_DATA_HOME/maxprice`, or `~/.local/share/maxprice` when `XDG_DATA_HOME` is unset or not absolute, on macOS as on Linux. The daemon and every command compute it the same way, so a shell with another `XDG_DATA_HOME` reaches another daemon. `maxprice service status` flags a unit or agent whose data dir is not the shell's. `serve` creates it 0700 and tightens one that group or others can reach, so only this user can open the files in it. Keep it on a local filesystem, since its locks, its socket and its SQLite files are unsupported on a network filesystem.
 
 | File                                           | What it holds                                                                                                                                           | Mode                 |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
 | `daemon.sock`                                  | The daemon's socket, which every other command connects to. The next `serve` removes a stale one                                                        | 0600                 |
 | `serve.lock`                                   | The lock that keeps one `serve` per data dir, and the pid of the last `serve` that took it                                                              | 0600                 |
-| `settings.json`                                | This client's settings, written by `settings`, `account`, `org`, `home`, `key set` and `hub`, and by a first boot's Home                                | 0600                 |
+| `settings.json`                                | This client's settings, written by `settings`, `account`, `org`, `home`, `key set` and `hub`, and by a first boot's Home, or ChatGPT's                  | 0600                 |
 | `settings.lock`                                | The lock every settings write takes                                                                                                                     | 0600                 |
 | `secrets.json`                                 | The claude.ai session keys, the Hub password, and each Gateway's URL and management key; there is no file while none is stored                          | 0600                 |
 | `update-check.json`                            | The daemon's last check of the update channel, which `status` shows                                                                                     | 0600                 |
@@ -786,6 +870,7 @@ The data dir is `$XDG_DATA_HOME/maxprice`, or `~/.local/share/maxprice` when `XD
 | `local-archive.sqlite`, with `-wal` and `-shm` | The Local archive: this machine's own usage events, kept after Claude Code prunes their JSONL                                                           | 0644, less the umask |
 | `usage-history.jsonl`                          | The Usage history: the usage-limit samples the daemon took or received from a Hub                                                                       | umask                |
 | `scan-cache.json`                              | The parse cache, so a restart re-reads only the JSONL that changed                                                                                      | umask                |
+| `codex-scan-cache.json`                        | While ChatGPT is tracked: the Codex parse cache, so a restart re-reads only the Codex rollouts that changed                                             | umask                |
 | `pricing-cache.json`                           | The last LiteLLM price list fetched                                                                                                                     | umask                |
 | `organizations.json`                           | The Organizations the daemon has seen, with their plans                                                                                                 | umask                |
 | `organization-labels.json`                     | The Organization labels                                                                                                                                 | umask                |
@@ -836,7 +921,7 @@ The next boot fills it again from the JSONL still on disk.
 
 ## Uninstalling
 
-On macOS, first note the `Data dir:` line that `maxprice service status` prints: it is the agent's data dir, which the cleanup below removes. If you cannot tell which data dir the agent served, skip that cleanup.
+On macOS, first note the `Data dir:` line that `maxprice service status` prints. It is the agent's data dir, which the cleanup below removes. If you cannot tell which data dir the agent served, skip that cleanup.
 
 ```sh
 maxprice service uninstall && rm ~/.local/bin/maxprice
@@ -863,7 +948,7 @@ sudo rm /etc/systemd/system/maxprice-dev.service
 sudo systemctl daemon-reload
 ```
 
-On macOS, `service uninstall` unloads the agent, which stops it, and removes its plist. It keeps the data dir with its secrets.json, `serve.log` and `relaunch.json`. Stop any `maxprice serve` running outside the agent, then remove the data dir too if you want it gone, which deletes everything [the data dir](#the-data-dir) lists, the Local archive included. The recipe removes this shell's data dir: when the agent's `Data dir:` you noted is another, first export `XDG_DATA_HOME` as the directory that holds the agent's (the agent's data dir without its last `/maxprice`), as in `export XDG_DATA_HOME=/Users/dev/data`, or run `unset XDG_DATA_HOME` when the agent's is `~/.local/share/maxprice`; the recipe's `zsh` sees only exported variables. This recipe ignores an unset, empty or relative `XDG_DATA_HOME` too:
+On macOS, `service uninstall` unloads the agent, which stops it, and removes its plist. It keeps the data dir with its secrets.json, `serve.log` and `relaunch.json`. Stop any `maxprice serve` running outside the agent, then remove the data dir too if you want it gone, which deletes everything [the data dir](#the-data-dir) lists, the Local archive included. The recipe removes this shell's data dir. When the agent's `Data dir:` you noted is another, first export `XDG_DATA_HOME` as the directory that holds the agent's, which is the agent's data dir without its last `/maxprice`, as in `export XDG_DATA_HOME=/Users/dev/data`, or run `unset XDG_DATA_HOME` when the agent's is `~/.local/share/maxprice`. The recipe's `zsh` sees only exported variables. This recipe ignores an unset, empty or relative `XDG_DATA_HOME` too:
 
 ```sh
 zsh -f <<'EOF'
@@ -885,7 +970,7 @@ sudo rm /Library/LaunchDaemons/com.maxprice.headless-client.dev.plist
 
 ## Troubleshooting
 
-Start with `maxprice status`: each line that has a fix names the command for it.
+Start with `maxprice status`. Each line that has a fix names the command for it.
 
 | What you see                                                                                      | What to do                                                                                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -919,15 +1004,15 @@ On Linux, `maxprice` is built by Bun for linux-x64 and links against glibc. In e
 | `rockylinux:9` | 2.34        | exit 0                            | scanned; SIGTERM exits 0 | exit 0   |
 | `alpine`       | none (musl) | exit 127: the shell's `not found` | not run                  | not run  |
 
-- **musl.** There is no musl build. On Alpine the glibc binary does not start: the kernel finds no glibc loader, and the shell reports `not found`.
-- **arm64.** There is no Linux arm64 build: the Linux tarball is x86-64 only.
+- **musl.** There is no musl build. On Alpine the glibc binary does not start. The kernel finds no glibc loader, and the shell reports `not found`.
+- **arm64.** There is no Linux arm64 build. The Linux tarball is x86-64 only.
 - **No runtime check.** On a host below the floor the loader fails before any of maxprice's code runs, so the first command fails with the loader's own message.
 - **The kernel.** The containers share the host's kernel, so the table says nothing about an older kernel.
-- **systemd.** `systemd-analyze verify` reports no problem with the generated unit or the system unit above under systemd 259, as user and system units, or under Rocky Linux 8's systemd 239. The 239 warning about an unknown service type came only from a separate deliberate `Type=bogus` control; neither MaxPrice unit emitted it. With no user manager in a container, 239 parsed the generated unit as a system unit. Neither ran under a manager for this table.
+- **systemd.** `systemd-analyze verify` reports no problem with the generated unit or the system unit above under systemd 259, as user and system units, or under Rocky Linux 8's systemd 239. The 239 warning about an unknown service type came only from a separate deliberate `Type=bogus` control. Neither MaxPrice unit emitted it. With no user manager in a container, 239 parsed the generated unit as a system unit. Neither ran under a manager for this table.
 
 ### The macOS floor
 
-On macOS, `maxprice` is built by Bun for darwin-arm64: Apple Silicon only, with no Intel or universal build. Its binary names **macOS 13.0** as its minimum (`vtool -show-build` reads `minos 13.0`), which is Bun 1.3.14's own floor, so an older macOS refuses to start it.
+On macOS, `maxprice` is built by Bun for darwin-arm64, which is Apple Silicon only, with no Intel or universal build. Its binary names **macOS 13.0** as its minimum (`vtool -show-build` reads `minos 13.0`), which is Bun 1.3.14's own floor, so an older macOS refuses to start it.
 
-- **Where it ran.** On macOS 27.2.1, on an Apple Silicon Mac mini: `--version`, `serve` in a terminal and as the LaunchAgent, `status`, the reports, and `maxprice update` from one build to the next. No macOS between 13 and 27 was tried.
+- **Where it ran.** It ran on macOS 27.2.1, on an Apple Silicon Mac mini: `--version`, `serve` in a terminal and as the LaunchAgent, `status`, the reports, and `maxprice update` from one build to the next. No macOS between 13 and 27 was tried.
 - **launchd.** `plutil -lint` accepts the generated LaunchAgent and the [LaunchDaemon](#a-launchdaemon-on-macos) above. The LaunchDaemon was not run.

@@ -3,11 +3,11 @@
 @import "shadcn/tailwind.css";
 @import "@maxprice/glass";
 
-/* `dark:` variants fire on the RESOLVED data-theme that public/theme-boot.js
-   stamps on <html> before first paint (ADR-0043) — never on the media query:
-   the boot script owns system-preference resolution and re-stamps on OS
-   flips while the preference is "system". */
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+/* `dark:` variants fire on the RESOLVED Theme that public/theme-boot.js
+   stamps on <html> before first paint (ADR-0160 §4) — Black and Classic
+   alike, never the media query: the boot script owns system-preference
+   resolution and re-stamps on OS flips while the preference is "system". */
+@custom-variant dark (&:where([data-theme="black"], [data-theme="black"] *, [data-theme="classic"], [data-theme="classic"] *));
 
 /* Legacy token names → glass tokens (ADR-0043). The un-migrated console keeps
    rendering through these aliases until the hub reskin milestone lands. Plain
@@ -108,35 +108,41 @@ html {
    lattice was cut at M2 approval).
    ============================================================ */
 
-/* Scale at 420px (T1): radius 18 (20 reads oversized in a tray window),
-   chips a step smaller, the lens orb at header size, the toast tucked to
-   the tray's bottom inset. App-wide overrides — the whole app IS the
-   tray console. */
-.panel {
-  border-radius: 18px;
-}
-.chip {
-  padding: 4.5px 12px;
-  font-size: 11.5px;
-}
-/* The icon-only chip at tray scale — square padding, not the lozenge padding
-   above. @maxprice/glass declares `.icon-chip { padding: 6px }` and neither
-   sheet is layered, so the `.chip` rule above — equal specificity (0,1,0),
-   later in the cascade — was silently overriding it and stretching the icon
-   cap to 41x26. Two classes here so this outranks both single-class rules.
-   LOAD-BEARING: 4.5px keeps the chip exactly 26px tall (15px svg + 9px
-   padding + 2px border) while making it 26px WIDE, i.e. an actual circle.
-   The 26 is what `.hub-header`'s concentric-cap math below is written
-   against — change this padding and that ring breaks. */
-.chip.icon-chip {
-  padding: 4.5px;
-}
+/* Scale at 420px (T1): the lens orb at header size and the toast tucked to
+   the tray's bottom inset. App-wide overrides — the whole app IS the tray
+   console. Containers and controls take glass's radii and type unchanged
+   (ADR-0161 §2, §3). */
 .logo {
   /* The orb diameter — glyph and inset rim derive from it in @maxprice/glass. */
   --logo-d: 24px;
 }
 .toast {
   bottom: 14px;
+  max-width: calc(100% - 24px);
+}
+/* A failure's reason can outrun a 420px window: the toast stays one line
+   (ADR-0166 §5) and its text ends in an ellipsis. */
+.toast > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A dialog's flat scrim (ADR-0166 §1, ADR-0161 §1: nothing is blurred), over
+   the sticky header, with the `.dialog-card` centred on it. The Desktop
+   client's Radix overlay is the same recipe; the hub's DialogCard renders
+   this one itself. The toast stays above it. */
+.dialog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--scrim);
+}
+.dialog-scrim > .dialog-card {
+  position: relative;
 }
 
 button {
@@ -147,33 +153,120 @@ button:disabled {
   cursor: default;
 }
 
-/* The pill header's recipe, which the Hub page shares (ADR-0124 §7). An
+/* The header's recipe, which the Hub page shares (ADR-0124 §7). An
    @import after other rules is not valid CSS on its own: Tailwind inlines it
    here, in place, so the rules keep the cascade position they always had. */
 @import "./hub-header.css";
 
-/* The theme chip is the header's only right-side control now that the overall
-   status dot/label is gone (it duplicated the Hub status card's own), so it
-   takes over the auto margin that used to push that pair to the edge. */
-.hub-header > .chip {
+/* The header's trailing edge (ADR-0163 §3): the Hub's state, its dot and
+   word, and from about 560px the address and the uptime. */
+.hdr-facts {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
   margin-left: auto;
+  padding-right: 8px;
+  font-size: 12px;
+  color: var(--soft);
+  white-space: nowrap;
+}
+.hdr-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+@media (max-width: 559.98px) {
+  .hdr-more {
+    display: none;
+  }
 }
 
-/* 12px viewport padding + 14px card gaps: the wash must stay visible
-   between panels here too. */
-.cards {
+/* Board (ADR-0163 §3): 12px viewport padding and 14px gaps, the wash
+   showing between Containers. One column below about 700px; from there
+   Accounts and Machines (board-main) sit beside the other Containers
+   (board-side), which form the narrower column; from about 1500px Accounts
+   and Machines sit side by side and the rest form a third column. Needs
+   attention (board-top) spans the width, and its column is empty while
+   nothing needs doing. */
+.board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  max-width: 1760px;
+  margin: 0 auto;
+  padding: 12px 12px 16px;
+}
+.board-top,
+.board-main,
+.board-side {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 12px 12px 16px;
+  min-width: 0;
+}
+.board-top:empty {
+  display: none;
+}
+/* Two columns share the width evenly until the side column has room for
+   Appearance's segments and App info's rows, then the lists take more. */
+@media (min-width: 700px) {
+  .board {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  .board-top {
+    grid-column: 1 / -1;
+  }
+}
+@media (min-width: 1100px) {
+  .board {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  }
+}
+@media (min-width: 1500px) {
+  .board {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+  .board-main {
+    grid-column: 1 / 3;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
 }
 
-/* Cards: eyebrow titles + a right-aligned status dot/label. */
+/* Containers: a title, a right-aligned status, then the content. */
 .card {
-  padding: 13px 15px 14px;
+  padding: 15px 16px 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+}
+/* The daemon is not responding (#873): a card's rows are its last answer,
+   so no dot claims a state and the rows dim, as the Hub page dims its facts
+   (`.fact.dim`) and the hub Popout drops its rows. The title, the buttons and
+   the hint stay as they are. */
+.card.stale .dot {
+  background: var(--soft);
+  box-shadow: none;
+}
+.card.stale .card-head .status,
+.card.stale > .krow,
+.card.stale .krows,
+.card.stale .facts,
+.card.stale .mrow,
+.card.stale .state-none {
+  opacity: 0.55;
+}
+.ctitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
 }
 .card-head {
   display: flex;
@@ -186,7 +279,7 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--soft);
   text-align: right;
 }
@@ -201,12 +294,79 @@ button:disabled {
 .krows + .krows {
   margin-top: -4px;
 }
+/* A fact (ADR-0163 §3, the Hub page's recipe at the console's size): a
+   fixed title over its value, two to a row in Storage. */
+.facts {
+  display: grid;
+  gap: 12px 18px;
+  margin: 0;
+}
+.facts.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.fact {
+  min-width: 0;
+}
+.fact dt {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--soft);
+}
+.fact dd {
+  margin: 1px 0 0;
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Needs attention's items: a dot, what is wrong over its consequence, and
+   the filled button that fixes it. */
+.todo {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 0;
+}
+.todo + .todo {
+  border-top: 1px solid var(--hairline);
+}
+.todo:first-child {
+  padding-top: 2px;
+}
+.todo:last-child {
+  padding-bottom: 0;
+}
+.todo-text b {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+}
+.todo-text small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--soft);
+}
+.todo-fix {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.todo .chip {
+  white-space: nowrap;
+}
+
 .krow {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--soft);
 }
 .krow b {
@@ -217,10 +377,10 @@ button:disabled {
   text-overflow: ellipsis;
 }
 /* A row value that states a problem (ADR-0051's "Starts at login: No — not
-   registered"). The card's louder register is the `inset warn` block, reserved
+   registered"). The louder register is a Needs attention item, reserved
    for states that break the hub's job RIGHT NOW — a blocked firewall, an
    archive that failed to load. A login entry that won't fire is a next-boot
-   concern, so it gets the token's colour without the block's weight. */
+   concern, so it gets the token's colour without the item's weight. */
 .krow b.warn {
   color: var(--warn);
 }
@@ -243,21 +403,32 @@ button:disabled {
   justify-content: flex-end;
   text-align: right;
 }
+.krow.control .val .chip,
+.krow.control .seg button {
+  white-space: nowrap;
+}
 .krow.control .val .sub {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--soft);
 }
 /* The pairs row whose value is a link out to the browser (the App info card's
    User guide row, #564): the accent the client's App info link wears, with the
-   external-link glyph. */
+   external-link glyph. A long address wraps rather than leaving its
+   Container on a narrow column. */
 .krow a.link {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   font-weight: 600;
   color: var(--accent);
+  overflow-wrap: anywhere;
+  text-align: right;
+  border-radius: var(--radius-tag);
+}
+.krow:has(> a.link) > span:first-child {
+  flex: none;
   white-space: nowrap;
-  border-radius: 4px;
 }
 .krow a.link:hover {
   text-decoration: underline;
@@ -268,15 +439,16 @@ button:disabled {
   flex: none;
 }
 .hint {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--soft);
 }
-.hint code {
-  font-size: 10px;
-  background: color-mix(in oklch, var(--text) 7%, transparent);
+.hint code,
+.todo-text code {
+  font-size: 12px;
+  background: var(--control);
   padding: 0.5px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-tag);
 }
 .btnrow {
   display: flex;
@@ -293,20 +465,22 @@ button:disabled {
   gap: 7px;
   align-items: center;
 }
+/* An error line: small text, so it stays in the text colour (red is a mark,
+   never small text, ADR-0161 §6); the red dot before it carries the
+   state. */
 .err {
-  font-size: 11px;
-  color: var(--bad);
+  font-size: 12px;
+  color: var(--text);
 }
-
-/* Centered inset variant (HubStatusCard): the whole inset centers — its
-   text lines, any warning, error, and its auto-width action button. Used by
-   the hygiene inset (stale/unreadable lines + Compact) and the firewall
-   warning (message + Allow through firewall). Opt-in per inset via the
-   `centered` class, so the bind-warning / events-down insets (no action) stay
-   left. Neither sheet is layered, so this 2-class selector outranks .inset. */
-.inset.centered {
-  align-items: center;
-  text-align: center;
+.err::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--bad);
+  vertical-align: 1px;
 }
 
 /* Machines rows. */
@@ -324,25 +498,25 @@ button:disabled {
   min-width: 0;
 }
 .mname {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .mid {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--soft);
   flex-shrink: 0;
 }
 .mcount {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--soft);
   flex-shrink: 0;
 }
 .msub {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--soft);
   padding-left: 15px;
   margin-top: 0.5px;
@@ -363,9 +537,20 @@ button:disabled {
 .mflow {
   margin-top: 8px;
 }
-/* An Account row's state, amber while it needs a key (#614 §2). */
-.mcount.warn {
-  color: var(--warn);
+/* An Account row's state, beside its dot; the row leads with its Provider
+   mark (ADR-0163 §3), and its lines indent to the mark's text edge. */
+.arow .mcount {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.arow .msub,
+.arow .anest {
+  margin-left: 11px;
+}
+/* An Account's key fix, an ordinary button under its lines. */
+.arow-act {
+  margin: 8px 0 2px 26px;
 }
 
 /* The Accounts card's Memberships, nested under their Account (#614 §3): a
@@ -383,7 +568,7 @@ button:disabled {
   align-items: center;
   gap: 7px;
   padding: 2px 0;
-  font-size: 11.5px;
+  font-size: 12px;
   min-width: 0;
 }
 .aline .dot {
@@ -400,15 +585,27 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
-/* A dead key's last reading, greyed (ADR-0138 §8). */
+/* A dead key's last reading (ADR-0138 §8): italic marks it stale; it stays
+   --soft because it is still read (ADR-0161 §5). */
 .aval.stale {
-  opacity: 0.6;
+  color: var(--soft);
   font-style: italic;
+}
+/* A ChatGPT workspace's limits, on demand under its one figure (#873): one
+   item a line, in the terminals' words, indented past the line's dot. */
+.adetail {
+  margin: 0 0 4px;
+  padding: 0 0 0 15px;
+  list-style: none;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
 }
 .aline .kebab {
   width: 20px;
   height: 20px;
-  font-size: 10px;
+  font-size: 12px;
 }
 .aline-wrap .kmenu {
   top: 24px;
@@ -420,7 +617,7 @@ button:disabled {
   background: none;
   border: 0;
   color: var(--soft);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   text-align: left;
 }
@@ -429,10 +626,10 @@ button:disabled {
 }
 
 /* ============================================================
-   Tray popout (ADR-0050) — T1 variant A "leaf" (ADR-0050). The popout floats over the user's DESKTOP,
-   which backdrop-filter cannot blur through, so it wears the opaque T4
-   reduce-transparency composite with its own miniature internal wash —
-   never the translucent panel recipe. The WINDOW is opaque (T2: transparent
+   Tray popout (ADR-0050) — T1 variant A "leaf". It is opaque like every
+   surface (ADR-0161 §1): the Container colour with, in Light and Classic, its
+   own miniature internal wash, and in Black nothing but the Container. The
+   WINDOW is opaque (T2: transparent
    + undecorated disables the Windows system shadow and flashes on first
    paint), so the frame fills the viewport edge-to-edge: Win11's DWM rounds
    and shadows the undecorated window itself (`shadow: true`), and on macOS
@@ -440,12 +637,12 @@ button:disabled {
    carries (ADR-0148 §2, the client's technique from ADR-0050's 2026-08-25
    amendment). Scoped under the body class main.tsx stamps.
    ============================================================ */
-/* --panel-opaque is glass's always-defined opaque composite and flips with the
-   theme on its own, so the base needs no dark override. The wash's hues track
-   glass's --wash; the radii and alphas are the popout's own (a 224px window,
-   not a 1280px one), which is why it is restated here rather than derived. */
+/* --panel flips with the Theme on its own, so the base needs no override. The
+   wash's hues track glass's --wash; the radii and alphas are the popout's own
+   (a 224-wide window, not a 1280px one), which is why it is restated here rather
+   than derived. Black has no Wash (ADR-0161 §1), so it has none here either. */
 body.popout-window {
-  --pop-base: var(--panel-opaque);
+  --pop-base: var(--panel);
   --pop-wash:
     radial-gradient(320px 220px at 12% -6%, oklch(90% 0.06 280 / 0.5), transparent 70%),
     radial-gradient(300px 210px at 95% 110%, oklch(92% 0.05 60 / 0.42), transparent 66%),
@@ -456,26 +653,35 @@ body.popout-window {
   user-select: none;
   cursor: default;
 }
-:root[data-theme="dark"] body.popout-window {
+:root[data-theme="black"] body.popout-window {
+  --pop-wash: none;
+}
+:root[data-theme="classic"] body.popout-window {
   --pop-wash:
     radial-gradient(320px 220px at 12% -6%, oklch(30% 0.09 300 / 0.5), transparent 70%),
     radial-gradient(300px 210px at 95% 110%, oklch(26% 0.08 220 / 0.45), transparent 66%),
     radial-gradient(260px 190px at 105% 38%, oklch(24% 0.07 340 / 0.38), transparent 62%);
 }
 
-/* The frame IS the window: hairline border + inner highlight at the viewport
-   edge (the OS shadow lives outside the opaque window; --pop-shadow from the
-   mock has nowhere to draw). */
+/* The frame IS the window: a hairline border at the viewport edge (the OS
+   shadow lives outside the opaque window, so no shadow draws here). Headline
+   (ADR-0163 §2): the headline, what needs doing, the buttons, 14px apart.
+   The buttons sit at the frame's foot, so a window the shell sized for a
+   state that has since changed keeps them in place. */
 .popout-frame {
   height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 6px;
+  gap: 14px;
+  padding: 14px;
   border: 1px solid var(--panel-border);
-  box-shadow: var(--panel-inner);
+  /* The window keeps the size it opened at (ADR-0050, ADR-0076): a status
+     that lists more while it is open scrolls here, and the buttons stay
+     reachable. The next open is sized for it. */
+  overflow-y: auto;
 }
 /* macOS gets the radius-14 corners the client's popout wears (ADR-0148 §2).
+   A window corner, not a Container's: it stays 14 because Rust owns it.
    The curve is TWO halves that must agree: Rust masks the NSWindow's content
    layer to the same radius (lib.rs `round_popout_corners`, which owns the
    number, POPOUT_CORNER_RADIUS, and a test binds it to this rule), and this
@@ -489,39 +695,91 @@ body.popout-window {
 .popout-window.popout-rounded .popout-frame {
   border-radius: 14px;
 }
-/* The Popout's rows recipe, which the Hub page shares (ADR-0124 §7), inlined
-   in place by Tailwind like hub-header.css above. */
-@import "./hub-rows.css";
 
-.pdivider {
-  height: 1px;
-  flex-shrink: 0;
-  background: var(--hairline);
-  margin: 4px 8px;
-}
-/* Full-width menu items — the kmenu button recipe at the popout's row width. */
-.pactions {
+/* The headline: the app's name as a label, the state as a large word beside
+   its dot, one line under it. Every line holds to one line, so the shell's
+   heights (popout.rs) stay true. */
+.pheadline {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  min-width: 0;
 }
-.pactions button {
+.plabel {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--soft);
+  line-height: 18px;
+}
+.pstate {
   display: flex;
-  width: 100%;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 9px;
-  font-size: 12px;
-  font-weight: 500;
-  text-align: left;
-  color: var(--text);
-  background: none;
-  border: none;
-  transition:
-    background 0.15s,
-    color 0.15s;
+  gap: 9px;
+  margin-top: 3px;
+  font-size: 24px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 29px;
+  white-space: nowrap;
 }
-.pactions button:hover {
-  background: color-mix(in oklch, var(--text) 6%, transparent);
+.pline {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* What needs doing: a row per item under a hairline that runs to the
+   frame's padding edge. */
+.pattention {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+.prow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 5px 10px;
+  line-height: 18px;
+}
+.prow .name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.prow .state {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--soft);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The buttons, two to a line; Restart hub takes a line of its own. */
+.pactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+.pactions .chip {
+  flex: 1;
+  justify-content: center;
+  padding: 6px 12px;
+  line-height: 18px;
+  color: var(--text);
+}
+.pactions .chip.active {
+  color: var(--wash-base);
+}
+.pactions .chip.wide {
+  flex-basis: 100%;
 }

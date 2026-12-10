@@ -2,10 +2,15 @@ import { Component, useEffect, type ErrorInfo, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import {
+  chatgptPopoutView,
   LIMIT_STATE_WORDS,
+  popoutNoDataWords,
   popoutView,
+  RANKED_ROW_WORDS,
   rankedPopoutView,
+  trayRankedPopoutView,
   type PopoutHead,
+  type Provider,
   type PopoutLimitRow,
   type PopoutViewState,
   type RankedPopoutRow,
@@ -13,18 +18,20 @@ import {
 } from "@maxprice/shared";
 import { insideTauri } from "../lib/tauri";
 import { relaunchApp } from "../lib/relaunch";
-import { ringStrokeDasharray } from "../lib/ring-stroke";
+import { UPDATE_OPEN_LEAF_EVENT } from "../lib/update-offer";
 import { cn } from "../lib/utils";
 import { MembershipNameView } from "./membership-name";
+import { ProviderMark } from "./provider-mark";
 import { usePendingUpdate, usePopoutData } from "../state/use-popout-data";
 import { useNowTick } from "../state/use-now-tick";
 import { useSettings } from "../state/use-settings";
 
-// The tray popout mini-dashboard (map #168 M3; the T3-approved "leaf" variant,
-// ADR-0050): a 54px ring on the most used window (ADR-0142 §2), quiet limit
-// rows — a row per window the plan reports, <Model>-limit setting-gated, or
-// with several Memberships a row each — then Today (cost · tokens), a
-// pending-only accent update row, and Open / Quit as kmenu items. Every quantity is a popout-owned sidecar fetch
+// The tray Popout (map #168 M3; ADR-0050, rebuilt as ADR-0163 §1's Figure):
+// the most used limit as a figure over a meter (ADR-0142 §2), then plain
+// rows that never repeat it — the other windows of one Membership, the
+// Model-scoped one setting-gated, or with several the next three
+// Memberships and `N more` — then Today, a pending-only update row, and the
+// Open and Quit buttons. Every quantity is a popout-owned sidecar fetch
 // (use-popout-data — T5 decision 8); every window manipulation lives Rust-side
 // (ADR-0050 — blur dismissal never reaches this file; Esc invokes hide_popout).
 //
@@ -77,24 +84,38 @@ function PopoutDash(): React.ReactElement {
     now,
     allOrganizations: data.allOrganizations,
   };
-  const ranked = data.ranked === null ? null : rankedPopoutView({ ...ladder, ...data.ranked });
-  const view = popoutView({
-    ...ladder,
-    reading: data.reading,
-    usageConnection: data.usageConnection,
-    limits: data.limits,
-    windowStates: data.windowStates,
-    plan: data.plan,
-    showModelLimit: settings?.showModelLimit ?? false,
-    quotaTag: data.quotaTag,
-  });
+  // While the Scope holds a ChatGPT Membership (#801, ADR-0168 §7) the
+  // Popout reads the tray's set over both Providers (`data.tray`).
+  const tray = data.tray;
+  const ranked =
+    tray?.kind === "ranked"
+      ? trayRankedPopoutView({ ...ladder, memberships: tray.memberships })
+      : tray === null && data.ranked !== null
+        ? rankedPopoutView({ ...ladder, ...data.ranked })
+        : null;
+  const view =
+    tray?.kind === "chatgpt"
+      ? chatgptPopoutView({ ...ladder, membership: tray.membership })
+      : popoutView({
+          ...ladder,
+          reading: data.reading,
+          usageConnection: data.usageConnection,
+          limits: data.limits,
+          windowStates: data.windowStates,
+          plan: data.plan,
+          showModelLimit: settings?.showModelLimit ?? false,
+          organizationName: data.organizationName,
+        });
 
   const drawn = ranked ?? view;
 
   return (
     <div className="popout-root" role="group" aria-label="MaxPrice">
-      {ranked === null ? <PopoutBody view={view} /> : <RankedPopoutBody view={ranked} />}
-      <div className="pdivider" aria-hidden />
+      {ranked === null ? (
+        <PopoutBody view={view} providers={data.providers} />
+      ) : (
+        <RankedPopoutBody view={ranked} providers={data.providers} />
+      )}
       {pendingUpdate !== null ? <UpdateRow version={pendingUpdate} /> : null}
       <PopoutActions relaunch={drawn.kind === "down" && drawn.stopped} />
     </div>
@@ -102,18 +123,28 @@ function PopoutDash(): React.ReactElement {
 }
 
 // Exported for its test: pure over the view state, unlike the hook-fed dash.
-export function PopoutBody({ view }: { view: PopoutViewState }): React.ReactElement {
+export function PopoutBody({
+  view,
+  providers = ["anthropic"],
+}: {
+  view: PopoutViewState;
+  // The Tracked providers, whose first session the first-launch inset waits
+  // for (#801).
+  providers?: readonly Provider[];
+}): React.ReactElement {
   if (view.kind === "loading") return <div className="pbody" />;
   if (view.kind === "down") {
     return (
       <div className="pbody centered">
-        <div className="pinset bad">
-          <span className="pdot" aria-hidden />
-          {view.stopped ? (
-            "MaxPrice’s engine stopped — relaunch to start it again."
-          ) : (
-            <>MaxPrice isn&apos;t responding — open the window to retry.</>
-          )}
+        <div className="inset danger pstate">
+          <p className="lead">
+            <span className="pdot" aria-hidden />
+            {view.stopped ? (
+              "MaxPrice’s engine stopped — relaunch to start it again."
+            ) : (
+              <>MaxPrice isn&apos;t responding — open the window to retry.</>
+            )}
+          </p>
         </div>
       </div>
     );
@@ -121,9 +152,8 @@ export function PopoutBody({ view }: { view: PopoutViewState }): React.ReactElem
   if (view.kind === "no-data") {
     return (
       <div className="pbody centered">
-        <div className="pinset">
-          <span className="mini-orb" aria-hidden />
-          No usage yet — MaxPrice is waiting for your first Claude Code session.
+        <div className="inset pstate">
+          <p>{popoutNoDataWords(providers)}</p>
         </div>
       </div>
     );
@@ -131,15 +161,19 @@ export function PopoutBody({ view }: { view: PopoutViewState }): React.ReactElem
 
   return (
     <div className="pbody">
-      <PopoutHeadRow head={view.head} />
-      {view.rows.map((row) => (
-        <LimitRow key={row.kind} row={row} />
-      ))}
+      <PopoutHeadView head={view.head} />
+      <div className="prows">
+        {view.rows.map((row) => (
+          <LimitRow key={row.key ?? row.kind} row={row} />
+        ))}
+      </div>
       <TodayRow label={view.todayLabel} cost={view.todayText} tokens={view.todayTokensText} />
     </div>
   );
 }
 
+// Today closes the body under a hairline (ADR-0163 §1): its label, the day's
+// tokens, and the cost at the trailing edge.
 function TodayRow({
   label,
   cost,
@@ -150,264 +184,194 @@ function TodayRow({
   tokens: string;
 }): React.ReactElement {
   return (
-    <div className="prow">
+    <div className="ptoday">
       <span className="name">{label}</span>
-      <span className="state">
-        <b className="num">{cost}</b>
-        <span className="num">· {tokens}</span>
-      </span>
+      <span className="tokens num">{tokens}</span>
+      <b className="num">{cost}</b>
     </div>
   );
 }
 
-// The ranked Popout (#638; #610's "head + ranked"): the most used window's
-// head, the four most used Memberships a row each, `+N more` past four, then
-// Today. Every row is one `.prow` (30px and a 1px gap), the height the shell
-// gives each limit row (`popout_content_height`). Exported for its test; the
-// ladder's other states are `PopoutBody`'s.
-export function RankedPopoutBody({ view }: { view: RankedPopoutViewState }): React.ReactElement {
-  if (view.kind !== "ranked") return <PopoutBody view={view} />;
+// The ranked Popout (#638; ADR-0163 §1): the most used window's head, the
+// next three most used Memberships a row each, `N more` for the rest, then
+// Today. Every row is one 30px `.prow`, the height the shell gives each line
+// (`popout_content_height`). Exported for its test; the ladder's other
+// states are `PopoutBody`'s.
+export function RankedPopoutBody({
+  view,
+  providers,
+}: {
+  view: RankedPopoutViewState;
+  providers?: readonly Provider[];
+}): React.ReactElement {
+  if (view.kind !== "ranked") return <PopoutBody view={view} providers={providers} />;
   return (
     <div className="pbody">
-      <PopoutHeadRow head={view.head} />
-      {view.rows.map((row) => (
-        <RankedRow key={row.key} row={row} />
-      ))}
-      {view.more !== null ? (
-        <div className={cn("prow pmore", view.more.hot && "hot")}>
-          <span className="name">{view.more.text}</span>
-          {view.more.note !== null ? <span className="state num">{view.more.note}</span> : null}
-        </div>
-      ) : null}
+      <PopoutHeadView head={view.head} />
+      <div className="prows">
+        {view.rows.map((row) => (
+          <RankedRow key={row.key} row={row} />
+        ))}
+        {view.more !== null ? (
+          <div className={cn("prow pmore", view.more.hot && "hot")}>
+            <span className="name">{view.more.text}</span>
+          </div>
+        ) : null}
+      </div>
       <TodayRow label={view.todayLabel} cost={view.todayText} tokens={view.todayTokensText} />
     </div>
   );
 }
 
 // One Membership: its name (`wk` for a window that is not the 5-hour one),
-// then its most used live window's meter and percent. A stale reading keeps
-// its last-known percent, greyed, with "key expired" in the meter's place; an
-// idle one the em-dash on an empty track (#320); the rest its state's words
-// (`LIMIT_STATE_WORDS`), dimmed. The name keeps its plan word ahead of its
-// Account half, whose end stays (`MembershipNameView`), and its meter is
-// narrower than the one-Membership rows' to leave the name the room (#746).
+// then its most used live window's percent, in the text colour at any level:
+// no row has a meter (ADR-0163 §1). A stale reading keeps its last-known
+// percent, greyed, beside "key expired"; an idle one an em dash; the rest
+// their state's words (`RANKED_ROW_WORDS`). A name that does not fit keeps
+// its start and ends in an ellipsis (`MembershipNameView`, #872).
+// While both Providers show, its Provider's mark leads it (ADR-0168 §6, §7),
+// and a Credit limit is tagged `credit` (#801).
 function RankedRow({ row }: { row: RankedPopoutRow }): React.ReactElement {
   const name = (
     <span className="name pname">
+      {row.provider !== undefined ? <ProviderMark provider={row.provider} /> : null}
       <MembershipNameView name={row.name} className="pname-text" title={row.label} />
-      {row.windowTag !== null ? <span className="pwtag">{row.windowTag}</span> : null}
+      {row.windowTag !== null ? (
+        <span className={cn("pwtag", row.windowTag === "credit" && "credit")}>{row.windowTag}</span>
+      ) : null}
     </span>
   );
   if (row.state === "readable" && row.pct !== null) {
     return (
-      <div className="prow limit">
+      <div className="prow">
         {name}
-        <span className="state">
-          <span
-            className="limit-meter"
-            role="meter"
-            aria-valuenow={row.pct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label={`${row.label} used`}
-          >
-            <i style={{ width: `${row.pct}%` }} data-tone={row.tone ?? undefined} />
-          </span>
-          <b className="num">{row.pct}%</b>
-        </span>
+        <b className="pval num">{row.pct}%</b>
       </div>
     );
   }
   if (row.state === "stale") {
     return (
-      <div className="prow limit stale" data-state="stale">
+      <div className="prow off" data-state="stale">
         {name}
-        <span className="state">
-          <span className="pnote">{LIMIT_STATE_WORDS.stale}</span>
-          <b className="num">{row.pct === null ? "—" : `${row.pct}%`}</b>
-        </span>
+        <span className="pnote">{LIMIT_STATE_WORDS.stale}</span>
+        <b className="pval quiet num">{row.pct === null ? "—" : `${row.pct}%`}</b>
       </div>
     );
   }
   if (row.state === "idle" || row.state === "readable") {
     return (
-      <div className="prow limit dim">
+      <div className="prow off">
         {name}
-        <span className="state">
-          <span className="limit-meter" aria-hidden />
-          <span className="num">—</span>
-        </span>
+        <b className="pval quiet num">—</b>
       </div>
     );
   }
   return (
-    <div className="prow limit dim" data-state={row.state}>
+    <div className="prow off" data-state={row.state}>
       {name}
-      <span className="state">
-        <span className="pnote">{LIMIT_STATE_WORDS[row.state]}</span>
-      </span>
+      <span className="pnote">{RANKED_ROW_WORDS[row.state]}</span>
     </div>
   );
 }
 
-// One limit row of the one-Membership Popout: the mini meter + percent, or
-// the ADR-0030 em-dash at 0.55 row opacity when there is no fresh reading —
-// never a stale percent. An idle window's em-dash keeps the meter's track
-// beside it (#320), unfilled and hidden from assistive tech, so the row
-// keeps its bar without the bar reading as a measured 0%. A plan with no
-// such limit says so in the meter's place (`none on Ultra`, ADR-0142 §2).
+// One window row of the one-Membership Popout: its percent, or an em dash,
+// quiet, when there is no fresh reading (ADR-0030: never a stale percent). A
+// plan with no such limit says so in the percent's place (`none on Ultra`,
+// ADR-0142 §2). A ChatGPT Membership's `Credits` line shows its balance in
+// the percent's place (`1,250`, ADR-0168 §5).
 function LimitRow({ row }: { row: PopoutLimitRow }): React.ReactElement {
   const { label, pct } = row;
+  if (row.valueText !== undefined) {
+    return (
+      <div className="prow">
+        <span className="name">{label}</span>
+        <b className="pval num">{row.valueText}</b>
+      </div>
+    );
+  }
   return (
-    <div className={pct === null ? "prow limit dim" : "prow limit"}>
+    <div className={pct === null ? "prow off" : "prow"}>
       <span className="name">{label}</span>
       {row.note !== null ? (
-        <span className="state">
-          <span className="pnote">{row.note}</span>
-        </span>
-      ) : pct === null ? (
-        <span className="state">
-          {row.emptyTrack ? <span className="limit-meter" aria-hidden /> : null}
-          <span className="num">—</span>
-        </span>
+        <span className="pnote">{row.note}</span>
       ) : (
-        <span className="state">
-          <span
-            className="limit-meter"
-            role="meter"
-            aria-valuenow={pct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label={`${label} used`}
-          >
-            <i style={{ width: `${pct}%` }} data-tone={row.tone ?? undefined} />
-          </span>
-          <b className="num">{pct}%</b>
-        </span>
+        <b className={cn("pval num", pct === null && "quiet")}>{pct === null ? "—" : `${pct}%`}</b>
       )}
     </div>
   );
 }
 
-const RING_VIEWBOX = 96; // the globals.css ring recipe: viewBox 96, r 40, stroke 7
-
-// The head (ADR-0142 §2): the most used window's ring, its eyebrow
-// `Most used · <Membership>` while it names one (the Membership alone when its
-// name has an Account half, #746), else `Most used · <window>`
-// (the window then leads the meta line), `64% used` and its reset, and
-// `Ultra: no 5-hour limit` on a line of its own where it applies; an empty
-// ring reading `Nothing used` while no window is in flight; the inset while
-// no limit can be read. The Membership's name keeps its plan word ahead of
-// its Account half, whose end stays (`MembershipNameView`).
-function PopoutHeadRow({ head }: { head: PopoutHead }): React.ReactElement {
+// The head (ADR-0163 §1): the name of what it describes, the most used
+// limit's percent as a display figure, its window and reset on one line, and
+// a meter the Popout's full width, the meter alone turning amber or red. With
+// no window in flight an em dash over an empty meter reads `Nothing used`;
+// while no limit can be read, an inset in its place. All three keep one
+// height, so the shell sizes the window by the rows alone. A name that does
+// not fit keeps its start and ends in an ellipsis (`MembershipNameView`).
+function PopoutHeadView({ head }: { head: PopoutHead }): React.ReactElement {
   if (head.kind === "none") {
-    return <div className="pinset">No limits read — connect an Account in Settings.</div>;
+    return (
+      <div className="phead inset">
+        <p className="lead">No limits read</p>
+        <p>Connect an account in Settings.</p>
+      </div>
+    );
   }
-  // A name with an Account half (two Memberships of one Organization) takes
-  // the lead's place: beside `Most used`, the eyebrow's 142px held neither
-  // its plan word nor its Account whole (#746).
-  const named = head.name;
-  const lead = <span className="eyebrow-lead">Most used</span>;
-  const eyebrow = (
-    <span className="eyebrow eyebrow-named">
-      {named === null ? (
-        <>
-          {lead}
-          {head.kind === "ring" ? (
-            <span className="eyebrow-tag eyebrow-window"> · {head.window}</span>
-          ) : null}
-        </>
-      ) : named.account !== null ? (
-        <MembershipNameView name={named} className="eyebrow-tag" title={head.title} />
-      ) : (
-        <>
-          {lead}
-          <span className="eyebrow-tag eyebrow-sep"> · </span>
-          <MembershipNameView name={named} className="eyebrow-tag" title={head.title} />
-        </>
-      )}
-    </span>
+  // The name's query container (`.mname-acct`'s cap, #872), led by its
+  // Provider's mark while both Providers show (#801).
+  const name = (
+    <div className="pfig-who">
+      {head.provider !== undefined ? <ProviderMark provider={head.provider} /> : null}
+      <MembershipNameView name={head.name} title={head.title} />
+    </div>
   );
   if (head.kind === "idle") {
     return (
-      <div className="a-head idle-ring">
-        <HeadRing frac={0} label={null} ariaLabel="No window in use" />
-        <div className="hd">
-          {eyebrow}
-          <div className="value idle-value">Nothing used</div>
-        </div>
+      <div className="phead idle">
+        {name}
+        <span className="pfig-num quiet num" aria-label="No window in use">
+          —
+        </span>
+        <span className="pfig-meta">{head.note ?? "Nothing used"}</span>
+        <span className="pmeter" aria-hidden />
       </div>
     );
   }
   return (
-    <div className="a-head">
-      <HeadRing
-        frac={head.ringFrac}
-        label={head.centerLabel}
-        ariaLabel={`Most used limit: ${head.valueText}`}
-      />
-      <div className="hd">
-        {eyebrow}
-        <div className="value num">{head.valueText}</div>
-        <div className="meta num">{head.metaText}</div>
-        {head.note !== null ? <div className="meta note">{head.note}</div> : null}
-      </div>
-    </div>
-  );
-}
-
-function HeadRing({
-  frac,
-  label,
-  ariaLabel,
-}: {
-  frac: number;
-  label: string | null;
-  ariaLabel: string;
-}): React.ReactElement {
-  const dash = ringStrokeDasharray(frac);
-  return (
-    <div className="ring-wrap">
-      <svg viewBox={`0 0 ${RING_VIEWBOX} ${RING_VIEWBOX}`} aria-label={ariaLabel}>
-        <defs>
-          <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" className="stop-a" />
-            <stop offset="1" className="stop-b" />
-          </linearGradient>
-        </defs>
-        <circle className="ring-track" cx="48" cy="48" r="40" />
-        {dash === null ? null : (
-          <circle
-            className="ring-fill"
-            cx="48"
-            cy="48"
-            r="40"
-            strokeDasharray={dash}
-            transform="rotate(-90 48 48)"
-          />
-        )}
-      </svg>
-      <span className="ring-label">
-        <b className="num">{label ?? "—"}</b>
+    <div className="phead">
+      {name}
+      <span className="pfig-num num">{head.valueText}</span>
+      <span className="pfig-meta num">{head.metaText}</span>
+      <span
+        className="pmeter"
+        role="meter"
+        aria-valuenow={head.pct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={`Most used limit: ${head.valueText}`}
+        data-tone={head.tone ?? undefined}
+      >
+        <i style={{ width: `${Math.min(100, head.pct)}%` }} />
       </span>
     </div>
   );
 }
 
-// The pending-only accent update row (charter decision 6; UpdateGate's words).
-// Clicking it re-raises the gate in the main window — the broadcast reaches
-// UpdateGate's listener even after a "Later" dismissal — then opens the main
-// window in the same gesture (the blur of which hides this popout, Rust-side).
+// The pending-only update row (charter decision 6), one row above the actions
+// (ADR-0163 §1). Clicking it opens the top bar's Update leaf in the main
+// window (ADR-0166 §8) — the broadcast reaches it even after a "Later" closed
+// it — then opens the main window in the same gesture (the blur of which hides
+// this popout, Rust-side).
 function UpdateRow({ version }: { version: string }): React.ReactElement {
   const open = (): void => {
     if (!insideTauri()) return;
     run("open update flow", async () => {
-      await emit("update:open-gate", { version });
+      await emit(UPDATE_OPEN_LEAF_EVENT, { version });
       await invoke("open_main_window");
     });
   };
   return (
-    <button type="button" className="update-row" onClick={open}>
+    <button type="button" className="pupdate" onClick={open}>
       <span className="up" aria-hidden>
         ↑
       </span>
@@ -417,27 +381,38 @@ function UpdateRow({ version }: { version: string }): React.ReactElement {
   );
 }
 
-// The two doors out — shared verbatim with the error fallback below: whatever
-// else has gone wrong, these must behave identically. After an Engine stop a
-// third leads them (ADR-0112 §4): Relaunch, the one way back, which restarts
-// the app without `--hidden` so the window comes back even after a login
-// launch. Exported for its test.
+// The two doors out, side by side (ADR-0163 §1): Open, the primary button,
+// and Quit — shared verbatim with the error fallback below: whatever else
+// has gone wrong, these must behave identically. After an Engine stop a
+// third leads them at full width as the primary button (ADR-0112 §4):
+// Relaunch MaxPrice, the one way back, which restarts the app without
+// `--hidden` so the window comes back even after a login launch. Exported
+// for its test.
 export function PopoutActions({ relaunch = false }: { relaunch?: boolean }): React.ReactElement {
   return (
-    <div className="actions-menu">
+    <div className="pactions">
       {relaunch ? (
-        <button type="button" onClick={() => run("relaunch_app", relaunchApp)}>
+        <button
+          type="button"
+          className="chip active wide"
+          onClick={() => run("relaunch_app", relaunchApp)}
+        >
           Relaunch MaxPrice
         </button>
       ) : null}
       <button
         type="button"
+        className={cn("chip", !relaunch && "active")}
         onClick={() => run("open_main_window", () => invoke("open_main_window"))}
       >
-        Open MaxPrice
+        Open
       </button>
-      <button type="button" onClick={() => run("quit_app", () => invoke("quit_app"))}>
-        Quit MaxPrice
+      <button
+        type="button"
+        className="chip"
+        onClick={() => run("quit_app", () => invoke("quit_app"))}
+      >
+        Quit
       </button>
     </div>
   );
@@ -467,12 +442,13 @@ function PopoutFallback(): React.ReactElement {
   return (
     <div className="popout-root" role="group" aria-label="MaxPrice">
       <div className="pbody centered">
-        <div className="pinset bad">
-          <span className="pdot" aria-hidden />
-          Popout UI error — restart the app.
+        <div className="inset danger pstate">
+          <p className="lead">
+            <span className="pdot" aria-hidden />
+            Popout UI error — restart the app.
+          </p>
         </div>
       </div>
-      <div className="pdivider" aria-hidden />
       <PopoutActions />
     </div>
   );

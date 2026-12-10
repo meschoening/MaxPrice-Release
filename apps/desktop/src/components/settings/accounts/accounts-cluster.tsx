@@ -3,13 +3,19 @@ import { useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   accountSourcesQueryKey,
+  chatgptIdsOf,
   excludeAccountPatch,
   excludePatch,
+  excludeProviderPatch,
+  excludeTitle,
   homeMembershipPatch,
   pendingHashOf,
+  PROVIDER_NAMES,
   trackAccountPatch,
   trackPatch,
+  trackProviderPatch,
   usageKeysQueryKey,
+  type Provider,
   type UsageConnection,
 } from "@maxprice/shared";
 import {
@@ -17,6 +23,7 @@ import {
   accountsView,
   GATEWAYS_SECTION,
   hubHostOf,
+  keyNeedsYou,
   organizationTrack,
   type AccountCardView,
   type AccountsView,
@@ -26,7 +33,6 @@ import {
   connectLead,
   parseSettingsConnect,
   runConnect,
-  SETTINGS_ACCOUNTS_ANCHOR,
   type ConnectTarget,
 } from "@/lib/connect-flow";
 import { runAssertionWrite, unassignWrite } from "@/lib/assignment-writes";
@@ -36,8 +42,9 @@ import { connectGateway } from "@/lib/gateway-connect";
 import { readStoredHubPassword, pushHubConfigToSidecar } from "@/lib/hub-config";
 import { applyHubAutoHeal } from "@/lib/hub-auto-heal";
 import { settingsSectionId, SETTINGS_SECTIONS } from "@/lib/settings-sections";
+import { pickDirectory } from "@/lib/pick-path";
 import { insideTauri } from "@/lib/tauri";
-import { showToast } from "@/lib/toast";
+import { errorReason, showFailureToast, showToast } from "@/lib/toast";
 import { trackingFacts } from "@/lib/tracking-confirm";
 import {
   discoverOrgsViaSidecar,
@@ -67,28 +74,28 @@ import { useSettings, useTimeDisplay, useUpdateSettings } from "@/state/use-sett
 import { useSettingsLastOpened } from "@/state/use-settings-last-opened";
 import { useUsageKeys } from "@/state/use-usage-keys";
 import { UnattributedUsage } from "../unattributed-usage";
-import { Section } from "../settings-section";
-import { ExcludeConfirm, TrackConfirm } from "../tracking-dialog";
+import { SettingsBox } from "../settings-rows";
+import { ExcludeConfirm, TrackConfirm, TrackProviderConfirm } from "../tracking-dialog";
 import { type AccountCardActions } from "./account-card";
 import { ClaudeSectionFoot } from "./claude-foot";
 import { ConnectPasteContent, ConnectResultContent } from "./connect-panel";
 import { GatewaysSection } from "./gateways";
 import { ProviderSection } from "./provider-section";
-import { AccountStrips, HomeMembershipSelects } from "./strips";
+import { AccountStrips, HomeRow } from "./strips";
 
 // Settings › Accounts (#621's resolution, #639; ADR-0136 §3–§7, ADR-0138
-// §3–§8 and §12, ADR-0141 §7–§8): the first cluster on the Settings page. Top
-// to bottom: the attention strips, the Home membership select (past one
-// Account), one section per Provider with its Account cards, the Gateways
-// subsection, and Unattributed usage. Every word and state comes from
+// §3–§8 and §12, ADR-0141 §7–§8; ADR-0164 §3): the first section on the
+// Settings page. Top to bottom: the notices, a Container per Provider (its
+// Home row past one Account, then its Accounts), Gateways, and Unattributed
+// usage. Every word and state comes from
 // `accountsView` (lib/accounts-view.ts); this file reads the queries, binds
-// the writes and holds what is open: each card's fold, the Connect flow (in
-// `useConnectFlow`, so a card that regroups keeps it), the Gateway form, a
+// the writes and holds what is open: each Account's fold, the Connect flow (in
+// `useConnectFlow`, so an Account that regroups keeps it), the Gateway form, a
 // pending confirmation and the notes a Disconnect or Remove leaves.
 //
-// Tracking an Organization confirms as it always has (Track, and Exclude by
-// typing its label). Excluding an Account confirms the same typed way, since
-// it repairs as excluding an Organization does (ADR-0136 §3): its usage
+// Tracking an Organization confirms with Track, and excluding one with a
+// second click on Exclude (ADR-0166 §2). Excluding an Account confirms the
+// same way, since it repairs as excluding an Organization does (ADR-0136 §3): its usage
 // leaves every report here and the Hub. Tracking an Account asks nothing: it
 // only widens what counts, as Connect's own tracking does (ADR-0136 §4).
 //
@@ -97,7 +104,13 @@ import { AccountStrips, HomeMembershipSelects } from "./strips";
 // usage between Memberships and deletes nothing.
 //
 // `?connect=<account key>` (`settingsConnectPath`, #638's D3: Live's
-// Reconnect) opens that Account's Connect, unfolds its card and scrolls to it.
+// Reconnect) opens that Account's Connect, unfolds it and scrolls to it.
+//
+// Each Provider's Container carries its Track switch (ADR-0168 §1, #801):
+// tracking asks once, excluding takes the second click, and each writes what
+// `maxprice provider track|exclude` writes (`trackProviderPatch`,
+// `excludeProviderPatch`). Every Organization, Account and Home write names
+// its row's Provider, so a ChatGPT row edits ChatGPT's tracking.
 
 type Confirm =
   | {
@@ -107,8 +120,10 @@ type Confirm =
       label: string;
       // The connection of the Account it was toggled under.
       connection: UsageConnection;
+      provider: Provider;
     }
-  | { kind: "account"; key: string; bareLabel: string };
+  | { kind: "account"; key: string; bareLabel: string; provider: Provider }
+  | { kind: "provider"; mode: "track" | "exclude"; provider: Provider };
 
 // Each held key's `setAt`, from the keychain (Tauri only), for "key set
 // ‹date›". Read again whenever the held set changes, and after a Connect.
@@ -123,7 +138,16 @@ function useKeySetAt(signature: string): ReadonlyMap<string, string> | undefined
   return query.data;
 }
 
-export function AccountsCluster(): React.ReactElement {
+export function AccountsCluster({
+  onAttention,
+  onAddCodexPath,
+}: {
+  // Whether Accounts needs the user (an expired key's notice, a signed-out
+  // Codex, no Codex home), for the index's dot.
+  onAttention?: (needs: boolean) => void;
+  // After `Add a Codex data path` added one: the page shows Data's row.
+  onAddCodexPath?: () => void;
+}): React.ReactElement {
   const { data: accounts } = useAccounts();
   const { data: keys } = useUsageKeys();
   const { data: roster } = useOrganizations();
@@ -135,6 +159,9 @@ export function AccountsCluster(): React.ReactElement {
   const display = useTimeDisplay();
   const lastOpenedAt = useSettingsLastOpened();
   const hubConnection = useLiveStatus((s) => s.hubConnection);
+  const chatgptStatus = useLiveStatus((s) => s.chatgpt);
+  const codexBinary = useLiveStatus((s) => s.codexBinary);
+  const codexHomes = useLiveStatus((s) => s.codexHomes);
   const qc = useQueryClient();
   const flow = useConnectFlow();
   const keySetAt = useKeySetAt((keys?.keys ?? []).map((k) => k.accountUuid).join(","));
@@ -163,6 +190,16 @@ export function AccountsCluster(): React.ReactElement {
     [hubConnection, hubUrl, autoHeal],
   );
 
+  const chatgpt = useMemo(
+    () => ({
+      memberships: chatgptStatus,
+      codexBinary,
+      codexHomes,
+      codexPaths: settings?.codexPaths,
+    }),
+    [chatgptStatus, codexBinary, codexHomes, settings?.codexPaths],
+  );
+
   const view: AccountsView | null = useMemo(
     () =>
       accounts === undefined
@@ -172,6 +209,8 @@ export function AccountsCluster(): React.ReactElement {
             keys,
             roster,
             settings: settings ?? null,
+            ...(settings === undefined ? {} : { trackedProviders: settings.trackedProviders }),
+            chatgpt,
             sources,
             assertions,
             gateways,
@@ -193,12 +232,16 @@ export function AccountsCluster(): React.ReactElement {
       hub,
       lastOpenedAt,
       display,
+      chatgpt,
     ],
   );
   const cards = useMemo(
     () => view?.providers.flatMap((p) => [...p.cards, ...(p.notTracked?.cards ?? [])]) ?? [],
     [view],
   );
+
+  const attention = view !== null && keyNeedsYou(view);
+  useEffect(() => onAttention?.(attention), [attention, onAttention]);
 
   const openFlow = (target: ConnectTarget): void => {
     useConnectFlow.getState().open(target);
@@ -268,14 +311,40 @@ export function AccountsCluster(): React.ReactElement {
     label: string,
     on: boolean,
     connection: UsageConnection,
+    provider: Provider,
   ): void => {
     // An Organization the roster has not listed yet has no facts to confirm
     // with: tracking it writes at once.
     if (!on && !rosterBy.has(uuid)) {
-      void update((current) => trackPatch(current, uuid));
+      void update((current) => trackPatch(current, uuid, provider));
       return;
     }
-    setConfirm({ kind: "organization", mode: on ? "exclude" : "track", uuid, label, connection });
+    setConfirm({
+      kind: "organization",
+      mode: on ? "exclude" : "track",
+      uuid,
+      label,
+      connection,
+      provider,
+    });
+  };
+
+  // Each Provider's switch (ADR-0168 §1): tracking asks once, excluding takes
+  // a second click. The last Tracked provider's is locked in its view.
+  const toggleProvider = (provider: Provider, on: boolean): void =>
+    setConfirm({ kind: "provider", mode: on ? "exclude" : "track", provider });
+
+  // No Codex home found: `Add a Codex data path` picks a folder and lists it
+  // after the homes read now, then the page shows Data's row (ADR-0168 §2).
+  const addCodexPath = (): void => {
+    void pickDirectory().then((picked) => {
+      if (picked === null) return;
+      void update((current) => {
+        const listed = current.codexPaths ?? codexHomes ?? [];
+        return listed.includes(picked) ? null : { codexPaths: [...listed, picked] };
+      });
+      onAddCodexPath?.();
+    });
   };
 
   const flowNode = (target: ConnectTarget): React.ReactNode => {
@@ -295,7 +364,13 @@ export function AccountsCluster(): React.ReactElement {
             ),
           }))}
           onToggle={(org) =>
-            toggleOrganization(org.organizationUuid, org.label, org.track.on, "connected")
+            toggleOrganization(
+              org.organizationUuid,
+              org.label,
+              org.track.on,
+              "connected",
+              "anthropic",
+            )
           }
           onDone={() => useConnectFlow.getState().close()}
         />
@@ -318,9 +393,14 @@ export function AccountsCluster(): React.ReactElement {
     onConnect: (card) => openFlow({ kind: "account", accountKey: card.key }),
     onToggleAccount: (card) => {
       if (card.track.on) {
-        setConfirm({ kind: "account", key: card.key, bareLabel: card.title });
+        setConfirm({
+          kind: "account",
+          key: card.key,
+          bareLabel: card.title,
+          provider: card.provider,
+        });
       } else {
-        void update((current) => trackAccountPatch(current, card.key));
+        void update((current) => trackAccountPatch(current, card.key, card.provider));
       }
     },
     onToggleOrganization: (card, m) =>
@@ -329,6 +409,7 @@ export function AccountsCluster(): React.ReactElement {
         m.label,
         m.track.on,
         card.connection?.state ?? "disconnected",
+        card.provider,
       ),
     onLabel: async (card, label) => {
       if (card.accountUuid === null) return "A Pending account takes no label";
@@ -358,9 +439,7 @@ export function AccountsCluster(): React.ReactElement {
           if (note !== null) setNotes((n) => ({ ...n, [card.key]: note }));
           refreshKeys();
         })
-        .catch((e: unknown) =>
-          showToast(`Couldn't disconnect: ${e instanceof Error ? e.message : String(e)}`),
-        )
+        .catch((e: unknown) => showFailureToast("Couldn't disconnect", errorReason(e)))
         .finally(() => setBusyKey(null));
     },
     onUnassign: (m) => {
@@ -407,9 +486,7 @@ export function AccountsCluster(): React.ReactElement {
         void qc.invalidateQueries({ queryKey: gatewaysQueryKey() });
         void qc.invalidateQueries({ queryKey: accountSourcesQueryKey() });
       })
-      .catch((e: unknown) =>
-        showToast(`Couldn't remove the Gateway: ${e instanceof Error ? e.message : String(e)}`),
-      )
+      .catch((e: unknown) => showFailureToast("Couldn't remove the Gateway", errorReason(e)))
       .finally(() => setRemoving(null));
   };
 
@@ -425,15 +502,14 @@ export function AccountsCluster(): React.ReactElement {
   const confirmEntry = confirm?.kind === "organization" ? rosterBy.get(confirm.uuid) : undefined;
 
   return (
-    <div className="cluster panel accounts-cluster" id={SETTINGS_ACCOUNTS_ANCHOR}>
-      <span className="cluster-head eyebrow">{view?.eyebrow ?? "Accounts"}</span>
+    <>
       {view === null ? (
-        <div className="s-section">
+        <SettingsBox>
           <div className="skel" aria-label="Loading Accounts">
             <i style={{ width: "40%" }} />
             <i style={{ width: "70%" }} />
           </div>
-        </div>
+        </SettingsBox>
       ) : (
         <>
           <AccountStrips
@@ -448,35 +524,48 @@ export function AccountsCluster(): React.ReactElement {
             }}
             onSendKeys={sendKeys}
           />
-          {view.home !== null ? (
-            <Section title={view.home.title} description={view.home.description}>
-              <HomeMembershipSelects
-                home={view.home}
-                onPick={(organizationUuid, accountUuid) =>
-                  void update((current) =>
-                    homeMembershipPatch(current, organizationUuid, accountUuid),
-                  )
+          {view.providers.map((section, i) => {
+            const select = view.home?.selects.find((h) => h.provider === section.provider);
+            return (
+              <ProviderSection
+                key={section.provider}
+                section={section}
+                open={open}
+                onToggleOpen={(key, next) => setOpen((o) => ({ ...o, [key]: next }))}
+                flowFor={(card: AccountCardView) =>
+                  flowNode({ kind: "account", accountKey: card.key })
                 }
+                addFlow={flowNode({ kind: "add" })}
+                notes={notes}
+                busyKey={busyKey}
+                onAdd={() => openFlow({ kind: "add" })}
+                actions={actions}
+                home={
+                  view.home !== null && select !== undefined ? (
+                    <HomeRow
+                      title={view.home.title}
+                      description={view.home.description}
+                      select={select}
+                      anchored={i === 0}
+                      onPick={(organizationUuid, accountUuid) =>
+                        void update((current) =>
+                          homeMembershipPatch(
+                            current,
+                            organizationUuid,
+                            accountUuid,
+                            select.provider,
+                          ),
+                        )
+                      }
+                    />
+                  ) : null
+                }
+                foot={section.provider === "anthropic" ? <ClaudeSectionFoot /> : null}
+                onToggleProvider={() => toggleProvider(section.provider, section.tracking.on)}
+                onTrouble={addCodexPath}
               />
-            </Section>
-          ) : null}
-          {view.providers.map((section) => (
-            <ProviderSection
-              key={section.provider}
-              section={section}
-              open={open}
-              onToggleOpen={(key, next) => setOpen((o) => ({ ...o, [key]: next }))}
-              flowFor={(card: AccountCardView) =>
-                flowNode({ kind: "account", accountKey: card.key })
-              }
-              addFlow={flowNode({ kind: "add" })}
-              notes={notes}
-              busyKey={busyKey}
-              onAdd={() => openFlow({ kind: "add" })}
-              actions={actions}
-              foot={section.provider === "anthropic" ? <ClaudeSectionFoot /> : null}
-            />
-          ))}
+            );
+          })}
           <GatewaysSection
             view={view.gateways}
             hubHost={hub.hubHost}
@@ -509,30 +598,67 @@ export function AccountsCluster(): React.ReactElement {
           key={`track ${confirm.uuid}`}
           label={confirm.label}
           facts={trackingFacts(confirmEntry, confirm.connection, hubConnection, hub.hubSourced)}
-          onConfirm={() => update((current) => trackPatch(current, confirm.uuid))}
+          onConfirm={() => update((current) => trackPatch(current, confirm.uuid, confirm.provider))}
           onClose={() => setConfirm((c) => (c === confirm ? null : c))}
         />
       ) : null}
       {confirm?.kind === "organization" && confirm.mode === "exclude" ? (
         <ExcludeConfirm
           key={`exclude ${confirm.uuid}`}
-          bareLabel={confirmEntry?.label ?? confirm.label}
-          shortId={confirm.uuid.slice(0, 8)}
+          title={excludeTitle(confirmEntry?.label ?? confirm.label, confirm.uuid.slice(0, 8))}
           hub={hubConnection !== "off"}
-          onConfirm={() => update((current) => excludePatch(current, confirm.uuid))}
+          provider={confirm.provider}
+          onConfirm={() =>
+            update((current) => excludePatch(current, confirm.uuid, confirm.provider))
+          }
           onClose={() => setConfirm((c) => (c === confirm ? null : c))}
         />
       ) : null}
       {confirm?.kind === "account" ? (
         <ExcludeConfirm
           key={`exclude account ${confirm.key}`}
-          bareLabel={confirm.bareLabel}
-          shortId={(pendingHashOf(confirm.key) ?? confirm.key).slice(0, 8)}
+          title={excludeTitle(
+            confirm.bareLabel,
+            (pendingHashOf(confirm.key) ?? confirm.key).slice(0, 8),
+          )}
           hub={hubConnection !== "off"}
-          onConfirm={() => update((current) => excludeAccountPatch(current, confirm.key))}
+          provider={confirm.provider}
+          onConfirm={() =>
+            update((current) => excludeAccountPatch(current, confirm.key, confirm.provider))
+          }
           onClose={() => setConfirm((c) => (c === confirm ? null : c))}
         />
       ) : null}
-    </div>
+      {confirm?.kind === "provider" && confirm.mode === "track" ? (
+        <TrackProviderConfirm
+          key={`track provider ${confirm.provider}`}
+          provider={confirm.provider}
+          codexPaths={settings?.codexPaths}
+          onConfirm={() => update((current) => trackProviderPatch(current, confirm.provider))}
+          onClose={() => setConfirm((c) => (c === confirm ? null : c))}
+        />
+      ) : null}
+      {confirm?.kind === "provider" && confirm.mode === "exclude" ? (
+        <ExcludeConfirm
+          key={`exclude provider ${confirm.provider}`}
+          title={`Exclude ${PROVIDER_NAMES[confirm.provider]}?`}
+          hub={hubConnection !== "off"}
+          provider={confirm.provider}
+          onConfirm={() =>
+            update((current) => {
+              // What `maxprice provider exclude` writes (#827): ChatGPT's Home
+              // and every ChatGPT id the rosters list leave the tracked lists.
+              const patch = excludeProviderPatch(
+                current,
+                confirm.provider,
+                chatgptIdsOf(roster ?? { organizations: [] }, accounts ?? { accounts: [] }),
+              );
+              return typeof patch === "string" ? null : patch;
+            })
+          }
+          onClose={() => setConfirm((c) => (c === confirm ? null : c))}
+        />
+      ) : null}
+    </>
   );
 }

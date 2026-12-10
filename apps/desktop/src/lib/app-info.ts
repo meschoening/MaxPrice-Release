@@ -232,11 +232,11 @@ export function pricingCell(pricing: PricingStatus | null, now: number, tz?: str
 }
 
 // The Sidecar row — the one LIVE fact in a section of static ones, and the only
-// row that carries a dot. It moved here from the sidebar foot: the foot is a
-// glance surface for state you can act on, and the SSE connection is already
-// reported on every page by the topbar refresh pill ("offline" / "reconnecting…"
-// in warn tone) and by the Live streaming badge, so a third permanent copy in
-// the chrome bought nothing the pill wasn't already saying.
+// row that carries a dot. It moved here from the sidebar foot: the foot was a
+// glance surface for state you can act on, and the SSE connection was already
+// reported on every page, as it still is (the top bar's status says "Offline"
+// or "Reconnecting", and Connections' This machine row the same), so a third
+// permanent copy in the chrome bought nothing.
 //
 // The label column says "Sidecar", so the value never repeats it. Tone tracks
 // the dot rather than the section's usual "amber only when degraded" rule:

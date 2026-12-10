@@ -1,5 +1,6 @@
 import type { DateRangePreset } from "./dates";
-import { normalizeModelName, type ModelBreakdown } from "./models";
+import { modelReportName, normalizeModelName, type ModelBreakdown } from "./models";
+import type { Provider } from "./provider";
 
 // The Desktop's list formatters, shared with the Headless client (ADR-0118 §7)
 // so a table in the terminal reads exactly as the same table in the app.
@@ -14,7 +15,7 @@ export function formatCost(n: number): string {
 // aggregate strip's "296 sessions · all time", etc. Moved out of Topbar.tsx
 // (ADR-0016) so the strip and the topbar share one copy.
 export const RANGE_LABEL: Record<DateRangePreset, string> = {
-  "24h": "last 24 hours",
+  today: "today",
   // Not "last 7 days": the week follows the Week setting (ADR-0083), so an
   // anchored week is not seven days back from today. "this week" is true in
   // every mode.
@@ -25,16 +26,26 @@ export const RANGE_LABEL: Record<DateRangePreset, string> = {
 };
 
 // The model family carrying the most cost in a row's breakdowns, or null when
-// the row has no spend.
-export function topModelFamily(breakdowns: ModelBreakdown[]): string | null {
-  const totals: Record<string, number> = {};
+// the row has no spend. `providerOf` reads each model's Provider (ADR-0157
+// §3): a Codex model in no family is grouped by its recorded name. Omitted,
+// every model is Claude's.
+export function topModelFamily(
+  breakdowns: ModelBreakdown[],
+  providerOf?: (modelName: string) => Provider,
+): string | null {
+  // A Map, since a Codex model groups by its recorded name, which may be any
+  // word, `constructor` included.
+  const totals = new Map<string, number>();
   for (const bd of breakdowns) {
-    const fam = normalizeModelName(bd.modelName);
-    totals[fam] = (totals[fam] ?? 0) + bd.cost;
+    const fam =
+      providerOf === undefined
+        ? normalizeModelName(bd.modelName)
+        : modelReportName(bd.modelName, providerOf(bd.modelName));
+    totals.set(fam, (totals.get(fam) ?? 0) + bd.cost);
   }
   let best: string | null = null;
   let bestCost = 0;
-  for (const [fam, cost] of Object.entries(totals)) {
+  for (const [fam, cost] of totals) {
     if (cost > bestCost) {
       best = fam;
       bestCost = cost;

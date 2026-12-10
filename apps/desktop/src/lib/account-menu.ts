@@ -3,26 +3,33 @@ import {
   accountFilterSummary,
   accountLabel,
   byCodeUnit,
+  chatgptMostUsedPct,
   formatMembershipToken,
+  homeMembershipOf,
   membershipReadability,
   mostUsedWindow,
   organizationLabel,
   parseMembershipToken,
   pendingHashOf,
-  resolveScope,
-  scopeHasMembership,
   scopeQueryParams,
-  scopeStateOf,
   trackedOrganizationSet,
   type AccountEntry,
   type AccountMembership,
+  type ChatgptMembershipStatus,
   type MembershipTotal,
+  type Provider,
   type ScopeSetting,
   type Settings,
 } from "@maxprice/shared";
-import { scopeForSelection, trackedMemberships } from "./scope-view";
+import {
+  membershipTokenProvider,
+  providerResolvedScope,
+  providerTrackedMemberships,
+  scopeHoldsMembership,
+} from "./provider-scope-view";
+import { scopeForSelection } from "./scope-view";
 
-// The rail's Account menu (#637, #620 items 1–8), as pure data: which
+// Filters' Accounts list (#637, #620 items 1–8, ADR-0162 §4), as pure data: which
 // Accounts it lists, how they rank, what each row says and which Memberships
 // are checked, and the Scope a click writes. `account-filter.tsx` renders it.
 
@@ -43,21 +50,10 @@ export function accountMark(entry: Pick<AccountEntry, "key" | "email" | "label">
 
 // --- Providers ---------------------------------------------------------------
 
-export type ProviderId = "anthropic" | "openai";
-
-export const PROVIDER_NAMES: Record<ProviderId, string> = {
-  anthropic: "Claude",
-  openai: "ChatGPT",
-};
-
-// An Account's Provider. `/api/accounts` carries no provider field: every
-// Account the sidecar knows today is Anthropic's (the Codex map brings the
-// second Provider and the field), so this answers `anthropic` for every entry
-// and the Provider switch, which needs two, never renders in the product yet.
-// One function, so the field's arrival is one edit.
-export function providerOf(account: Pick<AccountEntry, "key">): ProviderId {
-  void account;
-  return "anthropic";
+// An Account's Provider: `/api/accounts` names a ChatGPT Account `openai`
+// and leaves a Claude Account's `provider` out (#801).
+export function providerOf(account: Pick<AccountEntry, "provider">): Provider {
+  return account.provider ?? "anthropic";
 }
 
 // --- The model ---------------------------------------------------------------
@@ -79,14 +75,14 @@ export interface MenuMembership {
   label: string;
   home: boolean;
   selected: boolean;
-  // Its money in the rail's range, never narrowed by the menu's selection.
+  // Its money in the page's period, never narrowed by the menu's selection.
   costUSD: number;
 }
 
 // One row: a tracked Account, or the "Account not known" row.
 export interface MenuAccount {
   key: string;
-  provider: ProviderId;
+  provider: Provider;
   label: string;
   // The avatar's letter (`accountMark`); a Pending account draws "@" instead.
   mark: string;
@@ -111,7 +107,7 @@ export interface AccountMenuModel {
   // range has such usage in or the Scope holds; null when there is none.
   unknown: MenuAccount | null;
   // The Providers the tracked Accounts span, in first-seen order.
-  providers: ProviderId[];
+  providers: Provider[];
   // Every listed Membership is checked: the "all accounts" state, with no
   // Selected section.
   isAll: boolean;
@@ -131,16 +127,20 @@ export interface AccountMenuModel {
 type MenuSettings = Pick<
   Settings,
   "scope" | "homeMemberships" | "trackedOrganizations" | "trackedAccounts"
->;
+> &
+  Partial<Pick<Settings, "trackedProviders">>;
 
 export interface AccountMenuInput {
   accounts: readonly AccountEntry[];
   settings: MenuSettings;
-  // `/api/membership-totals` for the rail's range and other filters under
+  // `/api/membership-totals` for the page's period and other filters under
   // every Membership (`account=all&organization=all`); undefined while loading.
   totals: readonly MembershipTotal[] | undefined;
   organizationLabels: ReadonlyMap<string, string>;
   nowMs: number;
+  // The status's ChatGPT Memberships (#801): a ChatGPT Account's use is read
+  // from them, since `/api/accounts` carries no ChatGPT limits.
+  chatgpt?: readonly ChatgptMembershipStatus[];
 }
 
 // Whether a Membership's reading may rank it: readable, or a stale one whose
@@ -152,11 +152,24 @@ function rankable(connection: AccountEntry["connection"], m: AccountMembership):
 
 // An Account's use (#620 item 4): its most used Membership's most used live
 // window (`mostUsedWindow`), over the Memberships `rankMemberships` would rank.
+// A ChatGPT Account's comes from the status's readings (#801), over its
+// Memberships that are not Unreadable, as the tray ranks them; a window reset
+// with no reading since counts for none (`chatgptMostUsedPct`).
 export function accountUse(
-  account: Pick<AccountEntry, "connection" | "memberships" | "pending">,
+  account: Pick<AccountEntry, "key" | "connection" | "memberships" | "pending" | "provider">,
   nowMs: number,
+  chatgpt: readonly ChatgptMembershipStatus[] = [],
 ): number | null {
   if (account.pending) return null;
+  if (providerOf(account) === "openai") {
+    let best: number | null = null;
+    for (const m of chatgpt) {
+      if (m.accountUuid !== account.key || m.readability === "unreadable") continue;
+      const pct = chatgptMostUsedPct(m.reading, nowMs);
+      if (pct !== null && (best === null || pct > best)) best = pct;
+    }
+    return best;
+  }
   let best: number | null = null;
   for (const m of account.memberships) {
     if (!rankable(account.connection, m)) continue;
@@ -174,23 +187,39 @@ export function accountMenuModel(input: AccountMenuInput): AccountMenuModel {
   const { settings, totals = [], organizationLabels, nowMs } = input;
   const tracked = input.accounts.filter((a) => a.tracked);
   const trackedOrgs = trackedOrganizationSet(settings);
-  const known = trackedMemberships(tracked, settings);
+  // Both Providers' tracked Memberships (#801): ChatGPT's by OpenAI's sets.
+  const known = providerTrackedMemberships(tracked, settings);
+  // One tracked Account, or none: the list chooses on the Organization axis
+  // (`accountsListMode`), so each row is an Organization, every tracked one,
+  // whether or not the roster lists the Account in it yet, and its money is
+  // the Organization's, the Account-not-known usage its axis holds included.
+  const oneAccount = tracked.length <= 1;
   const cost = new Map<string, number>();
+  const organizationCost = new Map<string, number>();
   for (const row of totals) {
     if (row.organizationUuid === null) continue;
     const token = formatMembershipToken(row.organizationUuid, row.accountUuid);
     cost.set(token, (cost.get(token) ?? 0) + row.costUSD);
+    organizationCost.set(
+      row.organizationUuid,
+      (organizationCost.get(row.organizationUuid) ?? 0) + row.costUSD,
+    );
   }
 
   const params = scopeQueryParams(settings.scope);
-  const resolved = resolveScope(
-    params.account ?? [],
-    params.organization ?? [],
-    scopeStateOf(settings),
-    params.memberships ?? [],
-  );
+  // The Scope over both Providers, as the sidecar resolves it (#801): the
+  // default Scope checks each Provider's Home membership.
+  const resolved = providerResolvedScope(settings.scope, settings, input.accounts, "all");
   const isSelected = (organizationUuid: string, accountKey: string | null): boolean =>
-    scopeHasMembership(resolved, organizationUuid, accountKey ?? undefined);
+    scopeHoldsMembership(
+      resolved,
+      membershipTokenProvider(
+        formatMembershipToken(organizationUuid, accountKey),
+        input.accounts,
+      ) ?? "anthropic",
+      organizationUuid,
+      accountKey ?? undefined,
+    );
   const membership = (
     organizationUuid: string,
     accountKey: string | null,
@@ -204,7 +233,7 @@ export function accountMenuModel(input: AccountMenuInput): AccountMenuModel {
       label: organizationLabel(organizationLabels, organizationUuid),
       home,
       selected: isSelected(organizationUuid, accountKey),
-      costUSD: cost.get(token) ?? 0,
+      costUSD: (oneAccount ? organizationCost.get(organizationUuid) : cost.get(token)) ?? 0,
     };
   };
 
@@ -220,6 +249,15 @@ export function accountMenuModel(input: AccountMenuInput): AccountMenuModel {
       if (memberships.some((m) => m.organizationUuid === row.organizationUuid)) continue;
       memberships.push(membership(row.organizationUuid, entry.key, false));
     }
+    // Claude's tracked Organizations fill a Claude row alone: a sole ChatGPT
+    // Account (Claude excluded, its Home kept) lists its own workspaces (#801).
+    if (oneAccount && providerOf(entry) === "anthropic") {
+      for (const organizationUuid of trackedOrgs ?? []) {
+        if (memberships.some((m) => m.organizationUuid === organizationUuid)) continue;
+        const home = homeMembershipOf(settings)?.organizationUuid === organizationUuid;
+        memberships.push(membership(organizationUuid, entry.key, home));
+      }
+    }
     return {
       key: entry.key,
       provider: providerOf(entry),
@@ -233,10 +271,31 @@ export function accountMenuModel(input: AccountMenuInput): AccountMenuModel {
       pending: entry.pending,
       unknown: false,
       memberships,
-      usePct: accountUse(entry, nowMs),
+      usePct: accountUse(entry, nowMs, input.chatgpt),
       costUSD: sum(memberships),
     };
   });
+  // No tracked Account (a Home whose Account is not known, the roster
+  // empty): the tracked Organizations still choose the Scope, as the retired
+  // Organization scope chip let them, under one row for their usage.
+  if (tracked.length === 0 && trackedOrgs !== null && trackedOrgs.size > 1) {
+    const home = homeMembershipOf(settings)?.organizationUuid;
+    const memberships = [...trackedOrgs].map((organizationUuid) =>
+      membership(organizationUuid, null, organizationUuid === home),
+    );
+    accounts.push({
+      key: "organizations",
+      provider: "anthropic",
+      label: ACCOUNT_NOT_KNOWN,
+      mark: "?",
+      sub: null,
+      pending: false,
+      unknown: true,
+      memberships,
+      usePct: null,
+      costUSD: sum(memberships),
+    });
+  }
 
   // [proposed, #637] The "Account not known" row: the usage whose Account no
   // evidence names (ADR-0137 §3's note, #635), one Membership per
@@ -295,7 +354,7 @@ export function accountMenuModel(input: AccountMenuInput): AccountMenuModel {
   }
   const carry = [...candidates].filter((t) => !listedTokens.has(t)).sort();
 
-  const providers: ProviderId[] = [];
+  const providers: Provider[] = [];
   for (const a of accounts) if (!providers.includes(a.provider)) providers.push(a.provider);
 
   return {
@@ -424,6 +483,74 @@ export function onlyScope(model: AccountMenuModel, tokens: readonly string[]): S
 // "Clear": all accounts (#620 item 3).
 export function clearScope(): ScopeSetting | null {
   return scopeForSelection({ kind: "all" });
+}
+
+// --- One Account in several Organizations ------------------------------------
+
+// The Accounts list shows whenever there is more than one Membership to choose
+// from (ADR-0162 §4): two or more tracked Accounts, or one Account in two or
+// more tracked Organizations. The second is the install the retired
+// Organization scope chip served, where the shared effective-Scope rule reads
+// only the default or an Organization-axis Scope (`effectiveScope`, ADR-0136
+// §2), so there the list writes the Organization axis, as the chip did.
+export type AccountsListMode = "accounts" | "organizations";
+
+export function accountsListMode(model: AccountMenuModel): AccountsListMode | null {
+  if (model.trackedAccountCount >= 2) return "accounts";
+  const [only] = model.accounts;
+  if (only !== undefined && only.memberships.length > 1) {
+    return "organizations";
+  }
+  return null;
+}
+
+// The Organization-axis Scope a one-Account choice writes: the Home
+// Organization alone is the default (null), every Organization of the Account
+// is all of them (`all`, money only, as the chip's All organizations was), and
+// anything between is their list. Every row unticked writes nothing: the chip
+// had no empty Scope, and the last box stays checked. Returns undefined for no
+// write.
+function organizationAxisScope(
+  model: AccountMenuModel,
+  organizations: ReadonlySet<string>,
+): ScopeSetting | null | undefined {
+  const [only] = model.accounts;
+  if (only === undefined || organizations.size === 0) return undefined;
+  const all = only.memberships.map((m) => m.organizationUuid);
+  if (all.every((o) => organizations.has(o))) return { organization: ["all"] };
+  const home = only.memberships.find((m) => m.home)?.organizationUuid;
+  if (organizations.size === 1 && home !== undefined && organizations.has(home)) return null;
+  return { organization: [...organizations].sort() };
+}
+
+const tokenOrganizations = (model: AccountMenuModel, tokens: readonly string[]): string[] =>
+  (model.accounts[0]?.memberships ?? [])
+    .filter((m) => tokens.includes(m.token))
+    .map((m) => m.organizationUuid);
+
+// A checkbox on a one-Account list: as `toggleScope`, on the Organization axis.
+export function toggleOrganizations(
+  model: AccountMenuModel,
+  tokens: readonly string[],
+): ScopeSetting | null | undefined {
+  const selected = new Set(
+    (model.accounts[0]?.memberships ?? []).filter((m) => m.selected).map((m) => m.organizationUuid),
+  );
+  const touched = tokenOrganizations(model, tokens);
+  const allOn = touched.every((o) => selected.has(o));
+  for (const o of touched) {
+    if (allOn) selected.delete(o);
+    else selected.add(o);
+  }
+  return organizationAxisScope(model, selected);
+}
+
+// "only" on a one-Account list.
+export function onlyOrganizations(
+  model: AccountMenuModel,
+  tokens: readonly string[],
+): ScopeSetting | null | undefined {
+  return organizationAxisScope(model, new Set(tokenOrganizations(model, tokens)));
 }
 
 // --- Readout and trigger -----------------------------------------------------

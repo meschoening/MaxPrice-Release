@@ -1,4 +1,4 @@
-import type { StoredEventWire } from "@maxprice/shared";
+import { codexRowFields, providerField, type StoredEventWire } from "@maxprice/shared";
 import type { StoredEvent } from "./engine/store";
 
 // Project a StoredEvent onto the wire shape, omitting undefined optionals so a
@@ -32,5 +32,9 @@ export function storedEventToWire(e: StoredEvent): StoredEventWire {
     sessionId: e.sessionId,
     ...(e.organizationUuid !== undefined ? { organizationUuid: e.organizationUuid } : {}),
     ...(e.accountUuid !== undefined ? { accountUuid: e.accountUuid } : {}),
+    // ADR-0155 §4: a Claude row names no Provider, so its bytes never move.
+    ...providerField(e.provider),
+    // A Codex row's tier and reasoning tokens (#825), after its Provider.
+    ...codexRowFields(e),
   };
 }

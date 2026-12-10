@@ -1,6 +1,16 @@
 import { Component, useEffect, type ErrorInfo, type ReactNode } from "react";
-import { hubDaemonState, hubKeyRow, liveClientCount } from "@maxprice/shared";
-import { HubStatusRows } from "@/components/HubStatusRows";
+import {
+  hubDaemonDot,
+  hubDaemonLabel,
+  hubDaemonState,
+  hubDotPulse,
+  hubKeyRow,
+  isDeliberateLoopback,
+  liveClientCount,
+  type HubAppStatus,
+  type HubDaemonState,
+  type HubRowStatus,
+} from "@maxprice/shared";
 import { useHubDaemonExited } from "@/state/use-hub-daemon-exited";
 import { useHubStatus } from "@/state/use-hub-status";
 import { useHubClients } from "@/state/use-hub-clients";
@@ -11,11 +21,13 @@ import {
   openMainWindow,
   quitApp,
   relaunchApp,
+  setPopoutShape,
   setTrayTone,
   setTrayTooltip,
 } from "@/lib/tauri";
+import { dotVariant } from "@/lib/dot-variant";
 import { applyStoredTheme } from "@/lib/theme";
-import { trayTone, trayTooltip } from "@/lib/presentation";
+import { popoutHeadlineLine, popoutShape, trayTone, trayTooltip } from "@/lib/presentation";
 
 // Fire a Tauri command and log its rejection — never `void` it. Both sides of
 // these calls name the command with a STRING (lib/tauri.test.ts pins all three
@@ -29,14 +41,16 @@ function run(command: string, action: () => Promise<void>): void {
   });
 }
 
-// The tray popout (ADR-0050, T1 variant A "leaf"): the glance surface that
-// replaced the native two-item tray menu. Read-only stacked rows — the three
-// console card-head chips compressed, then the live clients count — a
-// divider, and the two actions. A stopped daemon (ADR-0112) trades the clients
-// count for a third action, Restart hub, ahead of the two. The rows and the
-// clients line are HubStatusRows, which the Hub page renders too
-// (ADR-0124 §7); their words come from @maxprice/shared's hub-rows.ts and the
-// tooltip's from presentation.ts. Nothing here re-derives a state.
+// The hub Popout (ADR-0050, ADR-0163 §2): the glance surface that replaced
+// the native two-item tray menu, Headline since Map 11. The Hub's state leads
+// as a large word beside its dot, with the clients line under it; beneath
+// that, only what needs doing (a key row or the Access row while its dot is
+// not the good one, and ChatGPT while a login is signed out, ADR-0168 §8);
+// then the actions as buttons. A stopped daemon
+// (ADR-0112 §6) trades the clients line for what Restart hub does, and puts
+// Restart hub above Open and Quit. Every word comes from @maxprice/shared's
+// hub-rows.ts, through presentation.ts; nothing here re-derives a state. The
+// shell sizes the window for what it lists before it shows (TrayStatus below).
 export function Popout(): React.ReactElement {
   const { data: status, isError } = useHubStatus();
   const { data: firewall } = useFirewallCheck();
@@ -49,22 +63,19 @@ export function Popout(): React.ReactElement {
 
   const exited = useHubDaemonExited(isError);
   const daemon = hubDaemonState(isError, status, firewall, exited);
-  // A stopped daemon (ADR-0112 §6) trades the clients line for the Restart hub
-  // door: HubStatusRows drops the line, and the actions put Restart hub ahead
-  // of the two. The window is a fixed 224px with no room for a third action,
-  // and a dead daemon has no clients to count.
-  const stopped = daemon === "stopped";
+  const count = clients !== undefined ? liveClientCount(clients.clients) : null;
 
   // theme-boot.js stamps <html data-theme> once before first paint and
   // re-stamps only on an OS flip. This webview is created at launch and only
   // ever hidden/shown (never reloaded), so that boot stamp would otherwise be
-  // frozen for the whole process — cycling the console's theme chip would
-  // leave the popout in the launch mode, and globals.css keys the popout's
-  // opaque wash off `:root[data-theme]`. Re-stamp from storage on every show.
+  // frozen for the whole process — changing the console's Appearance would
+  // leave the popout in the launch Theme, and globals.css keys the popout's
+  // tokens and its wash off `:root[data-theme]`. Re-stamp from storage on
+  // every show.
   //
   // No IPC needed, and deliberately none: the popout blur-hides the instant
-  // the console takes focus, so it can never be VISIBLE while the chip is
-  // cycled — a stamp on show is always current. The `storage` listener is
+  // the console takes focus, so it can never be VISIBLE while the Theme is
+  // changed — a stamp on show is always current. The `storage` listener is
   // belt-and-braces (the two webviews are same-origin, so it may fire live),
   // never the path this relies on.
   useEffect(() => {
@@ -90,40 +101,105 @@ export function Popout(): React.ReactElement {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const count = clients !== undefined ? liveClientCount(clients.clients) : null;
+  return <PopoutContent daemon={daemon} status={status} liveClients={count} />;
+}
 
-  // `role="group"`, not `role="menu"`: the frame owns three read-only status
-  // rows and the clients line as well as the two buttons, and no arrow-key
-  // navigation exists (Esc is the only key we handle). The role can't simply
-  // be dropped — an `aria-label` on a role-less generic div is not exposed —
-  // so it names the surface instead of advertising navigation we don't
-  // implement. MachinesCard's `role="menu"` is a real menu and stays.
+// The Popout's markup, props only, so the tests render it without a Hub.
+// `status` is the console's (the Claude Accounts and the password state);
+// `liveClients` is null while the roster has not been fetched.
+//
+// `role="group"`, not `role="menu"`: the frame holds the headline and the
+// rows as well as the buttons, and no arrow-key navigation exists (Esc is the
+// only key we handle). The role can't simply be dropped — an `aria-label` on
+// a role-less generic div is not exposed — so it names the surface instead of
+// advertising navigation we don't implement.
+export function PopoutContent({
+  daemon,
+  status,
+  liveClients,
+}: {
+  daemon: HubDaemonState;
+  status:
+    | (HubRowStatus & Pick<HubAppStatus, "accounts"> & Partial<Pick<HubAppStatus, "chatgpt">>)
+    | undefined;
+  liveClients: number | null;
+}): React.ReactElement {
+  const shape = popoutShape(daemon, status);
   return (
     <div className="popout-frame" role="group" aria-label="MaxPrice Hub">
-      <HubStatusRows daemon={daemon} status={status} keys={status?.accounts} liveClients={count} />
-      <div className="pdivider" aria-hidden />
-      <PopoutActions restart={stopped} />
+      <Headline
+        dot={dotVariant(hubDaemonDot(daemon, isDeliberateLoopback(status)))}
+        pulse={hubDotPulse(daemon)}
+        state={hubDaemonLabel(daemon)}
+        line={popoutHeadlineLine(daemon, liveClients)}
+      />
+      {shape.rows.length === 0 ? null : (
+        <div className="pattention" role="group" aria-label="Needs attention">
+          {shape.rows.map((row) => (
+            <div key={row.key} className="prow">
+              <span aria-hidden className={`dot ${dotVariant(row.dot)}`} />
+              <span className="name">{row.name}</span>
+              <span className="state">{row.words}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <PopoutActions restart={shape.restart} />
     </div>
   );
 }
 
-// The two doors out, shared verbatim with the error fallback below — whatever
-// else has gone wrong, these must behave identically. A stopped daemon puts
-// Restart hub ahead of them (ADR-0112 §6): the shell never respawns the
-// daemon, so relaunching the whole hub app is the one way back.
+// The headline (ADR-0163 §2): the app's name as a label, the Hub's state as
+// a large word beside its dot, and one line under it.
+function Headline({
+  dot,
+  pulse = false,
+  state,
+  line,
+}: {
+  dot: string;
+  pulse?: boolean;
+  state: string;
+  line: string;
+}): React.ReactElement {
+  return (
+    <div className="pheadline">
+      <span className="plabel">MaxPrice Hub</span>
+      <div className="pstate">
+        <span aria-hidden className={`dot ${dot}${pulse ? " pulse-anim" : ""}`} />
+        {state}
+      </div>
+      <p className="pline">{line}</p>
+    </div>
+  );
+}
+
+// The doors out, shared verbatim with the error fallback below — whatever
+// else has gone wrong, these must behave identically. Open is the primary
+// button; a stopped daemon puts Restart hub above both as the primary,
+// full-width (ADR-0112 §6, ADR-0163 §2): the shell never respawns the daemon,
+// so relaunching the whole hub app is the one way back.
 function PopoutActions({ restart = false }: { restart?: boolean }): React.ReactElement {
   return (
     <div className="pactions">
       {restart ? (
-        <button type="button" onClick={() => run("relaunch_app", relaunchApp)}>
+        <button
+          type="button"
+          className="chip active wide"
+          onClick={() => run("relaunch_app", relaunchApp)}
+        >
           Restart hub
         </button>
       ) : null}
-      <button type="button" onClick={() => run("open_main_window", openMainWindow)}>
-        Open window
+      <button
+        type="button"
+        className={restart ? "chip" : "chip active"}
+        onClick={() => run("open_main_window", openMainWindow)}
+      >
+        Open
       </button>
-      <button type="button" onClick={() => run("quit_app", quitApp)}>
-        Quit MaxPrice Hub
+      <button type="button" className="chip" onClick={() => run("quit_app", quitApp)}>
+        Quit
       </button>
     </div>
   );
@@ -152,6 +228,12 @@ export function TrayStatus(): null {
   const state = hubDaemonState(isError, status, firewall, exited);
   const tooltip = trayTooltip(state, status === undefined ? undefined : hubKeyRow(status.accounts));
   const tone = trayTone(state, status);
+  // The Popout's shape, for the shell to size the window by before it shows
+  // it (ADR-0050, ADR-0163 §2): how many rows it lists and whether Restart
+  // hub stands above the actions. The same derivation the Popout renders.
+  const shape = popoutShape(state, status);
+  const rows = shape.rows.length;
+  const restart = shape.restart;
   useEffect(() => {
     setTrayTooltip(tooltip).catch((err: unknown) => {
       console.warn("[hub] tray tooltip update failed:", err);
@@ -162,12 +244,17 @@ export function TrayStatus(): null {
       console.warn("[hub] tray icon update failed:", err);
     });
   }, [tone]);
+  useEffect(() => {
+    setPopoutShape(rows, restart).catch((err: unknown) => {
+      console.warn("[hub] popout size update failed:", err);
+    });
+  }, [rows, restart]);
 
   return null;
 }
 
 // The popout's error boundary — local to this file on purpose, not a general
-// facility (it is the app's only one). The popout is a frameless 224x224 tray
+// facility (it is the app's only one). The popout is a frameless 224-wide tray
 // surface with no titlebar, no menu and no reload: if its tree throws, React
 // 19 tears the whole root down and the tray click re-shows a blank window with
 // no way to reach the console or quit the hub. The fallback keeps both doors
@@ -188,21 +275,13 @@ export class PopoutErrorBoundary extends Component<{ children: ReactNode }, { fa
   }
 }
 
-// One honest row plus the actions. Copy is cut to the popout's width budget
-// (the row's `.state` ellipsizes rather than reflows, but it should not have
-// to); recovery really is a relaunch — the boundary's state lives as long as
-// this never-reloaded webview does.
+// The headline's honest state plus the actions. Recovery really is a
+// relaunch — the boundary's state lives as long as this never-reloaded
+// webview does.
 function PopoutFallback(): React.ReactElement {
   return (
     <div className="popout-frame" role="group" aria-label="MaxPrice Hub">
-      <div className="prows">
-        <div className="prow">
-          <span aria-hidden className="dot bad" />
-          <span className="name">Hub UI error</span>
-          <span className="state">restart the app</span>
-        </div>
-      </div>
-      <div className="pdivider" aria-hidden />
+      <Headline dot="bad" state="UI error" line="Restart the app to recover." />
       <PopoutActions />
     </div>
   );

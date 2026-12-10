@@ -76,14 +76,15 @@ function invalidateDataFamilies(client: QueryClient): Promise<void> {
 // 500ms per file, so a multi-file write burst still lands several frames within
 // a second; each invalidation refetches every report family and each refetch
 // re-runs the engine's aggregators across the whole event store. Coalescing a
-// burst into one pass avoids that fan-out. markEvent stays immediate (see handleUsageEvent) so the
-// refresh pill still pulses on every frame.
+// burst into one pass avoids that fan-out. markEvent stays immediate (see
+// handleUsageEvent) so Connections' "Updated …" line still moves on every
+// frame.
 const USAGE_INVALIDATE_DEBOUNCE_MS = 300;
 // Upper bound on how long the trailing debounce may keep deferring. Two+ files
 // written concurrently can interleave usage:new events <300ms apart indefinitely,
 // continuously re-arming the trailing timer so it never fires — reports go stale
-// while the pill still reads "live". Once the oldest pending event is this old,
-// flush regardless of fresh arrivals.
+// while the top bar still reads "Live". Once the oldest pending event is this
+// old, flush regardless of fresh arrivals.
 const USAGE_INVALIDATE_MAX_WAIT_MS = 1000;
 let usageInvalidateTimer: ReturnType<typeof setTimeout> | null = null;
 // When the current pending batch's first event landed — the maxWait clock. Null
@@ -303,14 +304,15 @@ function cancelUsageInvalidation(): void {
   roundGeneration++;
 }
 
-// `usage:new` — a JSONL write landed. Pulse the refresh pill immediately, then
+// `usage:new` — a JSONL write landed. Mark the event (Connections' "Updated")
+// immediately, then
 // schedule a debounced refetch of every report family, the Organization roster
 // and the per-session detail key (a Part 5 stub today).
 //
 // `markEvent` stays UNGATED by the F9 visibility pause, as do
 // `handleStatusEvent` and `handleUsageSampleEvent`'s `setQueryData` below:
 // none of the three fetches anything, and the first two feed the live-status
-// store the sidebar foot reads — so a window coming back must find that store
+// store the top bar's status reads — so a window coming back must find that store
 // current, not replaying an outage it never had. Only the refetch half pauses.
 export function handleUsageEvent(client: QueryClient, dataText: string): void {
   const event = parseEvent(usageEventSchema, dataText);
@@ -607,8 +609,8 @@ async function openConnection(): Promise<void> {
     // The round covers the report families only, so the two directory pokes
     // below — whose events (`identity:changed`, `machines:changed`) are simply
     // LOST while the stream is down — would otherwise stay stale until app
-    // restart: both queries keep a permanently-mounted observer (the sidebar's
-    // filter rail never unmounts) and the client has `refetchOnWindowFocus:
+    // restart: both queries keep a permanently-mounted observer (the top bar's
+    // Filters count never unmounts) and the client has `refetchOnWindowFocus:
     // false`, so nothing else ever refetches them. Deliberately OUTSIDE the
     // gate, exactly as their live listeners are: these are tiny loopback reads,
     // not report refetches, and ADR-0058's round has a specific contract — the

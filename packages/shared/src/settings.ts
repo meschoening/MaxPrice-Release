@@ -2,17 +2,21 @@ import { z } from "zod";
 import { costModeSchema } from "./cost-mode";
 import { hostTimeFormat, timeFormatSchema } from "./time-format";
 import { DEFAULT_WEEK, weekSettingSchema } from "./week";
+import { chatgptUserIdSchema } from "./chatgpt-limits";
+import { canonicalProviders, providerSchema, type Provider } from "./provider";
 
 // Settings (GLOSSARY.md): durable user config, persisted as settings.json in
-// the OS app-data dir. Distinct from ephemeral filter-rail/chart state.
+// the OS app-data dir. Distinct from ephemeral Filters/chart state.
 // `timezone` and `costMode` travel to the engine as `tz`/`mode` query params,
 // and `scope` as the Scope's `account`, `organization` and `membership` params
 // (#637). The sidecar reads the file
 // directly, at boot and on every watch event: `claudePaths` (ADR-0014; an
-// absent key falls through to `$CLAUDE_CONFIG_DIR`, ADR-0122 §5),
+// absent key falls through to `$CLAUDE_CONFIG_DIR`, ADR-0122 §5), `codexPaths`
+// (ADR-0153 §7; absent falls through to `$CODEX_HOME`),
 // `hubShareEvents` and `hubFleetReplica` (ADR-0041), `homeMemberships` and
-// `trackedOrganizations` (ADR-0098, ADR-0136 §5) and `trackedAccounts`
-// (ADR-0136 §3, §8); `scope` only for the status's usage
+// `trackedOrganizations` (ADR-0098, ADR-0136 §5), `trackedAccounts`
+// (ADR-0136 §3, §8) and `trackedProviders` (ADR-0153 §1, §2); `scope` only
+// for the status's usage
 // connection; and `hubUrl` at boot only.
 //
 // The Home membership replaced v0.9.2's `homeOrganization` (#631). A file
@@ -23,6 +27,9 @@ import { DEFAULT_WEEK, weekSettingSchema } from "./week";
 // a wire shim: a v0.9.2 settings.json is read once this way and rewritten by
 // its next write.
 // `timeFormat` travels nowhere — it is renderer-only (ADR-0060).
+
+// The Tracked providers of a file that names none (ADR-0153 §2).
+export const DEFAULT_TRACKED_PROVIDERS: readonly Provider[] = ["anthropic"];
 
 // Default Claude data paths — the two standard locations, kept literal and
 // unfiltered so a fresh machine still has roots to watch (ADR-0014).
@@ -38,6 +45,15 @@ export const homeMembershipSchema = z.object({
 });
 
 export type HomeMembership = z.infer<typeof homeMembershipSchema>;
+
+// OpenAI's Home membership (ADR-0153 §5, ADR-0155 §4): a ChatGPT workspace
+// (`creator_account_id`) and the ChatGPT Account that holds it there, named by
+// its ChatGPT user id (`creator_user_id`), or null when not known. An Account
+// that is no ChatGPT user id is not known, as an empty one is.
+export const openaiHomeMembershipSchema = z.object({
+  organizationUuid: z.string().min(1),
+  accountUuid: chatgptUserIdSchema.nullable().default(null).catch(null),
+});
 
 // A hand-edited settings.json can carry a syntactically-valid string that is
 // not a real IANA zone (e.g. "Not/AZone"). Such a value clears z.string() and
@@ -134,6 +150,23 @@ export const settingsObjectSchema = z
       .array(z.string())
       .default([...DEFAULT_CLAUDE_PATHS])
       .catch([...DEFAULT_CLAUDE_PATHS]),
+    // The Codex homes (ADR-0153 §7): the `CODEX_HOME` directories whose
+    // rollouts this machine reads while ChatGPT is a Tracked provider, in
+    // order, the first listed home first. ABSENT (or of the wrong type) falls
+    // through to `$CODEX_HOME`, else `~/.codex`; unlike `claudePaths` there is
+    // no default list, so a file that never names the key keeps following the
+    // variable. A `~/` prefix is the user's home. Paths that do not exist are
+    // dropped when read, and nothing scans for lookalike directories. The
+    // sidecar reads it at boot and on every settings watch event; the Headless
+    // client's `maxprice settings` writes it (#827).
+    codexPaths: z.array(z.string()).optional().catch(undefined),
+    // The `codex` binary the app-server read starts (ADR-0152 §5, #830).
+    // ABSENT (or of the wrong type) searches `PATH`, then the known install
+    // locations; set, it is tried first, and passed over while it is no
+    // codex new enough. A `~/` prefix is the user's
+    // home. The sidecar reads it before each read; the Headless client's
+    // `maxprice settings set codex-binary` writes it.
+    codexBinary: z.string().min(1).optional().catch(undefined),
     timezone: z
       .string()
       // Valid IANA zone → kept; bad zone string → degraded to the host default
@@ -172,17 +205,6 @@ export const settingsObjectSchema = z
     // the renderer and the Headless client's reports resolve instants and
     // pass them on the wire.
     week: weekSettingSchema.default(DEFAULT_WEEK).catch(DEFAULT_WEEK),
-    // Whether the user has collapsed the sidebar to its 64px icon rail
-    // (map #151 / T11, ADR-0073). Renderer-only, like `timeFormat`: it reaches
-    // no endpoint and no query key.
-    //
-    // This is only ONE HALF of what the sidebar draws. The rule is "collapsed =
-    // the user collapsed it OR the window is too narrow", and the second half is
-    // a container query on `frame` that no field can see — so `false` here means
-    // "the user has not asked for the rail", never "the sidebar is expanded".
-    // Expanding below that threshold is a transient flyout and deliberately does
-    // NOT write this field.
-    sidebarCollapsed: z.boolean().default(false).catch(false),
     // The hub base URL (e.g. "http://my-desktop.tailnet-name.ts.net:47100"),
     // empty = no hub (ADR-0035). The optional hub PASSWORD (ADR-0037)
     // deliberately does not live here — settings.json is plaintext and
@@ -234,7 +256,13 @@ export const settingsObjectSchema = z
     // binary's round-trip. The legacy `homeOrganization` is read by the
     // transform below.
     homeMemberships: z
-      .object({ anthropic: homeMembershipSchema.optional().catch(undefined) })
+      .object({
+        anthropic: homeMembershipSchema.optional().catch(undefined),
+        // OpenAI's (ADR-0153 §5): chosen when ChatGPT is first tracked, from
+        // the Codex homes' threads, and held only while ChatGPT is a Tracked
+        // provider (§1). Its Organization and Account are tracked with it.
+        openai: openaiHomeMembershipSchema.optional().catch(undefined),
+      })
       .passthrough()
       .default({})
       .catch({}),
@@ -251,7 +279,8 @@ export const settingsObjectSchema = z
     trackedOrganizations: z.array(z.string()).default([]).catch([]),
     // The tracked Accounts (ADR-0136 §3): the Accounts whose usage THIS
     // machine counts, each an account uuid or `pending:<sha256-hex>` (a
-    // Pending account). The sidecar reads this as the list UNION the Home
+    // Pending account), and ChatGPT's: a user id, or `openai-pending:<hex>`
+    // for a Gateway's Pending account (#843). The sidecar reads this as the list UNION the Home
     // membership's Account (`resolveTrackedAccounts`), so Home's Account is
     // always tracked. `null` means the key is ABSENT, and absent is
     // meaningful (#631, decision 2): the file predates Accounts, so the
@@ -262,6 +291,34 @@ export const settingsObjectSchema = z
     // round-trips as `null`), and so does a value of the wrong type: a typo
     // must not narrow the set and start a repair.
     trackedAccounts: z.array(z.string()).nullable().default(null).catch(null),
+    // Whether Claude's Account seed (ADR-0136 §4, §8) is still to come over a
+    // `trackedAccounts` list a ChatGPT edit started (#827): on a machine with
+    // no Claude Home membership no seed can come, so a ChatGPT Account edit
+    // writes the list and sets this, and Claude's seed merges into the list
+    // and clears it. Absent (or of the wrong type) is not pending; only the
+    // Headless client writes it.
+    claudeAccountsPending: z.boolean().optional().catch(undefined),
+    // The Tracked providers (ADR-0153 §1, §2, §4): the Providers whose usage
+    // THIS machine counts, the outermost level of tracking. Absent reads as
+    // Anthropic alone, on an upgrade and a fresh install alike, so ChatGPT is
+    // tracked only when the user opts in. Never empty: a list naming no
+    // Provider reads as the default, so no file counts nothing. A member that
+    // names no Provider is dropped rather than wiping the list, and the list
+    // reads once each, in the canonical order. The host's cap then applies
+    // (`resolveTrackedProviders`), which since #801 names both Providers on
+    // the Desktop and the Headless client alike. The Headless client's
+    // `maxprice provider` writes it (#827), and the Desktop client's
+    // Provider switch (ADR-0168 §1).
+    trackedProviders: z
+      .array(z.unknown())
+      .transform((list) =>
+        canonicalProviders(
+          list.flatMap((p) => (providerSchema.safeParse(p).success ? [p as Provider] : [])),
+        ),
+      )
+      .refine((list) => list.length > 0)
+      .default([...DEFAULT_TRACKED_PROVIDERS])
+      .catch([...DEFAULT_TRACKED_PROVIDERS]),
     // The Scope (GLOSSARY.md, ADR-0136 §6, #637): the Memberships every report
     // describes, persisted as the raw tokens the sidecar's query grammar takes
     // (`scopeSettingSchema`), or `null` for the default Scope, the Home
@@ -323,8 +380,9 @@ export const settingsSchema = settingsObjectSchema.transform(
 
 export type Settings = z.infer<typeof settingsSchema>;
 
-// The Providers a Home membership is kept for. Anthropic alone today.
-export type HomeProvider = "anthropic";
+// The Providers a Home membership is kept for: each Provider has at most one
+// per machine (ADR-0136 §5).
+export type HomeProvider = Provider;
 
 // The Home membership for `provider`, or null when none is chosen.
 export function homeMembershipOf(
@@ -335,9 +393,12 @@ export function homeMembershipOf(
 }
 
 // The Home membership's Organization: ADR-0098's Home organization, or null
-// when no Home membership is chosen.
-export function homeOrganizationOf(settings: Pick<Settings, "homeMemberships">): string | null {
-  return homeMembershipOf(settings)?.organizationUuid ?? null;
+// when no Home membership is chosen. `provider` as `homeMembershipOf`'s.
+export function homeOrganizationOf(
+  settings: Pick<Settings, "homeMemberships">,
+  provider: HomeProvider = "anthropic",
+): string | null {
+  return homeMembershipOf(settings, provider)?.organizationUuid ?? null;
 }
 
 // The Home memberships with `organizationUuid` as the Anthropic Home

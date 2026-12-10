@@ -1,11 +1,17 @@
 import {
+  type AccountEntry,
+  ACCOUNTS_PATH,
+  accountsResponseSchema,
+  ANTHROPIC_PROVIDER,
   buildReportUrl,
+  type ChatgptMembershipStatus,
   buildUsageCurrentUrl,
   corpusIsEmpty,
   type DailyResponse,
   dailyResponseSchema,
   isoFromYmd,
   normalize,
+  OPENAI_PROVIDER,
   ORGANIZATIONS_PATH,
   type OrganizationEntry,
   organizationLabel,
@@ -20,6 +26,7 @@ import { connect, type Daemon } from "../daemon-client";
 import { EXIT } from "../exit";
 import type { Io, Parsed } from "../main";
 import type { Env } from "../paths";
+import { chatgptRows } from "../render/chatgpt-limits";
 import { type LiveReport, renderLive, renderRankedLive } from "../render/live";
 import { rankedMembershipRows } from "../render/membership-limits";
 import { terminalOutput } from "../render/table";
@@ -46,6 +53,12 @@ import { readSettings } from "../settings";
 // /api/daily, but no usage current. It prints a Limits line per Membership,
 // most used first, none folded (ADR-0140 §3), then Today; under `--json`,
 // `{"accounts":…,"today":…}`.
+//
+// While settings.json tracks ChatGPT (#829), either form also prints a line
+// per Tracked ChatGPT Membership before Today, off the ready status's
+// `chatgpt` entries, and its `--json` gains `"chatgpt":[…]`, those entries:
+// each Membership's reading with its windows, Credit limit and balance. A
+// Claude-only install asks and prints exactly what it did before.
 
 export const LIVE_HELP_REF = "maxprice live --help";
 
@@ -71,6 +84,30 @@ function todayOf(daily: DailyResponse, todayYmd: string) {
   return { cost: row?.totalCost ?? 0, tokens: row?.totalTokens ?? 0 };
 }
 
+// The roster the ChatGPT rows are named over: the Scope's when it read one,
+// else read here, but only where a row is named by its workspace.
+async function chatgptRoster(
+  daemon: Daemon,
+  scope: ScopeRequest,
+  memberships: readonly ChatgptMembershipStatus[] | undefined,
+): Promise<readonly OrganizationEntry[]> {
+  if (scope.roster.length > 0 || (memberships?.length ?? 0) < 2) return scope.roster;
+  return (await daemon.request(ORGANIZATIONS_PATH, organizationsResponseSchema)).data.organizations;
+}
+
+// The Accounts that name the ChatGPT lines (#801, ADR-0169 §5): read only
+// while the lines span two or more Accounts, the only time a line names one,
+// from the Scope's read when it made one.
+async function chatgptAccounts(
+  daemon: Daemon,
+  scope: ScopeRequest,
+  memberships: readonly ChatgptMembershipStatus[] | undefined,
+): Promise<readonly AccountEntry[]> {
+  if (new Set((memberships ?? []).map((m) => m.accountUuid)).size < 2) return [];
+  if (scope.accounts !== null) return scope.accounts.accounts;
+  return (await daemon.request(ACCOUNTS_PATH, accountsResponseSchema)).data.accounts;
+}
+
 export async function live(
   parsed: Parsed,
   io: Io,
@@ -92,11 +129,30 @@ export async function live(
   });
   const todayUrl = buildReportUrl("/api/daily", normalize(inputs.today));
   const display = { tz: settings.timezone, timeFormat: settings.timeFormat };
+  // Each Provider's limits print while the flags select it and the Scope's
+  // names leave its share standing (#828): Claude's panel, and the ChatGPT
+  // lines while ChatGPT is tracked.
+  const claudeInScope = scope.shares.includes(ANTHROPIC_PROVIDER);
+  const chatgptShown =
+    settings.trackedProviders.includes(OPENAI_PROVIDER) && scope.shares.includes(OPENAI_PROVIDER);
+  // `--json`'s ChatGPT member, off the ready status, while its lines print.
+  const chatgptMember = async (): Promise<string> =>
+    chatgptShown ? `,"chatgpt":${JSON.stringify((await readyStatus(daemon)).chatgpt ?? [])}` : "";
+  const chatgptLines = async (status: StatusSnapshot, at: number) =>
+    chatgptShown
+      ? chatgptRows(
+          status.chatgpt,
+          await chatgptRoster(daemon, scope, status.chatgpt),
+          at,
+          await chatgptAccounts(daemon, scope, status.chatgpt),
+        )
+      : [];
 
   if (scope.memberships.length >= 2) {
     const today = await daemon.request(todayUrl, dailyResponseSchema);
     if (flags.json) {
-      io.stdout.write(`{"accounts":${scope.accountsText},"today":${today.text}}`);
+      const chatgpt = await chatgptMember();
+      io.stdout.write(`{"accounts":${scope.accountsText},"today":${today.text}${chatgpt}}`);
       return EXIT.OK;
     }
     const status = await readyStatus(daemon);
@@ -114,6 +170,7 @@ export async function live(
           roster: scope.roster,
           scopeLabel: scope.scopeLabel,
           today: todayOf(today.data, inputs.todayYmd),
+          chatgpt: await chatgptLines(status, at),
           now: at,
           display,
         },
@@ -123,14 +180,40 @@ export async function live(
     return EXIT.OK;
   }
 
+  // A Scope with no Claude share reads no Claude limit: Today and the
+  // ChatGPT lines alone.
+  if (!claudeInScope) {
+    const today = await daemon.request(todayUrl, dailyResponseSchema);
+    if (flags.json) {
+      io.stdout.write(`{"today":${today.text}${await chatgptMember()}}`);
+      return EXIT.OK;
+    }
+    const status = await readyStatus(daemon);
+    const at = now ?? Date.now();
+    const report: LiveReport = {
+      noData: corpusIsEmpty(status.ready, status.hasData),
+      organization: null,
+      reading: null,
+      connected: false,
+      today: { label: todayLabel(scope), ...todayOf(today.data, inputs.todayYmd) },
+      chatgpt: await chatgptLines(status, at),
+      now: at,
+      display,
+      claude: false,
+    };
+    io.stdout.write(renderLive(report, terminalOutput(io.stdout, env)));
+    return EXIT.OK;
+  }
+
   const [today, usage] = await Promise.all([
     daemon.request(todayUrl, dailyResponseSchema),
     daemon.request(buildUsageCurrentUrl("", scope.quotaOrganization), usageCurrentSchema),
   ]);
   if (flags.json) {
     // No one route answers `live`, so its JSON is the two answers it read,
-    // each as the daemon sent it.
-    io.stdout.write(`{"usage":${usage.text},"today":${today.text}}`);
+    // each as the daemon sent it, and the ChatGPT entries while tracked.
+    const chatgpt = await chatgptMember();
+    io.stdout.write(`{"usage":${usage.text},"today":${today.text}${chatgpt}}`);
     return EXIT.OK;
   }
 
@@ -141,16 +224,23 @@ export async function live(
     organization: await headOrganization(daemon, scope),
     reading: usage.data.sample,
     connected: status.usageConnection === "connected",
-    today: {
-      // Under All organizations Today is every tracked Organization's day.
-      label: scope.isAll ? "Today · all" : "Today",
-      ...todayOf(today.data, inputs.todayYmd),
-    },
+    today: { label: todayLabel(scope), ...todayOf(today.data, inputs.todayYmd) },
+    chatgpt: await chatgptLines(status, at),
     now: at,
     display,
   };
   io.stdout.write(renderLive(report, terminalOutput(io.stdout, env)));
   return EXIT.OK;
+}
+
+// Today's key in the one-Membership panel: under All organizations, every
+// tracked Organization's day, `Today · all`; while the Scope spans both
+// Providers, named as the report headers name it (ADR-0156 §5).
+function todayLabel(scope: ScopeRequest): string {
+  if (scope.providers.length >= 2 && scope.scopeLabel !== null) {
+    return `Today · ${scope.scopeLabel}`;
+  }
+  return scope.isAll ? "Today · all" : "Today";
 }
 
 // The Head membership's Organization as the header names it: its label over

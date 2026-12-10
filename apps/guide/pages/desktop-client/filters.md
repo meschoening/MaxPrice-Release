@@ -1,112 +1,141 @@
 # Filters and the Scope
 
-The filter rail in the sidebar narrows the reports to a Date range, to some projects, to some models and, with a Hub, to some machines. The [Scope](#the-scope) chooses whose usage they count: which [Memberships](../concepts/organizations.md#memberships), each one [Account](../concepts/organizations.md#accounts)'s place in one [Organization](../concepts/organizations.md). Both stay as you set them across pages and restarts.
+**Filters**, in the top bar, narrows the reports to some projects, to some models and, with a Hub, to some machines. The [Scope](#the-scope) chooses whose usage they count. It is a set of [Memberships](../concepts/organizations.md#memberships), each one [Account](../concepts/organizations.md#accounts)'s place in one [Organization](../concepts/organizations.md). Both stay as you set them across pages and restarts.
 
-![The sidebar: the pages, then the Date range, Account, Project, Model and Machine filters, with the claude.ai limits and Hub status at its foot](../../screenshots/filters-rail.light.png "The filter rail")
+![The top bar: MaxPrice, the Live, Projects and Settings pages, the status Live on this machine, then Filters, Find anything and the Appearance button](../../screenshots/top-bar.light.png "The top bar")
 
-## The filter rail
+## The top bar
 
-### Date range
+From the left, the bar holds MaxPrice, the pages **Live**, **Projects** and **Settings**, and the [status](#the-status-and-connections). Projects stays chosen while a session is open. At the right it holds:
 
-| Preset   | Covers                                                                                                    |
-| -------- | --------------------------------------------------------------------------------------------------------- |
-| **24h**  | Yesterday and today, as calendar days                                                                     |
-| **Week** | This week, as [Settings › Data › Week](settings.md#week) sets it: by default, today and the 6 days before |
-| **30d**  | Today and the 29 days before                                                                              |
-| **90d**  | Today and the 89 days before                                                                              |
-| **All**  | Every day there is usage for                                                                              |
+- A chip for each filter in use, in a wide window.
+- The **Provider** switch, once your Tracked accounts span two Providers.
+- **Filters**.
+- **Find anything**, which opens [Find](overview.md#find).
+- **Appearance**, which opens [Settings › Appearance](settings.md#appearance).
 
-Days are counted in the timezone set in [Settings › Data](settings.md#timezone). The line under the presets shows the dates the range covers. There is no custom range.
+![The top bar while ChatGPT is tracked: the status reading Codex signed out, then the Provider switch on All, with Claude and ChatGPT beside it, each with its mark, Filters, Find anything and Appearance](../../screenshots/top-bar-providers.light.png "The top bar, both Providers")
 
-### Project, Model and Machine
+In a narrow window the bar keeps every control and drops their words. The status keeps its dot, and Filters, Find and the Provider switch keep their icons and marks.
 
-Each opens a list to tick. Tick one or more to narrow every report to them; with none ticked, or every one, the filter reads **All projects**, **All models** or **All machines**. With one ticked it reads that one's name, and with more, how many, as **2 selected**. Once anything is ticked, **Clear selection** heads the list, under its search box where it has one, and unticks them all.
+There is no Date range in Filters. Each page keeps its own time. Live's lists follow the chart's span, and Projects has its own [Date range](projects.md#the-date-range).
 
-- **Project** lists the [Projects](../concepts/projects.md) with usage in the Date range, with a search box. A project's [Worktrees](../concepts/projects.md#worktrees) and its [checkouts on other machines](../concepts/projects.md#repo-identity) come with it.
-- **Model** lists the model families: Fable, Opus, Sonnet and Haiku.
-- **Machine** shows only with a [Hub](../concepts/hubs.md) and its [Fleet replica](../concepts/hubs.md#fleet-replica). It lists every machine in the fleet, with yours marked **(this)**, and has a search box too.
+## Filters
 
-**Open in Live** on a project in [Projects](projects.md) sets the Project filter to that project alone.
+**Filters** opens one panel with every filter side by side: **Accounts**, **Projects**, **Models** and **Machines**. Accounts shows only when [the Scope](#the-scope) leaves a choice to make. In a window narrower than about 1100 pixels the panel shows two columns and scrolls.
 
-### A narrow window
+![Filters, open: the Accounts column with Account 7b2e4d6f under Selected · 1 and Account 3c9a1e5f under Others, then Projects, Models and Machines, each with what it costs](../../screenshots/filters-panel.light.png "Filters")
 
-In a window narrower than the sidebar needs, or after you choose **Collapse** at the sidebar's foot, the rail folds away behind the filters button, a sliders icon named **Filters**. A badge on it counts the Project, Model and Machine filters in use.
+Tick one or more rows in a column to narrow every report to them. With none ticked, or every one, the column reads **All** at its head. With one ticked it reads that one's name, and with more, how many. **Clear all**, at the panel's top, clears every filter.
+
+- **Projects** lists the [Projects](../concepts/projects.md) with usage in the page's period, the costliest first, with a search box. A project's [Worktrees](../concepts/projects.md#worktrees) and its [checkouts on other machines](../concepts/projects.md#repo-identity) come with it.
+- **Models** lists the model families: Fable, Opus, Sonnet and Haiku, and while ChatGPT is tracked Astra, Sol, Terra and Luna too, each then led by its Provider's mark.
+- **Machines** shows only with a [Hub](../concepts/hubs.md) and its [Fleet replica](../concepts/hubs.md#fleet-replica). It lists every machine in the fleet, with yours marked **this machine**.
+
+The costs in the panel follow the page behind it, as the line at its top says. On Live that is the period its lists show: today, this week or the last 30 days, by the chart's span. On Projects it is the Date range, and elsewhere this week.
+
+With the panel closed, the **Filters** button counts the filters in use. In a window wider than about 1500 pixels each one also shows as a chip beside it, as **Models Opus**, with **×** to clear it.
+
+**Open in Live** on a project in [Projects](projects.md) sets the Projects filter to that project alone.
+
+## The status and Connections
+
+Beside the pages, a dot and a few words say how MaxPrice's connections are. While all is well they read **Live on this machine**, or **Live from 3 machines** with a [Hub](../concepts/hubs.md) and its [Fleet replica](../concepts/hubs.md#fleet-replica). Otherwise they name the worst fault:
+
+- **Reconnecting** or **Offline**, when the window has lost the engine that reads the logs.
+- **Claude session expired** or **Claude limits unreadable**.
+- **Codex signed out**, **No Codex to read limits with**, **Codex is too old to read limits** or **No Codex home found**, when Codex can't read ChatGPT's limits.
+- **Hub offline**, **Hub version mismatch**, **Hub password rejected** or **Hub has no Claude key**.
+- **Catching up**, while a burst of usage is being read.
+- **Watcher stalled**.
+
+While the Fleet replica first copies the Hub's history the status reads **Syncing fleet history, 40%**.
+
+![Connections: This machine streaming, Claude limits read 2m ago, the Hub with 3 machines, and Refresh](../../screenshots/connections.light.png "Connections")
+
+Click the status for **Connections**, which has a row for each of:
+
+- This machine's stream.
+- Claude's limits, with how long ago they were read, or **not connected** with no session key.
+- ChatGPT's limits, while ChatGPT is tracked: **signed in through Codex** with how long ago they were read, **known from Codex's logs**, or what stops Codex reading them, which opens [Settings](settings.md#accounts).
+- The Hub, with a Hub.
+- Each warning.
+
+Under the rows, Connections says when new usage last arrived and holds **Refresh**, which reads every log again now. **Shift+R** does the same anywhere outside a text field. While a refresh runs, a mark beside the status, with its words where the window is wide enough, and the line in Connections read **Refreshing…**, then **Refreshed · +N** with the number of new requests it found, or **Up to date**. A refresh by Shift+R shows that way too, and the status keeps naming any fault. **session expired, reconnect in Settings** opens [Settings](settings.md#accounts), where you reconnect it under **Claude**.
 
 ## The Scope
 
-The Scope is the set of Memberships every report, tile and the [Popout](tray.md) count. It starts on your [Home membership](../concepts/organizations.md#home-membership), with the usage in Home's Organization whose Account isn't known. Cost and tokens add up across every Membership in the Scope. Usage limits never do: each Membership has its own, so with two or more Accounts tracked [Live](live.md#several-memberships) shows one card per Membership.
+The Scope is the set of Memberships every report, tile and the [Popout](tray.md) count. It starts on your [Home membership](../concepts/organizations.md#home-membership), with the usage in Home's Organization whose Account isn't known. Cost and tokens add up across every Membership in the Scope. Usage limits never do. Each Membership has its own, so with two or more Accounts tracked [Live](live.md#several-memberships) shows one row per Membership.
 
 How you choose it depends on what this machine tracks:
 
-| This machine tracks                      | You choose the Scope with                                     |
-| ---------------------------------------- | ------------------------------------------------------------- |
-| Two or more Accounts                     | The [Account filter](#the-account-filter) in the rail         |
-| One Account in two or more Organizations | The [Organization chip](#the-organization-chip) in the topbar |
-| One Account in one Organization          | Nothing: the Scope is that one Membership                     |
+| This machine tracks                      | You choose the Scope with                                                     |
+| ---------------------------------------- | ----------------------------------------------------------------------------- |
+| Two or more Accounts                     | The [Accounts column](#the-account-filter) in Filters                         |
+| One Account in two or more Organizations | The [Accounts column](#one-account-in-several-organizations), by Organization |
+| One Account in one Organization          | Nothing. The Scope is that one Membership, and Filters has no Accounts column |
 
 ### The Account filter
 
-While two or more [Tracked accounts](../concepts/organizations.md#accounts) are on this machine, the rail shows **Account** under the Date range. It reads what the Scope holds, as **All accounts**, an Account's label, or **Northwind Labs · Account 7b2e4d6f** for one Membership, and the line under it counts the boxes it ticks, **Account not known** included, as **2 of 4 Memberships · 1 of 2 Accounts**. Click it to open the Account menu.
+While two or more [Tracked accounts](../concepts/organizations.md#accounts) are on this machine, Filters opens with an **Accounts** column. Its head reads what the Scope holds, as **All**, an Account's label, or **Northwind Labs · Account 7b2e4d6f** for one Membership. The line at its foot counts the boxes it ticks, **Account not known** included, as **2 of 4 Memberships · 1 of 2 Accounts**.
 
-![The Account menu: Account 7b2e4d6f under Selected · 1 with Clear, then Account 3c9a1e5f under Others with Most used and Most free, each with its limit use and cost, and the footer](../../screenshots/filters-account-menu.light.png "The Account menu")
-
-Each row is a tracked Account: a box to tick, its label (and its email, when MaxPrice knows it), how much of its limits it has used, and its cost in the Date range under the other filters. Its use is its most used Membership's most used limit window; **no limits read** means none of its Memberships has a limit MaxPrice can read. The figure turns amber from 75% and red from 90%.
+Each row is a tracked Account: a box to tick, its label, its email when MaxPrice knows it, how much of its limits it has used, and its cost in the page's period under the other filters. Its use is its most used Membership's most used limit window. **no limits read** means none of its Memberships has a limit MaxPrice can read. The figure turns amber from 75%, and from 90% a red dot marks it.
 
 - **Tick an Account** to add all its Memberships to the Scope, or untick it to take them out. The chevron at its right, with a count such as **2/2** when it has several, opens its Memberships, one row per Organization, Home marked **⌂ Home**, each with its own box.
 - **only**, on any row, makes the Scope that Account or that Membership alone.
-- **Selected · N**, at the top, holds the Accounts the Scope includes. **Clear** beside it returns to every Account: the Scope then holds every tracked Membership, the menu heads its list **All accounts**, and the Selected section goes.
-- **Others** lists the rest. **Most used** ranks them with the highest use first; **Most free** with the most room left first. Accounts with no limits read come last.
-- **Search and the fold.** With more than six Accounts, a search box finds an Account by its label or email, or by one of its Organizations, which opens that Account's matching Memberships. The list then shows the top five and folds the rest under one line, as **4 more · none above 32% used**, or under **Most free** **4 more · none more than 68% free** (**· 2 with no limits read** when some have none); click it to show them all, and **Show the top 5** to fold them again.
+- **Selected · N**, at the top, holds the Accounts the Scope includes. **Clear** beside it returns to every Account. The Scope then holds every tracked Membership, the menu heads its list **All accounts**, and the Selected section goes.
+- **Others** lists the rest. **Most used** ranks them with the highest use first, and **Most free** with the most room left first. Accounts with no limits read come last.
+- **Search and the fold.** With more than six Accounts, a search box finds an Account by its label or email, or by one of its Organizations, which opens that Account's matching Memberships. The list then shows the top five and folds the rest under one line, as **4 more · none above 32% used**, or under **Most free** as **4 more · none more than 68% free**. The line adds **· 2 with no limits read** when some have none. Click it to show them all, and **Show the top 5** to fold them again.
 - **Pending accounts.** An [Account](../concepts/organizations.md#accounts) MaxPrice knows only by an email has an **@** in place of its letter and reads **Known by email only**. It is ticked and counted like any other.
-- **Account not known.** When the Date range holds usage whose Account MaxPrice can't tell, or the Scope counts such usage, a last row, **Account not known**, holds it, with one Membership per Organization, at **$0.00** where the Date range has none. The default Scope ticks the one in Home's Organization, and **All accounts** every Organization's, so nothing counts without a ticked box. Tick it to count that usage too. An Account you tick never includes it, so ticking every row is exactly **All accounts**.
+- **Account not known.** When the page's period holds usage whose Account MaxPrice can't tell, or the Scope counts such usage, a last row, **Account not known**, holds it, with one Membership per Organization, at **$0.00** where the period has none. The default Scope ticks the one in Home's Organization, and **All accounts** every Organization's, so nothing counts without a ticked box. Tick it to count that usage too. An Account you tick never includes it, so ticking every row is exactly **All accounts**.
 
-The footer counts the Accounts MaxPrice has seen but doesn't track, which the menu leaves out, or reads **Every Account seen is tracked.** **Manage Accounts ›** opens [Settings](settings.md#accounts), where you track them under **Claude**.
+The footer counts the Accounts MaxPrice has seen but doesn't track, which the column leaves out, or reads **Every Account seen is tracked.** **Manage Accounts ›** opens [Settings](settings.md#accounts), where you track them under **Claude**.
 
-The menu's costs follow the Date range and the other filters, never the Scope, so you can see what an Account would add before you tick it.
+The column's costs follow the page's period and the other filters, never the Scope, so you can see what an Account would add before you tick it.
 
-A **Provider** switch, **All** or **Claude** or another, sits above the Account filter once your Tracked accounts span two Providers. Claude is the only Provider today, so the switch doesn't show yet.
+Once your Tracked accounts span two Providers, as when you track ChatGPT beside Claude, the column lists each Provider's Accounts under its mark and name, **Claude** with an orange **C** and **ChatGPT** with a **G**. The top bar then shows the **Provider** switch: **All**, **Claude** or **ChatGPT**. Choosing one Provider narrows every report to that Provider's share of the Scope. The column then lists that Provider's Accounts alone, Limits lists its Memberships alone, and rows lose their marks. **All** puts both back. The switch is not remembered, and the app opens on **All**.
 
-### The Organization chip
+![Filters with both Providers tracked: the Accounts column with Account 7b2e4d6f and Account not known under Claude and alex@example.invalid under ChatGPT under Selected, Account 3c9a1e5f under Claude and Account user-4Bl under ChatGPT under Others, then Projects, Models with Claude's four families and ChatGPT's Astra, Sol, Terra and Luna, each led by its mark, and Machines](../../screenshots/filters-providers.light.png "Filters, both Providers")
 
-While one Account is tracked and it is in two or more [Organizations](../concepts/organizations.md), the Organization chip, beside **Find** in the topbar, chooses the Scope by Organization, as it always has. It reads the chosen Organization's label; click it to choose another.
+### One Account in several Organizations
 
-- **[Home](../concepts/organizations.md#home)**, marked **(home)**, which the chip starts on, and each other [Tracked organization](../concepts/organizations.md#tracked-and-excluded-organizations): every report, its cost, its tokens and its limits, is about that Organization.
-- **All organizations**, marked **money only**: cost and tokens add up across every Tracked organization, while [Usage limits](../concepts/usage-limits.md) stay Home's. The chip then reads **All organizations** with **limits · Northwind Labs** beside it.
+While one Account is tracked and it is in two or more [Organizations](../concepts/organizations.md), the Accounts column lists that Account with its Organizations under it, and chooses the Scope by Organization. It starts on [Home](../concepts/organizations.md#home), marked **⌂ Home**.
 
-An Organization marked **no limits** has no limits MaxPrice can read. [Whose limits a page shows](../concepts/organizations.md#whose-limits-a-page-shows) explains the split.
+- **Tick an Organization**, or choose **only** on it, and every report, its cost, its tokens and its limits, is about the Organizations ticked.
+- **Every Organization ticked** is all of them. Cost and tokens add up across every Tracked organization, while [Usage limits](../concepts/usage-limits.md) stay Home's. [Whose limits a page shows](../concepts/organizations.md#whose-limits-a-page-shows) explains the split.
+- The last ticked Organization stays ticked, since the Scope always holds one.
 
-Once you track a second Account the chip goes, and the Account filter takes its place.
+Once you track a second Account the column lists Accounts instead, as above.
 
 ### A saved selection not applied
 
-If you go back to one Account after choosing Accounts or Memberships in the Account filter, MaxPrice keeps that choice but counts the Home membership until you track a second Account again, since nothing on screen could show or undo it. The topbar says so: the Organization chip carries an info mark and its menu opens with the reason, or, with no chip, a **Saved selection not applied** note stands in its place. Picking a choice in the chip replaces the kept one.
+If you go back to one Account after choosing Accounts or Memberships in the Account filter, MaxPrice keeps that choice but counts the Home membership until you track a second Account again, since nothing on screen could show or undo it. Filters says so at its top. Choosing an Organization in the column replaces the kept choice.
 
 ### Where the Scope shows
 
 The Scope applies to every page at once, and to the Popout the next time it opens. Whenever it holds more than one Membership:
 
-- while it spans two or more Organizations, Projects gains an **Organizations** column;
-- with two or more Accounts tracked, Live splits its Today and This week tiles by Account or by Organization, and shows a limit card per Membership on a row of their own ([Live](live.md#several-memberships)); and the Popout a row per Membership, and the tray icon the most used one's limit ([Tray](tray.md#the-figure-with-several-memberships)). With one Account, Live's tiles, the Popout and the tray icon's figure stay as they are;
-- on Windows, the tray icon's tooltip says what today's cost adds up: **(all accounts)**, **(all organizations)** or, for any other set, **(3 memberships)** ([Tray](tray.md#the-tray-icon)).
+- While it spans two or more Organizations, Projects gains an **Organizations** column.
+- With two or more Accounts tracked, Live's Today tile can split the day by Account or by Organization, and [Limits](live.md#several-memberships) shows a row per Membership, most used first. The Popout shows the most used one's limit with a row for each of the next three, and the [tray icon](tray.md#the-figure-with-several-memberships) the most used one's limit. With one Account, Live's Today and Limits, the Popout and the tray icon's figure stay as they are.
+- On Windows, the tray icon's [tooltip](tray.md#the-tray-icon) says what today's cost adds up: **(all accounts)**, **(all organizations)** or, for any other set, **(3 memberships)**.
 
 ## Which filter applies where
 
-Not every filter narrows every part of every page. A Usage limit covers all your work, so nothing that measures one takes the Project filter, and the tiles on Live keep their own periods.
+Not every filter narrows every part of every page. A Usage limit covers all your work, so nothing that measures one takes the Project filter, and each page keeps its own period.
 
-| Where                                       | Date range                          | Project | Model                 | Machine               | Scope                                                                      |
-| ------------------------------------------- | ----------------------------------- | ------- | --------------------- | --------------------- | -------------------------------------------------------------------------- |
-| Live: **Today**                             | No: always today                    | Yes     | Yes                   | Yes                   | Yes                                                                        |
-| Live: **This week**                         | No: always this week                | Yes     | Yes                   | Yes                   | Yes                                                                        |
-| Live: the limit card                        | No                                  | No      | No                    | No                    | One Organization; with two or more Accounts tracked, a card per Membership |
-| Live: the cost chart                        | No: it follows its span             | Yes     | Yes                   | Yes                   | Yes                                                                        |
-| Live: **Top sessions** and **Top projects** | Yes                                 | Yes     | Yes                   | Yes                   | Yes                                                                        |
-| Session detail                              | No                                  | No      | Yes, except from Find | Yes, except from Find | Yes, except from Find                                                      |
-| Projects                                    | Yes                                 | Yes     | Yes                   | Yes                   | Yes                                                                        |
-| Projects: **Cost · last 30 days**           | No: always the last 30 days         | Yes     | Yes                   | No                    | Yes                                                                        |
-| Projects: a project's sessions              | Yes, by each session's last request | Yes     | Yes                   | Yes                   | Yes                                                                        |
-| The Popout                                  | No                                  | No      | No                    | No                    | Yes; its limits are one Organization's, or a row per Membership            |
-| Find                                        | Yes                                 | No      | No                    | No                    | No: every tracked Membership                                               |
+| Where                          | Period                                                       | Project | Model                 | Machine               | Scope                                                                                      |
+| ------------------------------ | ------------------------------------------------------------ | ------- | --------------------- | --------------------- | ------------------------------------------------------------------------------------------ |
+| Live: **Today**                | Always today                                                 | Yes     | Yes                   | Yes                   | Yes                                                                                        |
+| Live: **Limits**               | What claude.ai reports                                       | No      | No                    | No                    | One Organization; with two or more Accounts tracked, a row per Membership                  |
+| Live: the chart                | Its span                                                     | Yes     | Yes                   | Yes                   | Yes                                                                                        |
+| Live: **Where it went**        | The span in whole days: today, this week or the last 30 days | Yes     | Yes                   | Yes                   | Yes                                                                                        |
+| Session detail                 | The whole session                                            | No      | Yes, except from Find | Yes, except from Find | Yes, except from Find                                                                      |
+| Projects                       | Its Date range                                               | Yes     | Yes                   | Yes                   | Yes                                                                                        |
+| Projects: **Last 30 days**     | Always the last 30 days                                      | Yes     | Yes                   | No                    | Yes                                                                                        |
+| Projects: a project's sessions | Its Date range, by each session's last request               | Yes     | Yes                   | Yes                   | Yes                                                                                        |
+| The Popout                     | Today, and its limits                                        | No      | No                    | No                    | Yes; its limits are one Organization's, or the most used Membership's and the next three's |
+| Find                           | All time                                                     | No      | No                    | No                    | No: every tracked Membership                                                               |
 
-In the Scope column, "one Organization" is the Organization whose limits a surface shows with one Account tracked: the Scope's, or Home's when the Scope spans two or more ([whose limits](../concepts/organizations.md#whose-limits-a-page-shows)); "a card" and "a row per Membership" apply with two or more tracked and a Scope of two or more Memberships. The limit card shows what claude.ai reports, so no filter narrows it. The Machine column applies only where the Machine filter shows.
+In the Scope column, "one Organization" is the Organization [whose limits a page shows](../concepts/organizations.md#whose-limits-a-page-shows) with one Account tracked: the Scope's, or Home's when the Scope spans two or more. "A row per Membership" applies with two or more Accounts tracked and a Scope of two or more Memberships. The Machine column applies only where the Machine filter shows.
 
-Muting a series in the [cost chart's legend](live.md#the-legend) is not a filter: it changes that chart alone.
+Muting a series in the [chart's legend](live.md#the-legend) is not a filter. It changes that chart alone.

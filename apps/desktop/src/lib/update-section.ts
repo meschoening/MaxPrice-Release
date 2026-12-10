@@ -11,8 +11,8 @@
 // status line that already said "You're up to date". Nothing discloses, nothing
 // opens, and the section never grows past one line plus a hairline. The three
 // rejected alternatives were the hub's two-step inset (map #143), folding the
-// whole feature into the App info pairs, and escalating into the UpdateGate
-// dialog.
+// whole feature into the App info pairs, and escalating into the update
+// dialog that preceded the top bar's Update button (ADR-0166 §8).
 //
 // One rule from the hub's card (`update-card.ts`) is deliberately NOT carried
 // over: there, the button always says the action and the row always says the

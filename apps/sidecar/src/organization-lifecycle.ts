@@ -1,3 +1,5 @@
+import type { Provider } from "@maxprice/shared";
+
 // The live driver of an Organization settings edit (#276, extending #277's D8).
 // Extracted from main() (now `bootSidecar`) — like `wireIdentityProbe` — so
 // every verdict is drivable by a test holding a real fleet and a real store,
@@ -128,7 +130,55 @@ export type OrganizationSettingsChange = {
   // only the dormant set queues a change whose two tracked sides are equal.
   previousDormant: ReadonlySet<string>;
   nextDormant: ReadonlySet<string>;
+  // #827 (ADR-0153 §1, §3): the resolved Tracked providers either side, the
+  // admission's outermost level. Narrowing them is a repair. Widening them
+  // asks nothing of this driver beyond the marker's rekey: the Codex feed's
+  // own settings step rebuilds for it (codex-boot.ts), which is how a
+  // Provider tracked again re-reads its logs. Every change that is not a
+  // settings edit carries them unchanged.
+  previousProviders: readonly Provider[];
+  nextProviders: readonly Provider[];
+  // #827: OpenAI's resolved sets either side (`codex.scopeSets()`), empty
+  // while ChatGPT is excluded or has no Home membership. Claude's sets are
+  // null on a machine with no Claude Home, so only these see a ChatGPT
+  // Account or workspace excluded there. Narrowing either is a repair;
+  // widening either is the Codex feed's rebuild, as tracking a Provider is.
+  previousOpenai: OpenaiSets;
+  nextOpenai: OpenaiSets;
 };
+
+// OpenAI's resolved sets: the workspaces and the ChatGPT Accounts its rows are
+// admitted under.
+export type OpenaiSets = {
+  organizations: ReadonlySet<string>;
+  accounts: ReadonlySet<string>;
+};
+
+// OpenAI's sets while ChatGPT is excluded or has no Home membership.
+export const NO_OPENAI_SETS: OpenaiSets = { organizations: new Set(), accounts: new Set() };
+
+function sameOpenai(a: OpenaiSets, b: OpenaiSets): boolean {
+  return (
+    trackedSetsEqual(a.organizations, b.organizations) && trackedSetsEqual(a.accounts, b.accounts)
+  );
+}
+
+// Whether some workspace or ChatGPT Account `previous` admits `next` does not.
+function openaiNarrowed(previous: OpenaiSets, next: OpenaiSets): boolean {
+  for (const id of previous.organizations) if (!next.organizations.has(id)) return true;
+  for (const id of previous.accounts) if (!next.accounts.has(id)) return true;
+  return false;
+}
+
+// Whether every Provider `previous` tracks is still tracked in `next`.
+function providersKept(previous: readonly Provider[], next: readonly Provider[]): boolean {
+  return previous.every((provider) => next.includes(provider));
+}
+
+// The same Providers on both sides, in any order.
+function sameProviders(a: readonly Provider[], b: readonly Provider[]): boolean {
+  return providersKept(a, b) && providersKept(b, a);
+}
 
 export type OrganizationSettingsDriverDeps = {
   // Synchronous arrival fence: an excluded in-flight read cannot append while a walk queues.
@@ -171,6 +221,11 @@ export type OrganizationSettingsDriverDeps = {
   // (#631). Read beside the other two, so a change overtaken by a later
   // Account edit or pair change skips its repair too.
   trackedAccountsNow: () => ReadonlySet<string> | null;
+  // The resolved Tracked providers RIGHT NOW — bootSidecar()'s
+  // `trackedProvidersNow` (#827), read beside the other three.
+  trackedProvidersNow: () => readonly Provider[];
+  // OpenAI's resolved sets RIGHT NOW — `codex.scopeSets()` (#827).
+  openaiSetsNow: () => OpenaiSets;
 };
 
 // The verdict over the whole admission (#311, #631): both tracked levels, the
@@ -182,7 +237,11 @@ export type OrganizationSettingsDriverDeps = {
 // (ADR-0136 §3's two conjunctive levels) is a scoped repair. Only a newly
 // tracked Organization is marked re-ingesting (`added`), since the roster
 // marks Organizations; a widened Account set, a dormant-only shrink and an
-// additive re-resolve are additive with nothing to mark.
+// additive re-resolve are additive with nothing to mark. Since #827 the
+// Providers are the outermost level: excluding one is restrictive whatever
+// the inner levels did, and tracking one adds nothing here (see
+// `OrganizationSettingsChange.nextProviders`). OpenAI's own sets are judged
+// the same way: narrowing them is restrictive, widening them adds nothing.
 export function classifyAdmissionChange(
   change: Pick<
     OrganizationSettingsChange,
@@ -193,8 +252,18 @@ export function classifyAdmissionChange(
     | "previousDormant"
     | "nextDormant"
     | "reresolved"
+    | "previousProviders"
+    | "nextProviders"
+    | "previousOpenai"
+    | "nextOpenai"
   >,
 ): TrackedChange {
+  if (
+    !providersKept(change.previousProviders, change.nextProviders) ||
+    openaiNarrowed(change.previousOpenai, change.nextOpenai)
+  ) {
+    return { kind: "restrictive" };
+  }
   const tracked = classifyTrackedChange(change.previousTracked, change.nextTracked);
   if (tracked.kind === "restrictive") return tracked;
   const accounts = classifyTrackedChange(
@@ -228,6 +297,8 @@ export function dormantChange(opts: {
   homeAccount: string | null;
   tracked: ReadonlySet<string> | null;
   trackedAccounts: ReadonlySet<string> | null;
+  providers: readonly Provider[];
+  openai: OpenaiSets;
   previousDormant: ReadonlySet<string>;
   nextDormant: ReadonlySet<string>;
 }): OrganizationSettingsChange | null {
@@ -243,6 +314,10 @@ export function dormantChange(opts: {
     previousDormant: opts.previousDormant,
     nextDormant: opts.nextDormant,
     reresolved: "none",
+    previousProviders: opts.providers,
+    nextProviders: opts.providers,
+    previousOpenai: opts.openai,
+    nextOpenai: opts.openai,
   };
 }
 
@@ -260,6 +335,8 @@ export function pairChange(opts: {
   tracked: ReadonlySet<string> | null;
   previousTrackedAccounts: ReadonlySet<string> | null;
   nextTrackedAccounts: ReadonlySet<string> | null;
+  providers: readonly Provider[];
+  openai: OpenaiSets;
   previousDormant: ReadonlySet<string>;
   nextDormant: ReadonlySet<string>;
   moves: readonly { from: string; to: string }[];
@@ -290,6 +367,10 @@ export function pairChange(opts: {
     previousDormant: opts.previousDormant,
     nextDormant: opts.nextDormant,
     reresolved: moved.length === 0 ? "none" : leaves ? "restrictive" : "additive",
+    previousProviders: opts.providers,
+    nextProviders: opts.providers,
+    previousOpenai: opts.openai,
+    nextOpenai: opts.openai,
   };
 }
 
@@ -354,6 +435,16 @@ export type OrganizationSettingsDriver = {
  * Accounts (`pairChange`) is restrictive when some moved row leaves the
  * tracked Account set and additive otherwise. The repair's marker is keyed by
  * both levels, and the skip below checks all three live cells.
+ *
+ * Since #827 the Tracked providers are a third, outermost level (ADR-0153
+ * §1): excluding a Provider is restrictive, a rebuild and then the repair
+ * whose Provider half forgets this machine's rows of it, and the skip checks
+ * a fourth live cell. Tracking one is not this driver's walk: the Codex feed's
+ * settings step rebuilds for it (codex-boot.ts), so a "same" verdict whose
+ * Providers widened only rekeys the marker (`resetRepair`). OpenAI's own
+ * resolved sets are judged beside them, and checked as a fifth cell, because
+ * on a machine with no Claude Home Claude's sets are null and cannot see a
+ * ChatGPT Account or workspace excluded.
  *
  * A Home change installs its Home into the presumption on EVERY verdict, ahead
  * of the work: a rebuild that kept the preceding Home would go on presuming
@@ -446,6 +537,17 @@ async function applyChange(
         deps.invalidateReports();
         pokeRoster(deps);
       }
+      // #827: a Provider tracked again rekeys the marker here, since nothing
+      // else in this verdict runs the repair. Without it, a Provider excluded,
+      // tracked and excluded again before any other run would meet the done
+      // Provider half its first exclusion wrote, and forget nothing. The
+      // Codex feed's settings step rebuilds the engine for it. So do OpenAI's
+      // sets widened, for the same reason.
+      if (
+        !sameProviders(opts.previousProviders, opts.nextProviders) ||
+        !sameOpenai(opts.previousOpenai, opts.nextOpenai)
+      )
+        await deps.resetRepair();
       return;
     }
     // Marked BEFORE the walk and ended in `finally`, so a rejecting rebuild can
@@ -469,7 +571,9 @@ async function applyChange(
     if (
       !trackedSetsEqual(deps.trackedNow(), opts.nextTracked) ||
       !trackedSetsEqual(deps.trackedAccountsNow(), opts.nextTrackedAccounts) ||
-      !trackedSetsEqual(deps.dormantNow(), opts.nextDormant)
+      !trackedSetsEqual(deps.dormantNow(), opts.nextDormant) ||
+      !sameProviders(deps.trackedProvidersNow(), opts.nextProviders) ||
+      !sameOpenai(deps.openaiSetsNow(), opts.nextOpenai)
     ) {
       await deps.resetRepair();
       return;

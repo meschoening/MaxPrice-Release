@@ -80,8 +80,9 @@ export function isoFromYmd(ymd: string): string {
 }
 
 // The `all` date-range preset resolves to NO bounds at all (ADR-0068), so the
-// rail's readout has no window to render. This derives a display-only range
-// from the data itself, so that preset reads in the same shape as every other.
+// rail's readout (retired, ADR-0162) has no window to render. This derives a
+// display-only range from the data itself, so that preset reads in the same
+// shape as every other.
 //
 // The start is the earliest `firstActivity` — the one field a ProjectRow scopes
 // to all history rather than to the window (ADR-0068), and so exactly the
@@ -146,11 +147,11 @@ export function msSinceLocalMidnight(now: number, tz?: string): number {
   return msSinceMidnightOf(tzClockParts(now, tz));
 }
 
-export type DateRangePreset = "24h" | "week" | "30d" | "90d" | "all";
+export type DateRangePreset = "today" | "week" | "30d" | "90d" | "all";
 
 // Ranges are inclusive on both ends.
-// 24h covers today + yesterday; a ROLLING `week` covers today + 6 prior days
-// (7 total).
+// `today` is the calendar day (ADR-0159 §3, which retired `24h`'s today +
+// yesterday); a ROLLING `week` covers today + 6 prior days (7 total).
 // `tz` (the configured Timezone setting) makes the window edges line up with
 // the engine's tz-aware day bucketing; omitted = the host zone (f8).
 //
@@ -184,8 +185,8 @@ export function resolveDateRange(
 ): { since?: string; until?: string } {
   const until = ymdShift(0, tz);
   switch (preset) {
-    case "24h":
-      return { since: ymdShift(-1, tz), until };
+    case "today":
+      return { since: until, until };
     case "week":
       if (week?.kind === "anchored") return { since: new Date(week.startMs).toISOString() };
       return { since: ymdShift(-6, tz), until };

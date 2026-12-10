@@ -82,7 +82,7 @@ const NO_ACCOUNTS = {
 };
 
 // Set equality by value; `null` (nothing excluded) equals only `null`.
-function sameSet(a: ReadonlySet<string> | null, b: ReadonlySet<string> | null): boolean {
+export function sameSet(a: ReadonlySet<string> | null, b: ReadonlySet<string> | null): boolean {
   if (a === null || b === null) return a === b;
   if (a.size !== b.size) return false;
   for (const key of a) if (!b.has(key)) return false;

@@ -1,91 +1,217 @@
 import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Check, ChevronDown } from "lucide-react";
-import { deriveProjectName, deriveProjectPath } from "@maxprice/shared";
+import { Link } from "react-router-dom";
+import { AlertTriangle, Check, ChevronDown } from "lucide-react";
+import { DEFAULT_CLAUDE_PATHS, isoFromYmd, ymdShift } from "@maxprice/shared";
 import { useFilters, type ChartStyle, type Metric, type Span } from "@/state/filters";
-import { useLiveData } from "@/state/use-live-data";
-import { useTimeDisplay } from "@/state/use-settings";
+import { useLiveData, type LiveData } from "@/state/use-live-data";
+import { useLiveListPeriod } from "@/state/use-page-period";
+import { useSettings, useTimeDisplay } from "@/state/use-settings";
 import { useWeekWindow } from "@/state/use-week";
 import { useMachineAxis } from "@/state/use-machine-axis";
-import { AXIS_LABELS, GROUP_BY_AXES, selectionLabel, type GroupByAxis } from "@/lib/group-by";
+import { useNoWeeklyLimit } from "@/state/use-no-weekly-limit";
+import { useLiveThreeColumns } from "@/state/use-arrangement";
+import {
+  AXIS_LABELS,
+  GROUP_BY_AXES,
+  offeredAxes,
+  selectionLabel,
+  type GroupByAxis,
+} from "@/lib/group-by";
+import { spansProviders } from "@/lib/provider-scope-view";
 import { useCorpusEmpty } from "@/state/use-corpus-empty";
 import { useBootPaintPublisher } from "@/lib/boot-paint";
-import { EmptyState } from "@/components/EmptyState";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { OptBox } from "@/components/ui/menu-marks";
 import { TodayTile } from "@/components/today-tile";
-import { ThisWeekTile } from "@/components/this-week-tile";
 import { LimitAreaView } from "@/components/limit-area";
+import { LiveLists } from "@/components/live-lists";
+import { CostChartCard } from "@/components/cost-chart-card";
+import { UnpricedChip } from "@/components/unpriced-chip";
 import { useLimitArea } from "@/state/use-limit-area";
 import { useNowTick } from "@/state/use-now-tick";
 import { useOrganizationLabels } from "@/state/use-organizations";
 import { useScopeMemberships } from "@/state/use-scope-memberships";
-import type { SplitInput } from "@/lib/money-split";
-import { CostChartCard } from "@/components/cost-chart-card";
-import { ListRow } from "@/components/list-row";
-import { useFlipList } from "@/state/use-flip-list";
-import { cn } from "@/lib/utils";
+import {
+  machineDays,
+  machineParts,
+  membershipParts,
+  modelParts,
+  offeredHalves,
+  providerParts,
+  resolveHalf,
+  tokenParts,
+  type SplitPart,
+} from "@/lib/today-split";
+import { SETTINGS_ACCOUNTS_ANCHOR } from "@/lib/connect-flow";
+import { SETTINGS_SECTIONS, settingsSectionId } from "@/lib/settings-sections";
+import { weekEyebrowTag, weekSubLine } from "@/lib/week-copy";
+import { figureText } from "@/lib/chart-readout";
+import { capitalized, cn } from "@/lib/utils";
 
-// `today` was `24h` (a rolling last-24h window) until ADR-0020 made it the
-// local calendar day. No tab took the retired `block` span's place
-// (ADR-0142 §2).
-const SPAN_TABS: readonly Span[] = ["15m", "1h", "today", "week", "30d"];
-
-// The display label per span — `today` and `week` differ from their ids only
-// by capitalization. The `today` label is honest about being the
-// calendar day rather than a fixed duration (ADR-0020); `week` replaced `7d`
-// and follows the Week setting, so it names the concept, not a duration
-// (ADR-0083).
-const SPAN_LABELS: Partial<Record<Span, string>> = {
-  today: "Today",
-  week: "Week",
-};
-
-// The chart card itself — the span × axes → data-source resolution and the
-// compose step — lives in
-// `@/components/cost-chart-card` over `useChartSource` (the one data-source
-// seam; architecture review 2026-07-18, candidate 1).
-
-// The group-by dropdown's per-axis item labels come from `AXIS_LABELS` (ADR-0033
-// — the selection is a SET of axes; the trigger label for any selection comes
-// from selectionLabel). Both live in `@/lib/group-by` as the single source.
-
-// Chart style — how the same per-bucket data is drawn. `bars` is today's
-// per-bucket view; `cumulative` / `trend` are client-side line transforms.
-const CHART_STYLE_OPTIONS: Array<{ value: ChartStyle; label: string }> = [
-  { value: "bars", label: "Bars" },
-  { value: "cumulative", label: "Cumulative" },
-  { value: "trend", label: "Trend" },
+// The Span's five segments and the fixed title each gives the chart (ADR-0165
+// §4). `today` is the local calendar day (ADR-0020); `week` follows the Week
+// setting (ADR-0083).
+const SPANS: ReadonlyArray<{ span: Span; short: string; title: string }> = [
+  { span: "15m", short: "15m", title: "Last 15 minutes" },
+  { span: "1h", short: "1h", title: "Last hour" },
+  { span: "today", short: "Today", title: "Today" },
+  { span: "week", short: "Week", title: "This week" },
+  { span: "30d", short: "30d", title: "Last 30 days" },
 ];
 
-export function LivePage() {
+const METRICS: ReadonlyArray<{ value: Metric; label: string }> = [
+  { value: "cost", label: "Cost" },
+  { value: "tokens", label: "Tokens" },
+];
+
+const CHART_STYLES: ReadonlyArray<{ value: ChartStyle; label: string }> = [
+  { value: "cumulative", label: "Cumulative" },
+  { value: "bars", label: "Bars" },
+];
+
+// Live (ADR-0165): the Today tile, Limits, the chart and the lists, each in a
+// Container, in that order at every size. Its Arrangement follows the content
+// column (§1): one column, Today beside Limits from 860px, and three columns,
+// the lists beside the rest, from 1400px. Live has no title: the top bar's
+// navigation names it (ADR-0162 §2).
+export function LivePage(): React.ReactElement {
   const data = useLiveData();
-
-  // First-launch empty state: the engine holds no usage data at all. Distinct
-  // from a filtered-out date range — that keeps the normal tiles / chart /
-  // rails, each with its own inline "No … in this range." text. The page
-  // title, subtitle (the ADR-0041 fleet/seed line), and the streaming badge
-  // live in the pill topbar now (the T5/T6 rule), so they stay visible in
-  // every branch.
+  // First run (§6): the engine holds no usage at all. The page keeps its
+  // shape: Today reads $0.00, Limits reads what it can, the chart's Container
+  // holds three steps, and the lists are absent.
   const corpusEmpty = useCorpusEmpty();
-
-  // The boot gate's tiles/rails publisher (ADR-0066). The empty branch mounts no
-  // CostChartCard, so it must publish ready EXPLICITLY — a chart publisher that
-  // simply never registers would stall the gate to its ceiling, making a
-  // genuinely empty first launch the slowest boot in the app.
+  // The boot gate's body publisher (ADR-0066). The first run mounts no
+  // CostChartCard, so it publishes ready EXPLICITLY — a chart publisher that
+  // never registers would stall the gate to its ceiling.
   useBootPaintPublisher("live:body", corpusEmpty || !data.isPending);
-
+  const wide = useLiveThreeColumns();
   return (
-    <div className="flex flex-col gap-[18px]">
-      {corpusEmpty ? <EmptyState /> : <LiveContent data={data} />}
+    <div className={cn("live", corpusEmpty && "first-run")}>
+      <LiveToday data={data} />
+      <LiveLimits />
+      {corpusEmpty ? (
+        // The chart's Container keeps its header, at $0.00, over the steps.
+        <section className="panel live-chart" aria-label="Usage over time">
+          <LiveChartHead total={0} models={[]} />
+          <FirstRun />
+        </section>
+      ) : (
+        <LiveChart />
+      )}
+      {corpusEmpty ? null : <LiveListsBlock data={data} wide={wide} />}
     </div>
   );
 }
 
-// The Live body — hero tiles, cost chart, top sessions / projects rails. Split
-// out of `LivePage` so the first-launch empty state can replace the whole body
-// while the page header (and its streaming badge) stays put.
-function LiveContent({ data }: { data: ReturnType<typeof useLiveData> }): React.ReactElement {
-  const navigate = useNavigate();
+// The Today tile and the parts of its chosen lower half.
+function LiveToday({ data }: { data: LiveData }): React.ReactElement {
+  const chosen = useFilters((s) => s.todayHalf);
+  const setHalf = useFilters((s) => s.setTodayHalf);
+  const { accounts } = useScopeMemberships();
+  const organizationLabels = useOrganizationLabels();
+  const machineAxis = useMachineAxis();
+  const row = data.todayRow;
+  const total = row?.totalCost ?? 0;
+
+  // The Accounts half: the day by Membership, cents apportioned to the tile.
+  const accountsSplit = useMemo(
+    () =>
+      membershipParts(data.todaySplitRows, total, {
+        rule: data.splitRule,
+        accounts: accounts ?? [],
+        organizationLabels,
+      }),
+    [data.splitRule, data.todaySplitRows, total, accounts, organizationLabels],
+  );
+  // The Machines half: the day per machine, folded through the directory.
+  const machinesSplit = useMemo(
+    () =>
+      data.todayMachines === undefined
+        ? []
+        : machineParts(
+            total,
+            machineDays(data.todayMachines, machineAxis.directory, machineAxis.folded),
+          ),
+    [data.todayMachines, total, machineAxis.directory, machineAxis.folded],
+  );
+
+  // The Providers half: the day per Provider, while the Scope spans both
+  // (ADR-0168 §6), cents apportioned to the tile.
+  const providersSplit = useMemo(
+    () => (data.spansProviders ? providerParts(total, data.todayByProvider) : []),
+    [data.spansProviders, data.todayByProvider, total],
+  );
+
+  // A half with one part is not offered (ADR-0165 §2); Providers is offered
+  // while the Scope spans both Providers, whatever today holds.
+  const offered = offeredHalves({
+    accounts: accountsSplit.length,
+    machines: machinesSplit.length,
+    providers: data.spansProviders,
+  });
+  const half = resolveHalf(chosen, offered);
+  const parts: SplitPart[] =
+    half === "accounts"
+      ? accountsSplit
+      : half === "machines"
+        ? machinesSplit
+        : half === "providers"
+          ? providersSplit
+          : half === "models"
+            ? modelParts(row)
+            : tokenParts(row);
+  return <TodayTile row={row} offered={offered} half={half} onHalf={setHalf} parts={parts} />;
+}
+
+function LiveLimits(): React.ReactElement {
+  const nowMs = useNowTick(60_000);
+  const area = useLimitArea(nowMs);
+  const display = useTimeDisplay();
+  return <LimitAreaView area={area} nowMs={nowMs} display={display} />;
+}
+
+// The chart's Container (§4): its header, the plot, and the legend that reads
+// it out.
+function LiveChart(): React.ReactElement {
+  const span = useFilters((s) => s.span);
+  const metric = useFilters((s) => s.metric);
+  const groupByAxes = useFilters((s) => s.groupByAxes);
+  const chartStyle = useFilters((s) => s.chartStyle);
+  const ghostOverlay = useFilters((s) => s.ghostOverlay);
+  const setGhostOverlay = useFilters((s) => s.setGhostOverlay);
+  const logScale = useFilters((s) => s.logScale);
+  const setLogScale = useFilters((s) => s.setLogScale);
+  // ADR-0041 (M6): the machine axis is gated behind "replica on AND hub
+  // configured", and the provider axis (#801) on the Scope spanning both
+  // Providers with the switch on All. `effAxes` drops a gated axis from the
+  // drawn selection WITHOUT touching the persisted store value.
+  const effAxes = useEffectiveAxes(groupByAxes).effAxes;
+  return (
+    <section className="panel live-chart" aria-label="Usage over time">
+      <CostChartCard
+        span={span}
+        metric={metric}
+        axes={effAxes}
+        chartStyle={chartStyle}
+        ghostOverlay={ghostOverlay}
+        onToggleGhost={() => setGhostOverlay(!ghostOverlay)}
+        logScale={logScale}
+        onToggleLogScale={() => setLogScale(!logScale)}
+        renderHead={({ total, models }) => <LiveChartHead total={total} models={models} />}
+      />
+    </section>
+  );
+}
+
+// The chart's header (§4): the Span's name as a fixed title over its total,
+// and every control in view beside them. The first run keeps it too (§6).
+function LiveChartHead({
+  total,
+  models,
+}: {
+  total: number | null;
+  models: readonly string[];
+}): React.ReactElement {
   const span = useFilters((s) => s.span);
   const setSpan = useFilters((s) => s.setSpan);
   const metric = useFilters((s) => s.metric);
@@ -94,172 +220,128 @@ function LiveContent({ data }: { data: ReturnType<typeof useLiveData> }): React.
   const setGroupByAxes = useFilters((s) => s.setGroupByAxes);
   const chartStyle = useFilters((s) => s.chartStyle);
   const setChartStyle = useFilters((s) => s.setChartStyle);
-  const ghostOverlay = useFilters((s) => s.ghostOverlay);
-  const setGhostOverlay = useFilters((s) => s.setGhostOverlay);
-  const logScale = useFilters((s) => s.logScale);
-  const setLogScale = useFilters((s) => s.setLogScale);
-  // ADR-0041 (M6): the machine axis is gated behind "replica on AND hub
-  // configured". `effAxes` drops `machine` from the drawn selection while gated
-  // off WITHOUT touching the persisted store value; the group-by dropdown hides
-  // the `machine` item for the same reason. Both the trigger label and the drawn
-  // chart read `effAxes`, so a persisted-but-gated-off machine selection never
-  // shows a stale "by machine" label over a flat chart.
-  const machineAxis = useMachineAxis();
-  const effAxes = machineAxis.effectiveAxes(groupByAxes);
-  const visibleAxes = GROUP_BY_AXES.filter((axis) => axis !== "machine" || machineAxis.enabled);
-
-  // FLIP glides (motion contract, ADR-0088): keyed rail rows slide to their new slot
-  // when the cost order changes; the dep is the order itself.
-  const sessionFlip = useFlipList(data.topSessions.map((s) => s.sessionId).join("|"));
-  const projectFlip = useFlipList(data.topProjects.map((p) => p.slug).join("|"));
-  // ADR-0083: the This-week tile follows the Week setting.
-  const week = useWeekWindow();
-  const display = useTimeDisplay();
-
-  // #637, ADR-0142 §2: the Scope's Memberships decide the money tiles' split
-  // bars (D6) and the limit area (D7). One Membership gets one limit card
-  // between Today and This week; two or more put the cards, or the board, on
-  // a row of their own. Either way the weekly meter is the cards'.
-  const nowMs = useNowTick(60_000);
-  const area = useLimitArea(nowMs);
-  const { accounts } = useScopeMemberships();
-  const organizationLabels = useOrganizationLabels();
-  const many = area.kind !== "single";
-  const splits = useMemo(() => {
-    const rule = data.splitRule;
-    if (rule === "none") return { today: undefined, week: undefined };
-    const base = { rule, accounts: accounts ?? [], organizationLabels };
-    const today: SplitInput = { ...base, rows: data.todaySplitRows };
-    const week: SplitInput = { ...base, rows: data.weekSplitRows };
-    return { today, week };
-  }, [data.splitRule, data.todaySplitRows, data.weekSplitRows, accounts, organizationLabels]);
-
+  // The Group menu hides a gated-off `machine` (ADR-0041) or `provider`
+  // (#801) item.
+  const { effAxes, visibleAxes } = useEffectiveAxes(groupByAxes);
+  const title = SPANS.find((s) => s.span === span)?.title ?? "";
   return (
-    <>
-      <section className={cn("tiles", many && "tiles-many")} aria-label="Usage summary">
-        <TodayTile row={data.todayRow} yesterday={data.yesterdayRow} split={splits.today} />
-        <LimitAreaView area={area} nowMs={nowMs} />
-        <ThisWeekTile
-          rows={data.weekRows}
-          prevRows={data.prevWeekRows}
-          rollingStart={data.rollingWeekStart}
-          week={week}
-          display={display}
-          split={splits.week}
-        />
-      </section>
-
-      <section className="panel chart-card" aria-label="Cost over time">
-        <div className="chart-head">
-          <div className="chart-controls">
-            <MetricToggle value={metric} onChange={setMetric} />
-            <ChartStyleToggle value={chartStyle} onChange={setChartStyle} />
-            <GroupByLeaf
-              effAxes={effAxes}
-              groupByAxes={groupByAxes}
-              setGroupByAxes={setGroupByAxes}
-              visibleAxes={visibleAxes}
-            />
-          </div>
-          <div className="seg" role="tablist" aria-label="Span">
-            {SPAN_TABS.map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                aria-selected={tab === span}
-                onClick={() => setSpan(tab)}
-                className={cn(tab === span && "active")}
-              >
-                {SPAN_LABELS[tab] ?? tab}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <CostChartCard
-          span={span}
-          metric={metric}
-          axes={effAxes}
-          chartStyle={chartStyle}
-          ghostOverlay={ghostOverlay}
-          onToggleGhost={() => setGhostOverlay(!ghostOverlay)}
-          logScale={logScale}
-          onToggleLogScale={() => setLogScale(!logScale)}
-        />
-      </section>
-
-      <div className="rails">
-        <section className="panel rail-card" aria-label="Top sessions">
-          <div className="rail-head">
-            <h2>Top sessions</h2>
-            {/* Projects lists each project's sessions (#640). */}
-            <button type="button" onClick={() => navigate("/projects")} className="view-all">
-              View all →
-            </button>
-          </div>
-          {data.topSessions.length === 0 ? (
-            <p className="empty-msg">No sessions in this range.</p>
-          ) : (
-            <div className="flex flex-col">
-              {data.topSessions.map((s) => (
-                <ListRow
-                  key={s.sessionId}
-                  flipRef={sessionFlip(s.sessionId)}
-                  breakdowns={s.modelBreakdowns}
-                  title={s.sessionId.slice(0, 8)}
-                  meta={`${deriveProjectPath(s.path)} · ${s.lastActivity}`}
-                  cost={s.totalCost}
-                />
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="panel rail-card" aria-label="Top projects">
-          <div className="rail-head">
-            <h2>Top projects</h2>
-            <button type="button" onClick={() => navigate("/projects")} className="view-all">
-              View all →
-            </button>
-          </div>
-          {data.topProjects.length === 0 ? (
-            <p className="empty-msg">No projects in this range.</p>
-          ) : (
-            <div className="flex flex-col">
-              {data.topProjects.map((p) => {
-                const share = shareOfTotal(p.costRange, data.topProjects);
-                return (
-                  <ListRow
-                    key={p.slug}
-                    flipRef={projectFlip(p.slug)}
-                    breakdowns={p.modelBreakdowns}
-                    // Name as the identity, path in the meta line — mirroring
-                    // Top sessions above (id, then `path · date`) and the
-                    // Projects page, and keeping same-named checkouts apart.
-                    title={deriveProjectName(p.path)}
-                    meta={[deriveProjectPath(p.path), share, p.lastActivity]
-                      .filter(Boolean)
-                      .join(" · ")}
-                    cost={p.costRange}
-                  />
-                );
-              })}
-            </div>
-          )}
-        </section>
+    <div className="live-chd">
+      <div className="live-lead">
+        <h2>{title}</h2>
+        <span className="live-fig num">
+          {total === null ? "—" : figureText(total, metric)}
+          {metric === "cost" ? <UnpricedChip models={models} /> : null}
+        </span>
+        {span === "week" ? <WeekLine /> : null}
       </div>
-    </>
+      <div className="live-ctl">
+        <Segments
+          label="Span"
+          value={span}
+          options={SPANS.map((s) => ({ value: s.span, label: s.short }))}
+          onChange={setSpan}
+        />
+        <div className="live-segrow">
+          <Segments label="Measure" value={metric} options={METRICS} onChange={setMetric} />
+          <Segments
+            label="Chart style"
+            value={chartStyle}
+            options={CHART_STYLES}
+            onChange={setChartStyle}
+          />
+          <GroupMenu
+            effAxes={effAxes}
+            groupByAxes={groupByAxes}
+            setGroupByAxes={setGroupByAxes}
+            visibleAxes={visibleAxes}
+          />
+        </div>
+      </div>
+    </div>
   );
 }
 
-// The group-by chip + its floating glass leaf (ADR-0033: the selection is a
-// SET of axes). Same leaf recipe as the sidebar selects; axis clicks keep the
-// menu open for multi-toggling. There is no explicit "single series" item —
-// deselecting every axis IS the empty selection, which the trigger labels. The
-// trigger label shows the EFFECTIVE selection while the checks show the
-// persisted one (a gated-off machine axis stays checked but unlabeled).
-function GroupByLeaf({
+// The chart's drawn axes and the Group menu's items: `machine` while the
+// machine axis is on (ADR-0041), `provider` while the Scope's Memberships span
+// both Providers, which they do only with the Provider switch on All: the
+// Today tile's Providers half's condition (#801, ADR-0168 §6).
+function useEffectiveAxes(groupByAxes: GroupByAxis[]): {
+  effAxes: GroupByAxis[];
+  visibleAxes: GroupByAxis[];
+} {
+  const machineAxis = useMachineAxis();
+  const { memberships } = useScopeMemberships();
+  const offered = { providers: spansProviders(memberships) };
+  return {
+    effAxes: offeredAxes(machineAxis.effectiveAxes(groupByAxes), offered),
+    visibleAxes: offeredAxes(
+      GROUP_BY_AXES.filter((axis) => axis !== "machine" || machineAxis.enabled),
+      offered,
+    ),
+  };
+}
+
+// The Week's window under the chart's figure while the Span is Week, and the
+// warning a limit-reset Week carries when it fell back to seven days (the
+// This-week tile's, ADR-0165 Consequences).
+function WeekLine(): React.ReactElement {
+  const week = useWeekWindow();
+  const display = useTimeDisplay();
+  const { data: settings } = useSettings();
+  const noWeekly = useNoWeeklyLimit();
+  // The rolling window's first local date: today − 6 days in the Timezone.
+  const rollingStart = isoFromYmd(ymdShift(-6, settings?.timezone));
+  const tag = weekEyebrowTag(week);
+  const line = weekSubLine(week, rollingStart, display, noWeekly);
+  return (
+    <span className="live-week num">
+      {tag !== null ? `${capitalized(tag)} · ` : ""}
+      {line}
+      {week.kind === "rolling" && week.fallback && !noWeekly ? (
+        <span className="live-week-warn">
+          <AlertTriangle aria-hidden />
+          Weekly reset not read yet, so this is the last 7 days
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+// A segmented control: every value in view, the current one filled.
+function Segments<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  onChange: (v: T) => void;
+}): React.ReactElement {
+  return (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={o.value === value}
+          className={cn(o.value === value && "active")}
+          onClick={() => onChange(o.value)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// The Group button and its checklist (ADR-0033: the selection is a SET of
+// axes; two groupings draw the first as colour and the second as shade, none
+// checked is the total). Clicks keep the menu open for several at once. The
+// trigger shows the EFFECTIVE selection while the checks show the persisted
+// one (a gated-off machine axis stays checked but unlabeled).
+function GroupMenu({
   effAxes,
   groupByAxes,
   setGroupByAxes,
@@ -273,14 +355,14 @@ function GroupByLeaf({
   const [open, setOpen] = useState(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger className="chip" aria-haspopup="listbox">
+      <PopoverTrigger className="chip live-group" aria-haspopup="listbox">
         {selectionLabel(effAxes)}
         <ChevronDown className="caret" aria-hidden />
       </PopoverTrigger>
       <PopoverContent
-        align="start"
+        align="end"
         sideOffset={6}
-        className="menu w-auto min-w-[180px] gap-0 rounded-[14px] border-[var(--panel-border)] p-[5px] shadow-none ring-0"
+        className="menu w-auto min-w-[180px] gap-0 p-[5px] ring-0"
       >
         <ul
           role="listbox"
@@ -304,9 +386,7 @@ function GroupByLeaf({
                     )
                   }
                 >
-                  <span className="box" aria-hidden>
-                    <Check strokeWidth={3.5} />
-                  </span>
+                  <OptBox />
                   {AXIS_LABELS[axis]}
                 </button>
               </li>
@@ -318,52 +398,73 @@ function GroupByLeaf({
   );
 }
 
-function MetricToggle({ value, onChange }: { value: Metric; onChange: (v: Metric) => void }) {
+function LiveListsBlock({ data, wide }: { data: LiveData; wide: boolean }): React.ReactElement {
+  const period = useLiveListPeriod();
+  const { data: settings } = useSettings();
+  const nowMs = useNowTick(60_000);
   return (
-    <div className="seg" role="group" aria-label="Metric">
-      {(["cost", "tokens"] as const).map((m) => (
-        <button
-          key={m}
-          type="button"
-          onClick={() => onChange(m)}
-          aria-pressed={value === m}
-          className={cn("capitalize", value === m && "active")}
-        >
-          {m}
-        </button>
-      ))}
-    </div>
+    <LiveLists
+      sessions={data.topSessions}
+      projects={data.topProjects}
+      models={data.modelRows}
+      phrase={period.phrase}
+      wide={wide}
+      tz={settings?.timezone}
+      nowMs={nowMs}
+      marks={data.spansProviders}
+    />
   );
 }
 
-// Segmented Chart-style control — Bars / Cumulative / Trend. Mirrors
-// `MetricToggle`'s markup; labels are pre-cased so no `capitalize`.
-function ChartStyleToggle({
-  value,
-  onChange,
-}: {
-  value: ChartStyle;
-  onChange: (v: ChartStyle) => void;
-}) {
+// First run (§6): three steps where the plot will be, the first already done.
+// It names the Claude data paths as Settings holds them (`~/` and all), the
+// words the user chose them by.
+function FirstRun(): React.ReactElement {
+  const { data: settings } = useSettings();
+  const paths = (settings?.claudePaths ?? DEFAULT_CLAUDE_PATHS).join(" and ");
   return (
-    <div className="seg" role="group" aria-label="Chart style">
-      {CHART_STYLE_OPTIONS.map((opt) => (
-        <button
-          key={opt.value}
-          type="button"
-          onClick={() => onChange(opt.value)}
-          aria-pressed={value === opt.value}
-          className={cn(value === opt.value && "active")}
+    <div className="live-first">
+      <h3>No usage on this machine yet</h3>
+      <ol>
+        <li className="ok">
+          <i aria-hidden>
+            <Check strokeWidth={3} />
+          </i>
+          <span>
+            <b>MaxPrice is watching</b>
+            <small className="mono">{paths}</small>
+          </span>
+        </li>
+        <li>
+          <i aria-hidden>2</i>
+          <span>
+            <b>Run a Claude Code session</b>
+            <small>It shows up here within a second or two.</small>
+          </span>
+        </li>
+        <li>
+          <i aria-hidden>3</i>
+          <span>
+            <b>Connect an Account to see its limits</b>
+            <small>
+              In{" "}
+              <Link to={`/settings#${SETTINGS_ACCOUNTS_ANCHOR}`} className="live-link">
+                Settings, under Accounts
+              </Link>
+              .
+            </small>
+          </span>
+        </li>
+      </ol>
+      <p className="live-note">
+        Your sessions are somewhere else?{" "}
+        <Link
+          to={`/settings#${settingsSectionId(SETTINGS_SECTIONS.claudePaths)}`}
+          className="live-link"
         >
-          {opt.label}
-        </button>
-      ))}
+          Add a data path in Settings
+        </Link>
+      </p>
     </div>
   );
-}
-
-function shareOfTotal(cost: number, rows: Array<{ costRange: number }>): string {
-  const total = rows.reduce((s, r) => s + r.costRange, 0);
-  if (total === 0) return "";
-  return `${Math.round((cost / total) * 100)}% of range`;
 }

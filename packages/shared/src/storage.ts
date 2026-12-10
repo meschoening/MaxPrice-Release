@@ -118,7 +118,7 @@ export const storageReportSchema = z.object({
       // "N of M" the confirm copy needs.
       selfRows: z.number().int().nonnegative(),
       // How many distinct sessions those unbacked rows span, in FULL — the
-      // third of the three facts the typed confirm states, and what makes the
+      // third of the three facts the confirm states, and what makes the
       // sample below it legible as a sample ("…and 143 more sessions") rather
       // than as the whole list. `sampleSessions` is capped server-side
       // (UNBACKED_SAMPLE_LIMIT), so it cannot answer this itself; #133 added
@@ -133,7 +133,7 @@ export const storageReportSchema = z.object({
       ),
       // null ⇒ enabled. Non-null ⇒ rendered disabled with `detail` stated
       // inline (a control that silently vanishes reads as a bug). Guard 4 (the
-      // typed confirm) is deliberately NOT a reason here — it is the UI gate
+      // confirm's second click) is deliberately NOT a reason here — it is the UI gate
       // that `sampleSessions` and `unbackedRows` feed.
       block: z
         .object({
@@ -216,7 +216,7 @@ export type StorageCleanResponse = z.infer<typeof storageCleanResponseSchema>;
 // happen" must not arrive looking alike on a destructive action.
 // Forget's request body is a CEILING THE USER SIGNED, never the delete target.
 //
-// The typed confirm is painted from a preview — `useStorage` has a 30s
+// The confirm is painted from a preview — `useStorage` has a 30s
 // staleTime, no polling and no focus refetch, and nothing refetches while the
 // dialog is open — so the number under "Forget N rows of unbacked history?" can
 // be arbitrarily old by the time the button is pressed. The route still re-runs

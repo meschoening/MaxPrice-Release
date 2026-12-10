@@ -14,11 +14,19 @@ import {
   type DailyRow,
   type ModelFamily,
   MACHINE_FALLBACK_COLOR,
+  CLAUDE_MODEL_FAMILIES,
+  familyProvider,
+  modelFamily,
+  OPENAI_PROVIDER,
+  PROVIDER_NAMES,
+  PROVIDERS,
+  type Provider,
   type FoldedMachine,
   type MachineSeriesEntry,
 } from "@maxprice/shared";
 import { bucketFromDaily, type ChartBucket } from "@/lib/chart-bucket";
 import { projectTopN, type GroupByAxis } from "@/lib/group-by";
+import { PROVIDER_PART_COLORS } from "@/lib/today-split";
 import type { Metric } from "@/state/filters";
 
 // ADR-0033 — the compose step. Turns the selected group-by axes + the fetched
@@ -35,7 +43,7 @@ export type ComposedSeries = {
   values: number[];
   prevValues: number[] | null;
   // The series' per-axis value keys (ADR-0042) — one entry per selected axis
-  // (family / slug or OTHER_KEY / target machineId / token band); {} for the
+  // (family / slug or OTHER_KEY / target machineId / Provider / token band); {} for the
   // empty selection's total series. The mute pass drops series by these.
   parts: Partial<Record<GroupByAxis, string>>;
   // The series' token-type band, when the token-type axis is on — drives the
@@ -143,10 +151,53 @@ type AxisValue = {
   hueColor: string; // the color this value carries when its axis is the hue axis
 };
 
-function modelAxisValues(): AxisValue[] {
+function modelAxisValues(drawn: ReadonlySet<ModelFamily>): AxisValue[] {
   // Draw order (bottom→top): Haiku → … → Fable, dearest on top — same as the
   // retired by-model builders. Unknown is never charted (ADR-0021/0032).
-  return MODEL_DRAW_ORDER.map((f) => ({ key: f, label: f, hueColor: MODEL_COLORS[f] }));
+  return MODEL_DRAW_ORDER.filter((f) => drawn.has(f)).map((f) => ({
+    key: f,
+    label: f,
+    hueColor: MODEL_COLORS[f],
+  }));
+}
+
+// The families the model axis draws (#801): Claude's four always, as before,
+// and each of ChatGPT's that the window or its ghost holds, so a Claude-only
+// install's chart and legend are unchanged.
+export function drawnModelFamilies(
+  rowSets: ReadonlyArray<ReadonlyArray<{ modelBreakdowns: readonly { modelName: string }[] }>>,
+): Set<ModelFamily> {
+  const drawn = new Set<ModelFamily>(CLAUDE_MODEL_FAMILIES);
+  for (const rows of rowSets) {
+    for (const row of rows) {
+      for (const b of row.modelBreakdowns) {
+        const family = modelFamily(b.modelName);
+        if (familyProvider(family) === OPENAI_PROVIDER) drawn.add(family);
+      }
+    }
+  }
+  return drawn;
+}
+
+// The Provider axis (#801, ADR-0168 §6): Claude then ChatGPT, in the marks'
+// colours the Today tile's Providers half draws (orange for Claude, the text
+// colour for ChatGPT). Both are always values while the axis is on: it is
+// offered only while the Scope spans both Providers.
+function providerAxisValues(): AxisValue[] {
+  return PROVIDERS.map((p) => ({
+    key: p,
+    label: PROVIDER_NAMES[p],
+    hueColor: PROVIDER_PART_COLORS[p],
+  }));
+}
+
+// Whether a drawn family is a Provider's. The model axis never draws
+// `Unknown` (ADR-0021), so every family it pairs with a Provider names one;
+// a Provider's money, `Unknown` included, is the bucket's `perProvider`,
+// split by each model's raw name (`modelProvider`), so the two series hold
+// the whole total (ADR-0020) and agree with the Today tile's Providers half.
+function familyOf(family: string, provider: string): boolean {
+  return familyProvider(family as ModelFamily) === provider;
 }
 
 function tokenTypeAxisValues(): AxisValue[] {
@@ -184,6 +235,14 @@ function addBucket(into: ChartBucket, b: ChartBucket): void {
       into.perModel[f].perToken[c].tokens += b.perModel[f].perToken[c].tokens;
     }
   }
+  for (const p of PROVIDERS) {
+    into.perProvider[p].cost += b.perProvider[p].cost;
+    into.perProvider[p].tokens += b.perProvider[p].tokens;
+    for (const c of TOKEN_DRAW_ORDER) {
+      into.perProvider[p].perToken[c].cost += b.perProvider[p].perToken[c].cost;
+      into.perProvider[p].perToken[c].tokens += b.perProvider[p].perToken[c].tokens;
+    }
+  }
   for (const c of TOKEN_DRAW_ORDER) {
     into.perToken[c].cost += b.perToken[c].cost;
     into.perToken[c].tokens += b.perToken[c].tokens;
@@ -208,6 +267,20 @@ function zeroBucket(label: string): ChartBucket {
 
 export function composeSeries(input: ComposeInput): Composed {
   const { axes, metric, rows, prevRows, projectData, prevProjectData } = input;
+  // The per-group paths carry zero top-level rows, so the families drawn are
+  // read from their maps too (#801).
+  const drawn = drawnModelFamilies([
+    rows,
+    prevRows ?? [],
+    ...Object.values(projectData ?? {}).map((p) => p.rows),
+    ...Object.values(prevProjectData ?? {}).map((p) => p.rows),
+    ...[input.machineData, input.prevMachineData].flatMap((m) =>
+      Object.values(m ?? {}).flatMap((e) => [
+        e.rows,
+        ...Object.values(e.projects ?? {}).map((p) => p.rows),
+      ]),
+    ),
+  ]);
   const labels = rows.map((r) => r.date);
   const n = labels.length;
   const projectOn = axes.includes("project");
@@ -436,15 +509,22 @@ export function composeSeries(input: ComposeInput): Composed {
   const prevBuckets =
     projectOn || machineOn ? null : prevLabels && prevRows ? prevRows.map(bucketFromDaily) : null;
 
-  // Value of one combo at bucket index i, over a given bucket source.
+  // Value of one combo at bucket index i, over a given bucket source. A
+  // family names its Provider, so a Provider counts only without one: the sum
+  // of its families' slices.
   const comboValue = (
     bucket: ChartBucket | null,
     family: ModelFamily | null,
     tokenType: TokenCategory | null,
+    provider: Provider | null = null,
   ): number => {
     if (!bucket) return 0;
     if (family && tokenType) return pick(bucket.perModel[family].perToken[tokenType]);
     if (family) return pick(bucket.perModel[family]);
+    if (provider) {
+      const slice = bucket.perProvider[provider];
+      return pick(tokenType ? slice.perToken[tokenType] : slice);
+    }
     if (tokenType) return pick(bucket.perToken[tokenType]);
     return pick({ cost: bucket.totalCost, tokens: bucket.totalTokens });
   };
@@ -479,11 +559,19 @@ export function composeSeries(input: ComposeInput): Composed {
   };
 
   // --- the cross product, hue-major ------------------------------------------
-  // Axis loops in priority order: machine (if on) → model (if on) → project (if
-  // on) → token type (if on), matching GROUP_BY_AXES. The FIRST selected axis is
-  // the hue carrier, the second the ramp; further axes ride stack order.
+  // Axis loops in priority order: machine (if on) → provider (if on) → model
+  // (if on) → project (if on) → token type (if on), matching GROUP_BY_AXES. The
+  // FIRST selected axis is the hue carrier, the second the ramp; further axes
+  // ride stack order. Provider × model pairs only a Provider with its own
+  // families (#801): the other pairs are empty by definition, so they mint no
+  // series, and a model ramp under a Provider hue steps through that
+  // Provider's families alone.
   const machineVals: Array<AxisValue | null> = machineOn ? machineValues : [null];
-  const modelVals: Array<AxisValue | null> = axes.includes("model") ? modelAxisValues() : [null];
+  const providerOn = axes.includes("provider");
+  const providerVals: Array<AxisValue | null> = providerOn ? providerAxisValues() : [null];
+  const modelVals: Array<AxisValue | null> = axes.includes("model")
+    ? modelAxisValues(drawn)
+    : [null];
   const projVals: Array<AxisValue | null> = projectOn ? projectValues : [null];
   const tokenTypeVals: Array<AxisValue | null> = axes.includes("tokenType")
     ? tokenTypeAxisValues()
@@ -492,82 +580,95 @@ export function composeSeries(input: ComposeInput): Composed {
   const series: ComposedSeries[] = [];
   const rampAxis = axes[1] ?? null;
 
+  // The model values a Provider pairs with: its own families, or every one
+  // while the provider axis is off.
+  const modelValsOf = (prv: AxisValue | null): Array<AxisValue | null> =>
+    prv === null ? modelVals : modelVals.filter((m) => m === null || familyOf(m.key, prv.key));
+
   for (const mav of machineVals) {
-    for (const mv of modelVals) {
-      for (const pv of projVals) {
-        for (const tv of tokenTypeVals) {
-          const parts = [mav, mv, pv, tv].filter((p): p is AxisValue => p !== null);
-          if (parts.length === 0) {
-            // Empty selection — single un-split totals series, brand-colored.
-            series.push({
-              id: "total",
-              label: "Total",
-              color: null,
-              values: buckets.map((b) => comboValue(b, null, null)),
-              prevValues: prevBuckets ? prevBuckets.map((b) => comboValue(b, null, null)) : null,
-              parts: {},
+    for (const prv of providerVals) {
+      for (const mv of modelValsOf(prv)) {
+        for (const pv of projVals) {
+          for (const tv of tokenTypeVals) {
+            const parts = [mav, prv, mv, pv, tv].filter((p): p is AxisValue => p !== null);
+            if (parts.length === 0) {
+              // Empty selection — single un-split totals series, brand-colored.
+              series.push({
+                id: "total",
+                label: "Total",
+                color: null,
+                values: buckets.map((b) => comboValue(b, null, null)),
+                prevValues: prevBuckets ? prevBuckets.map((b) => comboValue(b, null, null)) : null,
+                parts: {},
+              });
+              continue;
+            }
+            // Hue from the first part; ramp index from the second.
+            const hueVal = parts[0] as AxisValue;
+            const rampVal = parts[1];
+            const rampVals =
+              rampAxis === "provider"
+                ? providerVals
+                : rampAxis === "model"
+                  ? modelValsOf(prv)
+                  : rampAxis === "project"
+                    ? projVals
+                    : rampAxis === "tokenType"
+                      ? tokenTypeVals
+                      : [];
+            const color = rampVal
+              ? rampColor(
+                  hueVal.hueColor,
+                  rampVals.findIndex((r) => r !== null && r.key === rampVal.key),
+                  rampVals.length,
+                )
+              : hueVal.hueColor;
+            const family = (mv?.key ?? null) as ModelFamily | null;
+            const provider = (prv?.key ?? null) as Provider | null;
+            const tokenType = (tv?.key ?? null) as TokenCategory | null;
+            const machKey = mav?.key ?? null;
+            const projKey = pv?.key ?? null;
+            // Bucket source: machine paths read the per-machine (or per-machine×
+            // project) grids, filling null for a machine absent from that side;
+            // non-machine paths keep the flat/project logic verbatim. pickSource
+            // walks the same nesting for both windows; the prev window as a whole
+            // is gated on prevLabels (no ghost ⇒ every prev source null).
+            const curSrc = pickSource(machKey, projKey, {
+              machProj: machProjBuckets,
+              mach: machBuckets,
+              proj: projBuckets,
+              flat: buckets,
+              projFallback: [],
             });
-            continue;
+            const prevSrc = prevLabels
+              ? pickSource(machKey, projKey, {
+                  machProj: machProjPrevBuckets,
+                  mach: machPrevBuckets,
+                  proj: projPrevBuckets,
+                  flat: prevBuckets ?? [],
+                  projFallback: labels.map(() => null),
+                })
+              : null;
+            series.push({
+              id: parts.map((p) => p.key).join("|"),
+              label: parts.map((p) => p.label).join(" · "),
+              color,
+              values: labels.map((_, i) =>
+                comboValue(curSrc[i] ?? null, family, tokenType, provider),
+              ),
+              prevValues: prevSrc
+                ? labels.map((_, i) => comboValue(prevSrc[i] ?? null, family, tokenType, provider))
+                : null,
+              parts: {
+                ...(mav ? { machine: mav.key } : {}),
+                ...(prv ? { provider: prv.key } : {}),
+                ...(mv ? { model: mv.key } : {}),
+                ...(pv ? { project: pv.key } : {}),
+                ...(tv ? { tokenType: tv.key } : {}),
+              },
+              ...(tokenType ? { tokenType } : {}),
+            });
           }
-          // Hue from the first part; ramp index from the second.
-          const hueVal = parts[0] as AxisValue;
-          const rampVal = parts[1];
-          const rampVals =
-            rampAxis === "model"
-              ? modelVals
-              : rampAxis === "project"
-                ? projVals
-                : rampAxis === "tokenType"
-                  ? tokenTypeVals
-                  : [];
-          const color = rampVal
-            ? rampColor(
-                hueVal.hueColor,
-                rampVals.findIndex((r) => r !== null && r.key === rampVal.key),
-                rampVals.length,
-              )
-            : hueVal.hueColor;
-          const family = (mv?.key ?? null) as ModelFamily | null;
-          const tokenType = (tv?.key ?? null) as TokenCategory | null;
-          const machKey = mav?.key ?? null;
-          const projKey = pv?.key ?? null;
-          // Bucket source: machine paths read the per-machine (or per-machine×
-          // project) grids, filling null for a machine absent from that side;
-          // non-machine paths keep the flat/project logic verbatim. pickSource
-          // walks the same nesting for both windows; the prev window as a whole
-          // is gated on prevLabels (no ghost ⇒ every prev source null).
-          const curSrc = pickSource(machKey, projKey, {
-            machProj: machProjBuckets,
-            mach: machBuckets,
-            proj: projBuckets,
-            flat: buckets,
-            projFallback: [],
-          });
-          const prevSrc = prevLabels
-            ? pickSource(machKey, projKey, {
-                machProj: machProjPrevBuckets,
-                mach: machPrevBuckets,
-                proj: projPrevBuckets,
-                flat: prevBuckets ?? [],
-                projFallback: labels.map(() => null),
-              })
-            : null;
-          series.push({
-            id: parts.map((p) => p.key).join("|"),
-            label: parts.map((p) => p.label).join(" · "),
-            color,
-            values: labels.map((_, i) => comboValue(curSrc[i] ?? null, family, tokenType)),
-            prevValues: prevSrc
-              ? labels.map((_, i) => comboValue(prevSrc[i] ?? null, family, tokenType))
-              : null,
-            parts: {
-              ...(mav ? { machine: mav.key } : {}),
-              ...(mv ? { model: mv.key } : {}),
-              ...(pv ? { project: pv.key } : {}),
-              ...(tv ? { tokenType: tv.key } : {}),
-            },
-            ...(tokenType ? { tokenType } : {}),
-          });
         }
       }
     }
@@ -600,6 +701,12 @@ export function composeSeries(input: ComposeInput): Composed {
         : null;
 
   // --- legend groups (per-axis; ADR-0033/ADR-0041) -----------------------------
+  // The model values in stack order: one run per Provider under the provider
+  // axis (#801), where each Provider's families stack together, else one.
+  const modelRuns = (): AxisValue[][] =>
+    providerOn
+      ? PROVIDERS.map((p) => modelAxisValues(drawn).filter((m) => familyOf(m.key, p)))
+      : [modelAxisValues(drawn)];
   const legendGroups: LegendGroup[] = [];
   for (const [pos, axis] of axes.entries()) {
     if (pos === 0) {
@@ -609,46 +716,59 @@ export function composeSeries(input: ComposeInput): Composed {
       const entries =
         axis === "machine"
           ? machineLegendEntries
-          : axis === "model"
-            ? MODEL_LEGEND_ORDER.map((f) => ({
-                value: f as string,
-                label: f as string,
-                color: MODEL_COLORS[f],
-              }))
-            : axis === "tokenType"
-              ? TOKEN_LEGEND_ORDER.map((c) => ({
-                  value: c as string,
-                  label: TOKEN_CATEGORY_LABELS[c],
-                  color: TOKEN_COLORS[c],
+          : axis === "provider"
+            ? providerAxisValues().map((p) => ({ value: p.key, label: p.label, color: p.hueColor }))
+            : axis === "model"
+              ? MODEL_LEGEND_ORDER.filter((f) => drawn.has(f)).map((f) => ({
+                  value: f as string,
+                  label: f as string,
+                  color: MODEL_COLORS[f],
                 }))
-              : projectValues.map((p) => ({ value: p.key, label: p.label, color: p.hueColor }));
+              : axis === "tokenType"
+                ? TOKEN_LEGEND_ORDER.map((c) => ({
+                    value: c as string,
+                    label: TOKEN_CATEGORY_LABELS[c],
+                    color: TOKEN_COLORS[c],
+                  }))
+                : projectValues.map((p) => ({ value: p.key, label: p.label, color: p.hueColor }));
       legendGroups.push({ kind: "hue", axis, entries });
     } else if (pos === 1) {
       // Ramp group — dark→light neutral swatches in DRAW (ramp) order,
-      // generalized to the actual second axis (model / project / token type).
-      const vals =
-        axis === "model"
-          ? modelAxisValues()
-          : axis === "tokenType"
-            ? tokenTypeAxisValues()
-            : projectValues;
+      // generalized to the actual second axis (provider / model / project /
+      // token type). Under a Provider hue the model ramp restarts in each
+      // Provider (#801), so its key lists Claude's families' steps, then
+      // ChatGPT's.
+      const runs: AxisValue[][] =
+        axis === "provider"
+          ? [providerAxisValues()]
+          : axis === "model"
+            ? modelRuns()
+            : axis === "tokenType"
+              ? [tokenTypeAxisValues()]
+              : [projectValues];
       legendGroups.push({
         kind: "ramp",
         axis,
-        entries: vals.map((v, i) => ({
-          value: v.key,
-          label: v.label,
-          color: rampColor(RAMP_LEGEND_BASE, i, vals.length),
-        })),
+        entries: runs.flatMap((vals) =>
+          vals.map((v, i) => ({
+            value: v.key,
+            label: v.label,
+            color: rampColor(RAMP_LEGEND_BASE, i, vals.length),
+          })),
+        ),
       });
     } else {
       // Stack axis (pos ≥ 2) — stack order + tooltip only. Reachable axes here
-      // are project and token type (machine/model outrank them, so they can
-      // only be pos 0/1); generalize the labels to whichever it is.
-      const entries =
-        axis === "project"
-          ? projectValues.map((p) => ({ value: p.key, label: p.label }))
-          : tokenTypeAxisValues().map((v) => ({ value: v.key, label: v.label }));
+      // are model (under machine + provider), project and token type (machine
+      // and provider outrank them, so they can only be pos 0/1); generalize
+      // the labels to whichever it is.
+      const vals =
+        axis === "model"
+          ? modelRuns().flat()
+          : axis === "project"
+            ? projectValues
+            : tokenTypeAxisValues();
+      const entries = vals.map((v) => ({ value: v.key, label: v.label }));
       legendGroups.push({ kind: "stack", axis, entries });
     }
   }

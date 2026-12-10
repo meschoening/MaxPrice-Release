@@ -2,9 +2,15 @@ import { labelDirectoryEntryPath, type LabelDirectoryKind } from "@maxprice/shar
 import { CliError, EXIT } from "./cli";
 import {
   liveAccounts,
+  liveChatgptAccounts,
   liveOrganizations,
+  liveWorkspaces,
+  nameMatches,
+  type Named,
   offlineAccounts,
+  offlineChatgptAccounts,
   offlineOrganizations,
+  offlineWorkspaces,
   openLabelDirectory,
   openRoster,
   resolveName,
@@ -62,17 +68,44 @@ export function offlineLabel(
   kind: LabelDirectoryKind,
   uuid: string,
   label: string | null,
+  workspaces: readonly string[] = [],
 ): void {
   const directory = openLabelDirectory(dataDir);
   const target: LabelTarget =
     kind === "organizations"
-      ? { kind, uuid, roster: openRoster(dataDir).organizations() }
+      ? { kind, uuid, roster: openRoster(dataDir).organizations(), workspaces }
       : { kind, uuid, accounts: storedAccounts(dataDir) };
   const result = applyLabelRename(directory, target, label);
   if (typeof result !== "string") throw new LabelRefused(refusesTheLabel(result), result.error);
 }
 
 const WHAT = { accounts: "Account", organizations: "Organization" } as const;
+
+// The Organizations and the ChatGPT workspaces `label org` matches among
+// (ADR-0169 §1, #801), each once: a workspace a label already named is a
+// directory row of the roster's answer too, and is named as a workspace.
+function organizationCandidates(
+  organizations: readonly Named[],
+  workspaces: readonly Named[],
+): Named[] {
+  const byId = new Map(organizations.map((named) => [named.id, named]));
+  for (const workspace of workspaces) byId.set(workspace.id, workspace);
+  return [...byId.values()];
+}
+
+// `label account` names no ChatGPT Account (ADR-0169 §4): one that matches
+// none of the Claude Accounts but a ChatGPT one is refused in words that say
+// why, exit 2, rather than as unknown.
+function refuseChatgptAccount(
+  name: string,
+  accounts: readonly Named[],
+  chatgpt: readonly Named[],
+): void {
+  if (accounts.some((account) => nameMatches(name, account))) return;
+  if (chatgpt.some((account) => nameMatches(name, account))) {
+    throw new CliError(EXIT.USAGE, `${name} is a ChatGPT Account, which takes no label`);
+  }
+}
 
 function labelledLine(kind: LabelDirectoryKind, id: string, label: string | null): string {
   return label === null
@@ -98,20 +131,39 @@ export function labelVerb(
   const what = WHAT[kind];
   return {
     live: async (hub) => {
-      const candidates =
-        kind === "accounts" ? await liveAccounts(hub) : await liveOrganizations(hub);
+      let candidates: Named[];
+      if (kind === "accounts") {
+        candidates = await liveAccounts(hub);
+        refuseChatgptAccount(name, candidates, liveChatgptAccounts(hub));
+      } else {
+        candidates = organizationCandidates(
+          await liveOrganizations(hub),
+          await liveWorkspaces(hub),
+        );
+      }
       const { id } = resolveName(what, name, candidates);
       await liveLabel(hub, kind, id, next);
       return labelledLine(kind, id, next);
     },
     offline: async (dataDir) => {
       const labels = openLabelDirectory(dataDir).labels();
-      const candidates =
-        kind === "accounts"
-          ? offlineAccounts(dataDir, labels)
-          : offlineOrganizations(dataDir, labels);
+      let candidates: Named[];
+      let workspaces: Named[] = [];
+      if (kind === "accounts") {
+        candidates = offlineAccounts(dataDir, labels);
+        refuseChatgptAccount(name, candidates, await offlineChatgptAccounts(dataDir));
+      } else {
+        workspaces = await offlineWorkspaces(dataDir, labels);
+        candidates = organizationCandidates(offlineOrganizations(dataDir, labels), workspaces);
+      }
       const { id } = resolveName(what, name, candidates);
-      offlineLabel(dataDir, kind, id, next);
+      offlineLabel(
+        dataDir,
+        kind,
+        id,
+        next,
+        workspaces.map((workspace) => workspace.id),
+      );
       return labelledLine(kind, id, next);
     },
   };

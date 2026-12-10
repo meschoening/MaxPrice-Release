@@ -78,9 +78,21 @@ import {
   SCOPE_HEAD_PATH,
   scopeHasMembership,
   scopeMembershipReadings,
+  ANTHROPIC_PROVIDER,
+  chatgptTrayMemberships,
+  trayMemberships,
+  organizationLabel,
+  trayPopoutLines,
+  trayReadoutPick,
+  trayScopeHoldsChatgpt,
+  trayScopeHoldsClaudeOrganization,
+  type TrackedMembership,
+  accountFilterVisible,
+  trackedScopeMemberships,
   scopeMembershipSet,
-  rankedPopoutLimitRows,
+  rankedPopoutLines,
   headOrganizationStatus,
+  popoutHeadWindow,
   popoutLimitRowsOf,
   readoutPick,
   type ReadoutPick,
@@ -88,6 +100,9 @@ import {
   type HomeMembership,
   type ResolvedScope,
   type ScopeHeadResponse,
+  requestScope,
+  type ProviderScopeState,
+  type ScopeTokens,
 } from "@maxprice/shared";
 import { aggregateSessionEvents, type SessionEventsAggregate } from "./engine/session-events";
 // The entry block's boot. `boot.ts` imports `buildApp` back from this module;
@@ -99,12 +114,7 @@ import type { StorageSnapshot } from "./storage";
 import type { OrganizationRenameResult } from "./organizations";
 import type { AccountRenameResult } from "./account-tracking";
 import type { OrganizationAssertResult } from "./organization-assertions";
-import {
-  effectiveScopeTokens,
-  requestScope,
-  type ScopeState,
-  type ScopeTokens,
-} from "./organization-scope";
+import { effectiveScopeTokens } from "./organization-scope";
 import { readoutWideScope } from "./readout-scope";
 import { mintRescanWalkKey, scanGate } from "./scan-gate";
 import type { ScanCache } from "./engine/scan-cache";
@@ -299,7 +309,7 @@ export type BuildAppDeps = {
   // moves either in-session, and the next request must resolve under it.
   // `requestScope` turns the `account` and `organization` params plus this into
   // the store's two axes; no Home narrows nothing.
-  organizationScope: () => ScopeState;
+  organizationScope: () => ProviderScopeState;
   // #631: the Account roster. GET /api/accounts answers `list`. Optional:
   // absent ⇒ the route is not mounted (the test apps that wire no roster).
   // #635: `rename` applies PUT /api/accounts/:uuid/label's rules
@@ -525,8 +535,8 @@ type CommonQuery = {
   // (a direct sidecar call, an older client). Threaded into the store query
   // and every aggregator so day grouping honours the user's Timezone setting.
   tz: string;
-  // Multi-value as of Part 4 — the filter rail passes its full project / model
-  // multi-selects through. An empty array means "no filter".
+  // Multi-value as of Part 4 — Filters passes its full Projects and Models
+  // selections through. An empty array means "no filter".
   projects: string[];
   models: string[];
   // Machine ids to include (ADR-0041 M5) — repeated `machine=` params, exact
@@ -626,7 +636,7 @@ function withEngineErrors(
 // shrunken set is answered as Home, the same rule the renderer's
 // `parseSettings` applies, rather than refused. An Account key is kept as
 // named, so a stale one matches no row (#635).
-function parseCommonQuery(c: Context, scope: ScopeState): CommonQuery | Response {
+function parseCommonQuery(c: Context, scope: ProviderScopeState): CommonQuery | Response {
   // Empty since/until (?until=) coerce to absent — an empty bound must not
   // reach the store, where `date.ymd > ""` is true for every date (a silent
   // empty report). Consistent with the empty-array-means-no-filter convention.
@@ -686,14 +696,17 @@ function parseCommonQuery(c: Context, scope: ScopeState): CommonQuery | Response
 }
 
 // A request's raw Scope tokens (#632): the repeated `account=` and
-// `organization=` params, and the repeated `membership=` params (#637), which
-// name the Scope alone when present, the two axes beside them ignored. Each
-// list is empty when absent.
+// `organization=` params, the repeated `membership=` params (#637), which
+// name the Scope alone when present, the two axes beside them ignored, and
+// the repeated `provider=` params (#828, ADR-0156 §3), which the Headless
+// client's `--provider` sends and the Desktop's Provider switch while it is on
+// one Provider (#801). Each list is empty when absent.
 function scopeTokens(c: Context): ScopeTokens {
   return {
     account: c.req.queries("account") ?? [],
     organization: c.req.queries("organization") ?? [],
     membership: c.req.queries("membership") ?? [],
+    provider: c.req.queries("provider") ?? [],
   };
 }
 
@@ -1642,21 +1655,26 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
         homeOrganization !== null &&
         resolveOrganizationScope(ALL_ORGANIZATIONS, homeOrganization, tracked) ===
           ALL_ORGANIZATIONS;
-      // The Organization labels, read at most once per poll. Display only: a
+      // The Organization roster, read at most once per poll. Display only: a
       // roster read that fails (a registry write's temp-file rename, say)
       // degrades every label to the short id rather than failing the readout,
       // which would take the tray's numbers with it (ADR-0076).
-      let labels: Promise<Map<string, string>> | undefined;
-      const organizationLabels = (): Promise<Map<string, string>> => {
-        labels ??= (async () => {
-          let organizations: OrganizationsResponse["organizations"] = [];
+      let rosterRead: Promise<OrganizationsResponse | null> | undefined;
+      const organizationRoster = (): Promise<OrganizationsResponse | null> => {
+        rosterRead ??= (async () => {
           try {
-            organizations = (await deps.organizations.list()).organizations;
+            return await deps.organizations.list();
           } catch (err) {
             console.warn("[sidecar] readout roster read failed:", err);
+            return null;
           }
-          return displayOrganizationLabels(organizations);
         })();
+        return rosterRead;
+      };
+      let labels: Promise<Map<string, string>> | undefined;
+      const organizationLabels = (): Promise<Map<string, string>> => {
+        labels ??= (async () =>
+          displayOrganizationLabels((await organizationRoster())?.organizations ?? []))();
         return labels;
       };
 
@@ -1688,12 +1706,20 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
         const picked = readoutPick(one, now);
         return picked === null ? null : { ...picked, top: { ...picked.top, label } };
       };
+      // The one-Membership Popout's model row: a Model-scoped weekly limit,
+      // unless the head already shows it, as its line is never repeated
+      // (ADR-0163 §1).
+      const modelRow = (reading: RankableMembership["reading"], picked: ReadoutPick): boolean =>
+        reading?.weeklyModel != null && picked?.top.window !== "weeklyModel";
       let pick = namedPick(head, headLabel);
       const body: ReadoutResponse = {
         todayCost,
         hasData: status.hasData,
-        hasModelWindow: current.sample?.weeklyModel != null,
-        popoutLimitRows: popoutLimitRowsOf(headStatus?.windowStates),
+        hasModelWindow: modelRow(current.sample, pick),
+        popoutLimitRows: popoutLimitRowsOf(
+          headStatus?.windowStates,
+          popoutHeadWindow(headStatus?.windowStates, pick?.top.window ?? null),
+        ),
       };
 
       // The money half's wide Scope (#622 item 4, #637). A machine that tracks
@@ -1703,6 +1729,10 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
       // rather than failing the readout.
       const singleMembership =
         !multi && scope.trackedAccounts !== null && scope.trackedAccounts.size <= 1;
+      // Claude's half of the multi-Membership set: ChatGPT's Accounts (#801)
+      // are no Claude Account the Account filter counts here, and ChatGPT's
+      // Memberships join below by OpenAI's own share of the Scope.
+      let claudeSet: TrackedMembership[] = [];
       if (!singleMembership) {
         const accounts = (await accountRoster()) ?? [];
         const wide = readoutWideScope(resolved, scope, accounts);
@@ -1714,11 +1744,28 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
         // two or more of them the Readout and the ranked Popout read the set,
         // so a one-Account install's tray and Popout keep the head
         // Membership's. A failed roster read holds no Membership.
-        const set = scopeMembershipSet(accounts, scope, resolved);
+        // While the Scope holds a ChatGPT Membership the gate counts every
+        // Provider's tracked Accounts, as Live's limit area does
+        // (`providerScopeMemberships`), so one Claude Account beside a ChatGPT
+        // one ranks each of its Memberships, not its head alone; otherwise
+        // Claude's alone, so a Scope holding no ChatGPT Membership reads the
+        // same bytes as before (ADR-0168's amendment).
+        const claudeAccounts = accounts.filter((a) => a.provider === undefined);
+        const holdsChatgpt = (status.chatgpt ?? []).some((m) =>
+          trayScopeHoldsChatgpt(resolved, m.organizationUuid, m.accountUuid),
+        );
+        const set = holdsChatgpt
+          ? accountFilterVisible(accounts)
+            ? trackedScopeMemberships(claudeAccounts, scope).filter((m) =>
+                scopeHasMembership(resolved, m.organizationUuid, m.accountKey),
+              )
+            : []
+          : scopeMembershipSet(claudeAccounts, scope, resolved);
+        claudeSet = set;
         if (set.length >= 2) {
-          body.popoutLimitRows = rankedPopoutLimitRows(set.length);
-          body.hasModelWindow = false;
           const readings = scopeMembershipReadings(set, accounts, await organizationLabels());
+          body.popoutLimitRows = rankedPopoutLines(readings, now);
+          body.hasModelWindow = false;
           pick = readoutPick(readings, now);
         } else if (set.length === 1) {
           // A set of one (#738): any Scope holding one tracked Membership
@@ -1732,14 +1779,71 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
           const [own] = scopeMembershipReadings(set, accounts, await organizationLabels());
           if (own !== undefined) {
             pick = namedPick([own], multi ? own.organizationLabel : null);
-            body.hasModelWindow = own.reading?.weeklyModel != null;
+            body.hasModelWindow = modelRow(own.reading, pick);
+            const ownStates = headOrganizationStatus(
+              status.organizations,
+              own.organizationUuid,
+            )?.windowStates;
             body.popoutLimitRows = popoutLimitRowsOf(
-              headOrganizationStatus(status.organizations, own.organizationUuid)?.windowStates,
+              ownStates,
+              popoutHeadWindow(ownStates, pick?.top.window ?? null),
             );
           }
         }
       }
       if (pick !== null) body.mostUsed = pick;
+
+      // ChatGPT's Memberships (#801, ADR-0168 §7 as amended on
+      // 2026-12-05): the Tracked ones the status lists that OpenAI's share of
+      // the Scope holds join Claude's, by Map 6's rules
+      // (`./tray-membership.ts` in @maxprice/shared): the Readout reads the
+      // most used window of the most used driving Membership, whichever
+      // Provider's, and the Popout is ranked over both, or, a ChatGPT
+      // Membership alone, the Popout of its windows. With none in the Scope
+      // nothing below runs, so a Claude-only install's body is as it was.
+      const chatgptStatuses = status.chatgpt ?? [];
+      if (chatgptStatuses.length > 0) {
+        const orgRoster = await organizationRoster();
+        const chatgpt = chatgptTrayMemberships(
+          chatgptStatuses,
+          (await accountRoster()) ?? [],
+          await organizationLabels(),
+          (m) => trayScopeHoldsChatgpt(resolved, m.organizationUuid, m.accountUuid),
+        );
+        const members = trayMemberships({
+          chatgpt,
+          claudeTracked:
+            orgRoster?.providers === undefined || orgRoster.providers.includes(ANTHROPIC_PROVIDER),
+          claudeSet:
+            claudeSet.length > 0
+              ? scopeMembershipReadings(
+                  claudeSet,
+                  (await accountRoster()) ?? [],
+                  await organizationLabels(),
+                )
+              : [],
+          claudeHead:
+            quota !== null && trayScopeHoldsClaudeOrganization(resolved, quota)
+              ? {
+                  organizationUuid: quota,
+                  accountKey:
+                    scope.home?.organizationUuid === quota ? scope.home.accountUuid : null,
+                  label: organizationLabel(await organizationLabels(), quota),
+                  connection: current.connection,
+                  limits: headStatus?.limits ?? null,
+                  reading: current.sample,
+                }
+              : null,
+        });
+        if (members !== null) {
+          const named = (orgRoster?.organizations ?? []).filter((o) => o.tracked).length > 1;
+          const trayPick = trayReadoutPick(members, now, named);
+          body.hasModelWindow = false;
+          body.popoutLimitRows = trayPopoutLines(members, now);
+          if (trayPick === null) delete body.mostUsed;
+          else body.mostUsed = trayPick;
+        }
+      }
       return c.json(body);
     }),
   );
@@ -2119,7 +2223,7 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
 
   // Manual rescan (ADR-0019) — the sidecar's one *report-affecting* action
   // endpoint (the other three POSTs configure credentials/hub). ⇧R / the
-  // topbar refresh pill POSTs here to force a full re-walk of every JSONL under
+  // Connections' Refresh POSTs here to force a full re-walk of every JSONL under
   // the currently-watched roots into the event store, catching anything the
   // watcher's incremental tail-read missed (events while the machine slept, a
   // root that changed under it). `store.scan` is the same idempotent full walk
@@ -2334,7 +2438,7 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
           const body: ErrorResponse = { error: report.forget.block.detail };
           return c.json(body, 409);
         }
-        // The typed confirm authorises a NUMBER, and the report it was painted
+        // The confirm authorises a NUMBER, and the report it was painted
         // from can be 30s stale (the query does not refetch while the dialog is
         // open). Refuse anything the user did not see. Only growth is refused:
         // fewer unbacked rows than confirmed means the act is smaller than what

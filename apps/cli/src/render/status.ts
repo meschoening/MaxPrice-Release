@@ -1,5 +1,7 @@
 import {
   accountFilterVisible,
+  ANTHROPIC_PROVIDER,
+  CODEX_APP_SERVER_FLOOR,
   type AccountsResponse,
   displayOrganizationLabels,
   formatRelativeTime,
@@ -12,6 +14,7 @@ import {
   type LocalGatewaysResponse,
   membershipWindows,
   organizationLabelMap,
+  providerOf,
   trackedScopeMemberships,
   usageConnectionLabel,
   type BootProgress,
@@ -20,6 +23,7 @@ import {
   type OrganizationsResponse,
   type PricingStatus,
   type StatusSnapshot,
+  type TimeDisplay,
   type UsageConnection,
   type UsageKeysResponse,
   type UsageOrganizations,
@@ -28,13 +32,15 @@ import {
 import { terminalText } from "@maxprice/usage-core/terminal-text";
 import { type UpdateCheckRead, updateRow } from "@maxprice/usage-core/update-check";
 import { doubleJoinWarning } from "../double-join";
+import { shellWord } from "../names";
 import { type SecretsHealth, sessionKeyCount, sessionKeySetAts } from "../secrets";
 import type { RejectedField, SettingsHealth } from "../settings";
+import { chatgptRowPhrase, chatgptRowState, chatgptRows } from "./chatgpt-limits";
 import { count, plural } from "./count";
 import { gatewayRows, gatewayStatusDetail, lastRecordText } from "./gateways";
 import { type KeyRow, keyRows, setAtText } from "./keys";
 import { type MembershipRow, rankedMembershipRows } from "./membership-limits";
-import type { Paint, Style } from "./style";
+import { type Paint, style as styleOf, type Style } from "./style";
 
 // `maxprice status`'s checklist (#445's Variant B): one row per part of the
 // daemon, each marked and, where the user has a fix, naming the command for
@@ -104,6 +110,12 @@ export type StatusInput = {
   secretsPath: string;
   // The Desktop client's Hub (`desktopHubUrl`), or null.
   desktopHubUrl: string | null;
+  // How a reset's time reads: settings.json's zone and clock.
+  display: TimeDisplay;
+  // Whether Claude is a Tracked provider (`claudeTracked` in the command).
+  // False, no line describes Claude alone (#849): no Limits line, and no
+  // Claude counts on the Engine line.
+  claudeTracked: boolean;
   now: number;
   style: Style;
 };
@@ -124,23 +136,27 @@ function daemonRow(status: StatusSnapshot, socket: string): Row {
 }
 
 // What a daemon still booting is doing (ADR-0067). `filesTotal: 0` is no
-// denominator yet.
-function bootPhrase(progress: BootProgress | undefined): string {
+// denominator yet. The counts are Claude's logs, left off while Claude is
+// excluded (#849), as a scan begun while it was tracked still counts them.
+function bootPhrase(progress: BootProgress | undefined, claudeTracked: boolean): string {
   if (progress?.phase === "merging") return "merging the fleet replica";
-  if (progress === undefined || progress.filesTotal === 0) return "scanning";
+  if (progress === undefined || progress.filesTotal === 0 || !claudeTracked) return "scanning";
   return `scanning · ${count(progress.filesParsed)} of ${plural(progress.filesTotal, "file")}`;
 }
 
-// Absent saturation means unknown, never healthy (ADR-0056).
-function engineRow(status: StatusSnapshot): Row {
+// Absent saturation means unknown, never healthy (ADR-0056). The file and
+// path counts are Claude's logs alone, so while Claude is excluded they are
+// left off rather than read as an idle engine (#849); the Codex line says
+// what of ChatGPT is read.
+function engineRow(status: StatusSnapshot, claudeTracked: boolean): Row {
   const progress = status.bootProgress;
+  const counts = [
+    ...(progress === undefined ? [] : [plural(progress.filesTotal, "file")]),
+    `watching ${plural(status.watchedPaths.length, "path")}`,
+  ];
   const parts = status.ready
-    ? [
-        "ready",
-        ...(progress === undefined ? [] : [plural(progress.filesTotal, "file")]),
-        `watching ${plural(status.watchedPaths.length, "path")}`,
-      ]
-    : [bootPhrase(progress)];
+    ? ["ready", ...(claudeTracked ? counts : [])]
+    : [bootPhrase(progress, claudeTracked)];
   const degraded = [
     status.saturation === undefined
       ? "saturation not reported"
@@ -155,6 +171,73 @@ function engineRow(status: StatusSnapshot): Row {
     label: "Engine",
     detail: [...parts, ...degraded].join(" · "),
   };
+}
+
+// #827 (ADR-0153 §7): the Codex homes, only while ChatGPT is tracked, so a
+// Claude-only status is unchanged. A `$CODEX_HOME` the listed homes leave
+// out is warned of, as #679 flags an unlisted `CLAUDE_CONFIG_DIR`, with the
+// `settings set` that lists it after the homes read now. #830 (ADR-0152 §5):
+// then the `codex` binary whose app-server reads ChatGPT's limits, once the
+// daemon has looked for one, warned of when none new enough was found, since
+// the limits then come from the logs alone.
+function codexRows(status: StatusSnapshot): Row[] {
+  const homes = status.codexHomes;
+  if (homes === undefined) return [];
+  const binary = binaryFact(status.codexBinary);
+  const withBinary = (row: Row): Row[] => {
+    if (binary === null) return [row];
+    const detail = `${row.detail} · ${binary.detail}`;
+    if (binary.remedy === undefined) return [{ ...row, detail }];
+    // The home's own fix goes first; the binary's is the one left when there is none.
+    return [{ mark: "warn", label: "Codex", detail, remedy: row.remedy ?? binary.remedy }];
+  };
+  const unlisted = status.unlistedCodexHome;
+  if (unlisted !== undefined) {
+    const reading =
+      homes.length === 0 ? "no Codex home read" : `reading ${plural(homes.length, "home")}`;
+    return withBinary({
+      mark: "warn",
+      label: "Codex",
+      detail: `${reading} · $CODEX_HOME ${unlisted} is not listed`,
+      remedy: `maxprice settings set codex-paths ${[...homes, unlisted].map(shellWord).join(" ")}`,
+    });
+  }
+  // Tracked with no home that exists: nothing of ChatGPT is read.
+  if (homes.length === 0) {
+    return [
+      {
+        mark: "warn",
+        label: "Codex",
+        detail: "no Codex home found",
+        remedy: "maxprice settings set codex-paths <path>",
+      },
+    ];
+  }
+  return withBinary({
+    mark: "ok",
+    label: "Codex",
+    detail: `reading ${plural(homes.length, "home")}`,
+  });
+}
+
+// The `codex` binary's part of the Codex line (#830), or null before the
+// daemon has looked.
+function binaryFact(
+  binary: StatusSnapshot["codexBinary"],
+): { detail: string; remedy?: string } | null {
+  if (binary === undefined) return null;
+  const set = "maxprice settings set codex-binary <path>";
+  switch (binary.kind) {
+    case "found":
+      return { detail: `codex ${binary.version} at ${binary.path}` };
+    case "too-old":
+      return {
+        detail: `codex ${binary.version} at ${binary.path} is older than ${CODEX_APP_SERVER_FLOOR}; limits from logs alone`,
+        remedy: set,
+      };
+    case "none":
+      return { detail: "no codex binary found; limits from logs alone", remedy: set };
+  }
 }
 
 // The Desktop client's usage dot (`usageConnectionDot`): an expired key is
@@ -337,9 +420,13 @@ function limitsPhrase(answer: OrganizationUsageStatus | undefined): string {
 // One row per Tracked organization, the Home organization first, each by its
 // Organization label (collision-suffixed across the whole roster, as the
 // Desktop client's are) and read from the status's own `organizations`.
+// Claude's alone: a ChatGPT workspace is never read from claude.ai, and its
+// limits are its ChatGPT line's (#833, ADR-0154 §7).
 function organizationRows(roster: OrganizationsResponse, answers: UsageOrganizations): Row[] {
   const labels = displayOrganizationLabels(roster.organizations);
-  const tracked = roster.organizations.filter((entry) => entry.tracked);
+  const tracked = roster.organizations.filter(
+    (entry) => entry.tracked && providerOf(entry) === ANTHROPIC_PROVIDER,
+  );
   const ordered = [
     ...tracked.filter((entry) => entry.uuid === roster.home),
     ...tracked.filter((entry) => entry.uuid !== roster.home),
@@ -425,7 +512,9 @@ function membershipRows(
 // one-Account install's lines are the Organization lines, as before.
 function rosterRows(input: StatusInput): Row[] {
   const { roster, now } = input;
-  if (roster === null) return [];
+  // Every line here is a claude.ai limits answer, or why none can be read:
+  // none while Claude is excluded (#849).
+  if (roster === null || !input.claudeTracked) return [];
   if ("unavailable" in roster) {
     const detail = `the Organization lines are unavailable: ${roster.unavailable}`;
     return [{ mark: "warn", label: "", detail }];
@@ -435,11 +524,48 @@ function rosterRows(input: StatusInput): Row[] {
     const detail = `the Membership lines are unavailable: ${accounts.unavailable}`;
     return [{ mark: "warn", label: "", detail }];
   }
-  if (accounts !== null && accountFilterVisible(accounts.accounts)) {
-    return membershipRows(roster, accounts, now);
+  // Claude's Accounts alone, as the Organization lines (#833): a ChatGPT
+  // Membership is never read from claude.ai, and its limits are its ChatGPT
+  // line's (ADR-0154 §7), so it neither counts toward the gate nor gets a line.
+  const claude =
+    accounts === null
+      ? null
+      : {
+          ...accounts,
+          accounts: accounts.accounts.filter(
+            (account) => providerOf(account) === ANTHROPIC_PROVIDER,
+          ),
+        };
+  if (claude !== null && accountFilterVisible(claude.accounts)) {
+    return membershipRows(roster, claude, now);
   }
   return organizationRows(roster, input.status.organizations);
 }
+
+// #829 (ADR-0154 §7): one line per Tracked ChatGPT Membership, after the
+// Organization lines, most used first, each named as `live` names it, marked
+// Home, and its limits in the one phrase. None while ChatGPT is excluded,
+// when the status carries no `chatgpt`. The phrase is the status's own, so
+// it is read whatever the roster's state; the roster only names workspaces.
+function chatgptStatusRows(input: StatusInput): Row[] {
+  const roster = readable(input.roster)?.organizations ?? [];
+  // Each Account by the email its daemon read, where /api/accounts was read
+  // (#801, ADR-0169 §5): it is whenever two or more Accounts are tracked.
+  const accounts = readable(input.accounts ?? null)?.accounts ?? [];
+  const options = { now: input.now, display: input.display, style: PLAIN, toned: false };
+  return chatgptRows(input.status.chatgpt, roster, input.now, accounts).map((row) => {
+    const state = chatgptRowState(row);
+    return {
+      mark: state?.remedy === undefined ? null : "warn",
+      label: "",
+      detail: `${row.label}${row.home ? " (Home)" : ""}: ${chatgptRowPhrase(row, options)}`,
+      ...(state?.remedy === undefined ? {} : { remedy: state.remedy }),
+    };
+  });
+}
+
+// The phrase's percents unpainted: a line's detail is dimmed whole.
+const PLAIN = styleOf(false);
 
 // Each Gateway's mark, by its shared tone (`GATEWAY_STATE_TONE`): draining
 // is fine, statistics off a warning, and a Gateway that cannot be drained bad.
@@ -565,11 +691,13 @@ export function renderStatus(input: StatusInput): string {
   const { status, now } = input;
   const rows: Row[] = [
     daemonRow(status, input.socket),
-    engineRow(status),
-    ...limitsRows(input),
+    engineRow(status, input.claudeTracked),
+    ...codexRows(status),
+    ...(input.claudeTracked ? limitsRows(input) : []),
     hubRow(status, input.hub, input.secrets),
     pricingRow(status.pricing, now),
     ...rosterRows(input),
+    ...chatgptStatusRows(input),
     ...gatewayLines(input),
     updateCheckRow(input.update, status),
     ...settingsRows(input.settings),

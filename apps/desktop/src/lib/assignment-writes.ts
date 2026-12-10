@@ -1,6 +1,6 @@
 import { byCodeUnit, type OrganizationAssertionsResponse, type SessionRow } from "@maxprice/shared";
 import { undoPlan, type ChooserOption, type UndoGroup } from "@/lib/session-assignment";
-import type { ToastOptions } from "@/lib/toast";
+import { errorReason, type ToastOptions } from "@/lib/toast";
 
 // The writes behind Settings › Unattributed usage's `Assign to…` (#312, #639)
 // and Settings › Accounts' Unassign (#672): what each one PUTs, how it is undone, and the order its effects run in. No React — the page hands in the PUT, the query invalidation, the toast
@@ -33,7 +33,7 @@ export interface AssertionWrite {
   undo: UndoGroup[];
   // The success toast, which carries the Undo.
   message: string;
-  // What a failure's toast says before the error.
+  // What a failure's toast says; the error follows as its reason.
   failure: string;
 }
 
@@ -116,13 +116,9 @@ export interface AssertionWriteDeps extends AssertionUndoDeps {
   clearSelection: () => void;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 // Run one write, pending throughout. Success invalidates, clears the selection
-// and toasts the message with Undo; failure toasts `‹failure›: ‹error›` and
-// changes nothing else. Resolves whether the PUT landed; never rejects.
+// and toasts the message with Undo; failure toasts `‹failure›` with the error
+// as its reason (ADR-0166 §5) and changes nothing else. Resolves whether the PUT landed; never rejects.
 export async function runAssertionWrite(
   write: AssertionWrite,
   deps: AssertionWriteDeps,
@@ -132,7 +128,7 @@ export async function runAssertionWrite(
     try {
       await deps.put(write.sessionIds, write.organizationUuid, write.accountUuid);
     } catch (error) {
-      deps.toast(`${write.failure}: ${errorText(error)}`);
+      deps.toast(write.failure, { failure: { reason: errorReason(error) } });
       return false;
     }
     deps.invalidate();
@@ -168,7 +164,7 @@ export function runAssignPick(
 
 // Undo: one PUT per previous claim, in the plan's order and one after another,
 // so every session gets back exactly what it held (Review Focus 4). The result
-// toasts plainly. A group that fails stops the rest; whatever already landed
+// toasts, without an action. A group that fails stops the rest; whatever already landed
 // still refreshes.
 export async function undoAssertionWrite(
   plan: readonly UndoGroup[],
@@ -181,7 +177,7 @@ export async function undoAssertionWrite(
     }
   } catch (error) {
     deps.invalidate();
-    deps.toast(`Couldn't undo: ${errorText(error)}`);
+    deps.toast("Couldn't undo", { failure: { reason: errorReason(error) } });
     return false;
   }
   deps.invalidate();

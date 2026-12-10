@@ -1,4 +1,4 @@
-import { formatCost, type DailyRow } from "@maxprice/shared";
+import { formatCost, type DailyRow, type Provider } from "@maxprice/shared";
 import { modelFamilies, paintModels } from "./models";
 import {
   type Column,
@@ -58,27 +58,40 @@ export function dailyTotal(rows: readonly DailyRow[]): DailyTotal {
 // The columns, left to right. `drop` is the order they go when the terminal
 // is too narrow: Cache read, Cache create, Input, Models, Output, Total
 // tokens. Date and Cost always stay. `maxprice daily --help` says the same.
-export const DAILY_COLUMNS: readonly Column<Line>[] = [
-  { header: "Date", text: (r) => r.date },
-  { header: "Models", text: (r) => modelFamilies(r.modelsUsed), drop: 3, paint: paintModels },
-  { header: "Input", text: (r) => formatTokens(r.inputTokens), align: "right", drop: 2 },
-  { header: "Output", text: (r) => formatTokens(r.outputTokens), align: "right", drop: 4 },
-  {
-    header: "Cache create",
-    text: (r) => formatTokens(r.cacheCreationTokens),
-    align: "right",
-    drop: 1,
-  },
-  { header: "Cache read", text: (r) => formatTokens(r.cacheReadTokens), align: "right", drop: 0 },
-  { header: "Total tokens", text: (r) => formatTokens(r.totalTokens), align: "right", drop: 5 },
-  { header: "Cost", text: (r) => formatCost(r.totalCost), align: "right" },
-];
+// A day carries no Provider (ADR-0156 §6), so its Models read each model's
+// from `modelProvider` (ADR-0157 §3); `daily` gains no Provider column (§2),
+// as its Models already name each Provider's models.
+export function dailyColumns(modelProvider?: (model: string) => Provider): readonly Column<Line>[] {
+  return [
+    { header: "Date", text: (r) => r.date },
+    {
+      header: "Models",
+      text: (r) => modelFamilies(r.modelsUsed, modelProvider),
+      drop: 3,
+      paint: paintModels,
+    },
+    { header: "Input", text: (r) => formatTokens(r.inputTokens), align: "right", drop: 2 },
+    { header: "Output", text: (r) => formatTokens(r.outputTokens), align: "right", drop: 4 },
+    {
+      header: "Cache create",
+      text: (r) => formatTokens(r.cacheCreationTokens),
+      align: "right",
+      drop: 1,
+    },
+    { header: "Cache read", text: (r) => formatTokens(r.cacheReadTokens), align: "right", drop: 0 },
+    { header: "Total tokens", text: (r) => formatTokens(r.totalTokens), align: "right", drop: 5 },
+    { header: "Cost", text: (r) => formatCost(r.totalCost), align: "right" },
+  ];
+}
 
 export type DailyReport = {
   rows: readonly DailyRow[];
   rangeLabel: string;
   // Null while only one Organization is tracked.
   scopeLabel: string | null;
+  // The Provider of each model a day names (`ReportRequest.modelProvider`);
+  // absent, Claude's.
+  modelProvider?: (model: string) => Provider;
 };
 
 export function renderDaily(report: DailyReport, out: Output): string {
@@ -86,5 +99,5 @@ export function renderDaily(report: DailyReport, out: Output): string {
   if (report.rows.length === 0) return `${titleLine(title, out)}\nNo usage.\n`;
   const rows = sortDaily(report.rows);
   const total: Line = { ...dailyTotal(rows), date: "Total", modelsUsed: [] };
-  return renderTable({ title, columns: DAILY_COLUMNS, rows, total }, out);
+  return renderTable({ title, columns: dailyColumns(report.modelProvider), rows, total }, out);
 }

@@ -24,7 +24,7 @@ The files that start `MaxPrice.Hub_` are the [Hub tray app](../hub-tray-app/over
 2. Drag **MaxPrice** to **Applications**.
 3. Open MaxPrice from Applications.
 
-One `.dmg` runs on Apple Silicon and on Intel Macs. It is signed with a Developer ID and notarized by Apple, so it opens with a normal double-click. If macOS still refuses to open it, the download is probably damaged: download it again rather than going around Gatekeeper.
+One `.dmg` runs on Apple Silicon and on Intel Macs. It is signed with a Developer ID and notarized by Apple, so it opens with a normal double-click. If macOS still refuses to open it, the download is probably damaged. Download it again rather than overriding Gatekeeper.
 
 ### Windows
 
@@ -45,7 +45,7 @@ sudo apt install ./MaxPrice_*_linux.deb
 `apt` also installs the WebKitGTK and GTK 3 libraries the window needs. Open MaxPrice from your applications menu.
 
 > [!IMPORTANT]
-> On Linux the Desktop client has no tray icon or Popout, no **Start at login** and no updater. Closing its window quits it, and a new version is a new `.deb` (see [Update](update.md#linux)).
+> On Linux the Desktop client has no tray icon or Popout, no **Start at login** and no updater. Closing its window quits it, and a new version is a [new `.deb`](update.md#linux).
 
 <!-- /platforms -->
 
@@ -53,7 +53,7 @@ Next: the [first run](first-run.md).
 
 ## Uninstall
 
-Quit MaxPrice first (see [Tray and Popout](tray.md#quit)). On macOS and Windows, turn off **Start at login** in Settings before you remove it, so no login entry is left behind.
+[Quit](tray.md#quit) MaxPrice first. On macOS and Windows, turn off **Start at login** in Settings before you remove it, so no login entry is left behind.
 
 - **macOS:** drag MaxPrice from Applications to the Trash.
 - **Windows:** in Settings › Apps › Installed apps, choose **Uninstall** from MaxPrice's menu.
@@ -63,4 +63,4 @@ Quit MaxPrice first (see [Tray and Popout](tray.md#quit)). On macOS and Windows,
   sudo apt remove max-price
   ```
 
-Uninstalling leaves your data. Your settings and [Local archive](../concepts/archive.md#the-local-archive) are in a folder of their own, which [where data lives](../concepts/archive.md#desktop-client) names for each system, and your claude.ai session keys, Gateway management keys and Hub password are in the system's keychain. To remove them too, delete that folder and MaxPrice's keychain entries.
+Uninstalling leaves your data. Your settings and [Local archive](../concepts/archive.md#the-local-archive) are in a folder that [where data lives](../concepts/archive.md#desktop-client) names for each system. Your claude.ai session keys, Gateway management keys and Hub password are in the system's keychain. To remove them too, delete that folder and MaxPrice's keychain entries.

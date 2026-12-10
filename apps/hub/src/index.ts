@@ -1,6 +1,12 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { HUB_PROTOCOL_VERSION, type HubStatus, type UsageSample } from "@maxprice/shared";
+import {
+  HUB_PROTOCOL_VERSION,
+  type HistorySample,
+  type HubStatus,
+  type UsageSample,
+  type HubOpenaiAccount,
+} from "@maxprice/shared";
 import {
   createDeferredShutdown,
   createFleetEventStore,
@@ -60,6 +66,7 @@ import {
 import { createHubAuth, mintOperatorSecret } from "./auth";
 import { FirstBindError, hostAndPort, startBindReconciler, type BindReconciler } from "./rebind";
 import { createClientRegistry } from "./clients";
+import { createHubChatgpt, hubFileWorkspaces } from "./chatgpt-reports";
 import { createHubFanout, type HubFanout } from "./fanout";
 import { createHubPollSet, type HubPollSet, type HubPollSetOptions } from "./poll-set";
 import { fleetAccountNames } from "./hub-accounts";
@@ -143,12 +150,17 @@ import {
 // replaced a held Account-less sample moves `samplesStampedAt` (ADR-0139 §8,
 // sample-stamps.ts); one of new or identical samples does not. Exported as a
 // factory so the integration test exercises this exact closure rather than a
-// hand-copied double.
+// hand-copied double. Both of the status's sample fields read Claude's lines
+// alone (ADR-0155 §6–§8): `sampleCount`, which the hub tray app's console
+// shows, and `usageLastSampleAt`, the incremental sync's cursor, so a newer
+// ChatGPT line never moves a client's Claude push-up cutoff past an unsent
+// Claude sample. ChatGPT lines cross by the whole-history exchange; no live
+// state waits on them, since clients report their readings (#831).
 export function createMergeSamples(
   store: SampleStore,
   fanout: HubFanout,
   stamps: HubSampleStamps,
-): (incoming: UsageSample[]) => number {
+): (incoming: readonly HistorySample[]) => number {
   return (incoming) => {
     const { changed, stamped } = store.merge(incoming);
     if (changed > 0) {
@@ -194,6 +206,8 @@ export function createHubKeyWiring(opts: {
   baseUrl?: string;
   tags?: () => ReadonlyMap<string, ReadonlySet<string>>;
   named?: () => ReadonlyMap<string, ReadonlySet<string>>;
+  // The status's ChatGPT Accounts (chatgpt-reports.ts, #831).
+  openai?: () => HubOpenaiAccount[];
   // A test's seams: `/api/account`, the listing and the usage read, each at
   // `baseUrl` by default.
   fetchAccount?: (sessionKey: string) => Promise<FetchAccountResult>;
@@ -239,6 +253,7 @@ export function createHubKeyWiring(opts: {
     fetchAccount: opts.fetchAccount ?? ((sessionKey) => fetchAccount({ sessionKey, baseUrl })),
     tags: opts.tags,
     named: opts.named,
+    openai: opts.openai,
   });
   keys = created;
   return { poller, pollSet, roster, keys: created };
@@ -729,6 +744,18 @@ async function serve(): Promise<number> {
     log: (line) => console.log(line),
     warn: (line) => console.warn(line),
   });
+  // The connected-client roster (ADR-0036), and the Hub's side of ChatGPT
+  // limits over it (ADR-0155 §5, §9–§12, #831): each client's report, its
+  // homes counted while it holds a live stream, the Hub's Usage history for
+  // a Membership no machine has reported since boot. Every change publishes
+  // the status's `accounts` through the keys, which list its ChatGPT entries
+  // after their own.
+  const registry = createClientRegistry();
+  const chatgpt = createHubChatgpt({
+    store: sampleStore,
+    live: (machineId) => registry.isLive(machineId),
+    changed: () => hubKeys.publish(),
+  });
   const {
     poller,
     pollSet,
@@ -746,6 +773,7 @@ async function serve(): Promise<number> {
     // ADR-0139 §2: the Accounts the published Homes and the Label directory
     // name, listed for display beside the tagged ones.
     named: () => fleetAccountNames(machineDirectory.list(), labelDirectory.labels().accounts),
+    openai: () => chatgpt.accounts(),
   });
 
   // The Hub's Gateways (ADR-0141 §5, §7, §9): the URL list in gateways.json,
@@ -761,8 +789,6 @@ async function serve(): Promise<number> {
     fanout,
     resolver: hubKeys,
   });
-
-  const registry = createClientRegistry();
 
   // Browser CORS allowlist (ADR-0036, overview §9). Populated ONLY when the tray
   // shell embedded us (it sets MAXPRICE_HUB_EMBEDDED=1): the Tauri webview origins
@@ -820,6 +846,7 @@ async function serve(): Promise<number> {
   // also what logs it below.
   const page = hubPageDeps(process.env, PAGE_MANIFEST, VERSION);
 
+  const mergeSamples = createMergeSamples(sampleStore, fanout, sampleStamps);
   const app = buildHubApp({
     auth,
     // Password set/clear (ADR-0037): hash → persist → swap the live gate →
@@ -831,9 +858,16 @@ async function serve(): Promise<number> {
       fanout.patchStatus({ passwordProtected: hash !== null });
     },
     fanout,
-    samples: () => sampleStore.all(),
-    mergeSamples: createMergeSamples(sampleStore, fanout, sampleStamps),
+    samples: () => sampleStore.history(),
+    // A pushed ChatGPT line may name a Membership no machine has reported
+    // since boot, which the status fills from the history (#831).
+    mergeSamples: (incoming) => {
+      const added = mergeSamples(incoming);
+      if (added > 0) hubKeys.publish();
+      return added;
+    },
     keys: hubKeys,
+    chatgpt,
     gateways: hubGateways,
     onEventsAccepted: () => hubKeys.publish(),
     onAccountNamesChanged: () => hubKeys.publish(),
@@ -853,6 +887,9 @@ async function serve(): Promise<number> {
     membershipAssertionDirectory,
     // The console's roster route and the operator rename read it as it stands.
     organizationRoster: () => hubRoster.organizations(),
+    // Beside the status's, so a restart never turns a workspace into a
+    // Claude Organization row (#801).
+    knownWorkspaces: () => hubFileWorkspaces(sampleStore, fleetEvents),
     allowedOrigins,
     ready,
     page,

@@ -6,7 +6,9 @@ import type { GatewayEvidence, GatewayEvidenceLookup } from "./engine/store";
 // entry per transcript line a Gateway record was matched to, keyed by the
 // line's store session and its dedup key (`fleetDedupKey(messageId,
 // requestId)`), naming the record's Organization and its Account, an account
-// uuid or the credential's email hash.
+// uuid or the credential's email hash. A Codex line (ADR-0150) is keyed by its
+// own thread and its row key (`fleetRowKey`, naming the Provider) instead:
+// its Session can move when a parent thread's log is read later.
 //
 // `{ version: 1, sessions: { [sessionId]: { [dedupKey]: entry } } }`.
 //

@@ -1,5 +1,6 @@
 import {
   aggregateProjectsRange,
+  ANTHROPIC_PROVIDER,
   deriveProjectName,
   deriveProjectPath,
   foldMachineIdList,
@@ -13,6 +14,8 @@ import {
   projectOrganizationsCell,
   type ProjectRow,
   type ProjectsRangeAggregate,
+  type Provider,
+  PROVIDER_NAMES,
   topModelFamily,
 } from "@maxprice/shared";
 import { type AccountCells, accountsText } from "../account-column";
@@ -27,6 +30,7 @@ import {
   renderTable,
   reportTitle,
   sortDescending,
+  spansProviders,
   titleLine,
 } from "./table";
 
@@ -118,17 +122,60 @@ function accountsCell(
   );
 }
 
+// The Providers with usage on a project line in the range (ADR-0156 §2, §6):
+// none named on the wire is Claude's alone.
+function projectProviders(project: ProjectRow): readonly Provider[] {
+  return project.providers ?? [ANTHROPIC_PROVIDER];
+}
+
+// The Provider of a model on a project line: the line's one Provider, or for
+// a line both worked on, the request's reading of the model.
+function modelProviderOf(
+  project: ProjectRow,
+  modelProvider: ((model: string) => Provider) | undefined,
+): (model: string) => Provider {
+  const providers = projectProviders(project);
+  if (providers.length === 1 || modelProvider === undefined) {
+    const only = providers[0]!;
+    return () => only;
+  }
+  return modelProvider;
+}
+
 // The columns, left to right. `drop` is the order they go when the terminal
 // is too narrow: Path, Top model, Sessions, Machines, Organizations,
-// Accounts, Total tokens, Last activity. Project and Cost always stay.
-// `maxprice projects --help` says the same.
+// Accounts, Total tokens, Last activity, Providers. Project and Cost always
+// stay. `maxprice projects --help` says the same.
 export function projectsColumns(
   report: Pick<
     ProjectsReport,
-    "tz" | "now" | "spansOrganizations" | "labels" | "machines" | "groups" | "accounts"
+    | "tz"
+    | "now"
+    | "spansOrganizations"
+    | "labels"
+    | "machines"
+    | "groups"
+    | "accounts"
+    | "providers"
+    | "modelProvider"
   >,
 ): Column<Line>[] {
   const { tz, now, labels, machines, accounts } = report;
+  // A Project spans Providers (ADR-0156 §7): its row names every one with
+  // usage on it, Claude first.
+  const providerColumn: Column<Line>[] = spansProviders(report)
+    ? [
+        {
+          header: "Providers",
+          text: text((p) =>
+            projectProviders(p)
+              .map((provider) => PROVIDER_NAMES[provider])
+              .join(", "),
+          ),
+          drop: 8,
+        },
+      ]
+    : [];
   const machineColumn: Column<Line>[] =
     machines === null
       ? []
@@ -173,10 +220,17 @@ export function projectsColumns(
     },
     {
       header: "Top model",
-      text: text((p) => topModelFamily(p.modelBreakdowns)?.toLowerCase() ?? "—"),
+      text: text(
+        (p) =>
+          topModelFamily(
+            p.modelBreakdowns,
+            modelProviderOf(p, report.modelProvider),
+          )?.toLowerCase() ?? "—",
+      ),
       drop: 1,
       paint: paintFamily,
     },
+    ...providerColumn,
     ...machineColumn,
     ...accountColumn,
     ...organizations,

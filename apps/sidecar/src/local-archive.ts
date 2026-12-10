@@ -1,10 +1,14 @@
 import {
+  fleetRowKey,
   EVENT_PUSH_BATCH_MAX,
+  forgetSessionRef,
   type ForgetRequestSession,
   type ForgetSessionRef,
   fleetCopySupersedes,
   fleetDedupTokenTotal,
   fleetFullnessPartsExceed,
+  type Provider,
+  providerOf,
   sessionPairKey,
 } from "@maxprice/shared";
 import {
@@ -84,9 +88,7 @@ export type LocalArchive = {
   seedInto: (store: EventStore) => Promise<void>;
   sweep: () => Promise<void>; // reconcile engine→archive; also the degrade-retry
   startSweeps: () => void; // arm the interval (idempotent)
-  forgetSessions: (
-    sessions: readonly { projectSlug: string; sessionId: string }[],
-  ) => Promise<void>; // rejects until the delete is durable; fleet still resyncs
+  forgetSessions: (sessions: readonly ForgetSessionRef[]) => Promise<void>; // rejects until the delete is durable; fleet still resyncs
   // #375: the evidence repair's forget. Drops only the named pairs' rows whose
   // key the live store excludes; their admitted rows stay and no pair is barred.
   // Rejects until the delete is durable, as `forgetSessions` does.
@@ -104,6 +106,18 @@ export type LocalArchive = {
   // alone, never from storage (ADR-0111 §2). Empty while the archive has never
   // loaded.
   excludedPairs: () => ForgetSessionRef[];
+  // ADR-0153 §3 (#827): the Provider exclusion's repair. `providerPairs` is
+  // every pair the archive holds a line of the named Providers for, each with
+  // its Provider, in seq order of its first line, or null while the archive
+  // has never loaded. `forgetProviders` removes every line of them, all of
+  // which are this machine's own, behind every append queued before it. It
+  // bars no pair, unlike `forgetSessions`: the store refuses an Excluded
+  // provider's rows at the door, so nothing can archive them again, and once
+  // the Provider is tracked again its logs are archived anew. With no archive
+  // open it opens one first, and rejects when it cannot, or until the delete
+  // is durable.
+  providerPairs: (providers: readonly Provider[]) => ForgetSessionRef[] | null;
+  forgetProviders: (providers: readonly Provider[]) => Promise<void>;
   // For the storage reporter. `null` means the archive has never LOADED — before
   // the first open, and after a load failure. It is NOT the inverse of
   // `degraded()`: a failed push degrades with the store still present and
@@ -176,7 +190,7 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
   // the local contribution: the row is this machine's own unless it is fuller
   // than anything the transcripts gave.
   function eligible(row: StoredEvent): boolean {
-    const local = deps.getStore().localContribution(row.messageId, row.requestId);
+    const local = deps.getStore().localContribution(row.messageId, row.requestId, row.provider);
     return (
       (local !== undefined && !fleetCopySupersedes(row, local)) ||
       (deps.mayArchiveFleet?.(row) ?? false)
@@ -184,7 +198,7 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
   }
 
   function stamped(row: StoredEvent): boolean {
-    const held = archive?.get(row.messageId, row.requestId);
+    const held = archive?.get(row.messageId, row.requestId, row.provider);
     return (
       held !== undefined &&
       !fleetFullnessPartsExceed(
@@ -198,8 +212,8 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
     );
   }
 
-  function forgotten(row: { projectSlug: string; sessionId: string }): boolean {
-    return forgottenPairs.has(sessionPairKey(row.projectSlug, row.sessionId));
+  function forgotten(row: ForgetSessionRef): boolean {
+    return forgottenPairs.has(sessionPairKey(row.projectSlug, row.sessionId, row.provider));
   }
 
   // Collapse a batch to ONE row per dedup key, last wins.
@@ -220,7 +234,7 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
   function dedupeByKey(rows: readonly StoredEvent[]): StoredEvent[] {
     if (rows.length < 2) return [...rows];
     const byKey = new Map<string, StoredEvent>();
-    for (const row of rows) byKey.set(fleetEventKey(row.messageId, row.requestId), row);
+    for (const row of rows) byKey.set(fleetRowKey(row), row);
     return [...byKey.values()];
   }
 
@@ -276,7 +290,8 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
   // `sessionPairKey` is the ONE (projectSlug, sessionId) key helper — its own
   // header states why a private joiner is a bug waiting to happen.
   function ofPairs(keys: ReadonlySet<string>): (record: ArchiveRecord) => boolean {
-    return (record) => keys.has(sessionPairKey(record.projectSlug, record.sessionId));
+    return (record) =>
+      keys.has(sessionPairKey(record.projectSlug, record.sessionId, record.provider));
   }
 
   // The rows a key-scoped forget deletes (#375): a named pair's row goes only
@@ -286,7 +301,7 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
     pairs: ReadonlySet<string>,
   ): (record: ArchiveRecord, key: string) => boolean {
     return (record, key) =>
-      pairs.has(sessionPairKey(record.projectSlug, record.sessionId)) &&
+      pairs.has(sessionPairKey(record.projectSlug, record.sessionId, record.provider)) &&
       deps.getStore().isExcludedDedupKey(key);
   }
 
@@ -451,22 +466,79 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
     const pairs = new Map<string, { seq: number; pair: ForgetSessionRef }>();
     for (const [key, record] of archive.entries()) {
       if (forgotten(record) || !store.isExcludedDedupKey(key)) continue;
-      const pairKey = sessionPairKey(record.projectSlug, record.sessionId);
+      const pairKey = sessionPairKey(record.projectSlug, record.sessionId, record.provider);
       const listed = pairs.get(pairKey);
       if (listed !== undefined && listed.seq < record.seq) continue;
-      pairs.set(pairKey, {
-        seq: record.seq,
-        pair: { projectSlug: record.projectSlug, sessionId: record.sessionId },
-      });
+      pairs.set(pairKey, { seq: record.seq, pair: forgetSessionRef(record) });
     }
     return [...pairs.values()].sort((a, b) => a.seq - b.seq).map(({ pair }) => pair);
   }
 
-  async function forgetSessions(
-    sessions: readonly { projectSlug: string; sessionId: string }[],
-  ): Promise<void> {
+  // A record's Provider, a Claude line naming none (ADR-0155 §4).
+  const ofProviders =
+    (providers: readonly Provider[]) =>
+    (record: ArchiveRecord): boolean =>
+      providers.includes(providerOf(record));
+
+  function providerPairs(providers: readonly Provider[]): ForgetSessionRef[] | null {
+    if (archive === null) return null;
+    if (providers.length === 0) return [];
+    const picks = ofProviders(providers);
+    const pairs = new Map<string, { seq: number; pair: ForgetSessionRef }>();
+    for (const [, record] of archive.entries()) {
+      if (!picks(record)) continue;
+      const pairKey = sessionPairKey(record.projectSlug, record.sessionId, record.provider);
+      const listed = pairs.get(pairKey);
+      if (listed !== undefined && listed.seq < record.seq) continue;
+      pairs.set(pairKey, { seq: record.seq, pair: forgetSessionRef(record) });
+    }
+    return [...pairs.values()].sort((a, b) => a.seq - b.seq).map(({ pair }) => pair);
+  }
+
+  async function forgetProviders(providers: readonly Provider[]): Promise<void> {
+    if (providers.length === 0) return;
+    if (archive === null) {
+      if (stopped) return;
+      try {
+        await openAndSeed();
+        setDegraded(false);
+      } catch (err) {
+        console.warn("[sidecar] local archive unavailable — the Provider forget waits:", err);
+        throw err;
+      }
+    }
+    const a = archive;
+    if (a === null) return; // unreachable: openAndSeed either assigns or throws
+    const picks = ofProviders(providers);
+    const link = chain.then(() => {
+      // Nothing to delete writes nothing: a Claude-only archive meets this on
+      // every machine where OpenAI is an Excluded provider.
+      let holds = false;
+      for (const [, record] of a.entries()) {
+        if (!picks(record)) continue;
+        holds = true;
+        break;
+      }
+      if (holds) a.remove(picks);
+    });
+    chain = link.then(
+      () => {},
+      () => {},
+    );
+    try {
+      await link;
+    } catch (err) {
+      console.warn("[sidecar] local archive Provider forget failed:", err);
+      setDegraded(true);
+      throw err;
+    }
+  }
+
+  async function forgetSessions(sessions: readonly ForgetSessionRef[]): Promise<void> {
     if (sessions.length === 0) return;
-    const keys = new Set(sessions.map((s) => sessionPairKey(s.projectSlug, s.sessionId)));
+    const keys = new Set(
+      sessions.map((s) => sessionPairKey(s.projectSlug, s.sessionId, s.provider)),
+    );
     // Bar these pairs from every ingestion route FIRST, before any await: the
     // delete below prunes the file, but the live engine keeps serving the rows
     // until the caller removes the exact report rows, and a sweep or change-feed tick
@@ -474,9 +546,8 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
     // on the hub). Unconditional and ahead of the degrade branch so the queued
     // path is covered too. Never cleared — see the header.
     for (const s of sessions) {
-      const key = sessionPairKey(s.projectSlug, s.sessionId);
-      if (!forgottenPairs.has(key))
-        forgottenPairs.set(key, { projectSlug: s.projectSlug, sessionId: s.sessionId });
+      const key = sessionPairKey(s.projectSlug, s.sessionId, s.provider);
+      if (!forgottenPairs.has(key)) forgottenPairs.set(key, forgetSessionRef(s));
     }
     if (archive === null) {
       // Do not reopen a store `stop()` has already closed. The delete below
@@ -539,7 +610,9 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
   // rows keep archiving and a key the set admits again re-archives.
   async function forgetExcludedKeys(sessions: readonly ForgetSessionRef[]): Promise<void> {
     if (sessions.length === 0) return;
-    const pairs = new Set(sessions.map((s) => sessionPairKey(s.projectSlug, s.sessionId)));
+    const pairs = new Set(
+      sessions.map((s) => sessionPairKey(s.projectSlug, s.sessionId, s.provider)),
+    );
     if (archive === null) {
       if (stopped) return;
       // Queued BEFORE the open, as `forgetSessions` does: the open replays the
@@ -581,15 +654,15 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
 
   async function forgetExcludedRows(rows: readonly ForgetRequestSession[]): Promise<void> {
     const keys = new Set(
-      rows.flatMap((ref) => (ref.rows ?? []).map((r) => fleetEventKey(r.messageId, r.requestId))),
+      rows.flatMap((ref) =>
+        (ref.rows ?? []).map((r) => fleetEventKey(r.messageId, r.requestId, r.provider)),
+      ),
     );
     if (keys.size === 0) return;
     if (archive === null) {
       // Not open: the pairs' excluded-key forget, which queues them for the
       // open's replay, covers these rows.
-      await forgetExcludedKeys(
-        rows.map(({ projectSlug, sessionId }) => ({ projectSlug, sessionId })),
-      );
+      await forgetExcludedKeys(rows.map(forgetSessionRef));
       return;
     }
     const a = archive;
@@ -627,6 +700,8 @@ export function createLocalArchive(deps: LocalArchiveDeps): LocalArchive {
     forgetExcludedKeys,
     forgetExcludedRows,
     excludedPairs,
+    providerPairs,
+    forgetProviders,
     store: () => archive,
     degraded: () => isDegraded,
     stop: async () => {

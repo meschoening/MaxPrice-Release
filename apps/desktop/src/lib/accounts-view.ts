@@ -4,6 +4,7 @@
 import {
   accountLabel,
   byCodeUnit,
+  chatgptWorkspaceFallback,
   normalizeHubUrl,
   displayOrganizationLabels,
   formatWallDayMonth,
@@ -13,36 +14,42 @@ import {
   mostUsedWindow,
   organizationLabel,
   pendingHashOf,
+  PROVIDER_NAMES,
+  trackedAccountListFor,
   ACCOUNT_NOT_KNOWN,
   type AccountEntry,
   type AccountMembership,
   type AccountSourcesResponse,
   type AccountsResponse,
+  type ChatgptMembershipStatus,
+  type CodexBinaryStatus,
   type GatewayState,
   type LocalGatewaysResponse,
   type OrganizationAssertionsResponse,
   type OrganizationEntry,
   type OrganizationsResponse,
+  type Provider,
   type Settings,
   type TimeDisplay,
   type UsageConnection,
   type UsageKeysResponse,
 } from "@maxprice/shared";
+import { accountMark, accountUse, providerOf, rankAccounts } from "./account-menu";
 import {
-  accountMark,
-  accountUse,
-  providerOf,
-  rankAccounts,
-  PROVIDER_NAMES,
-  type ProviderId,
-} from "./account-menu";
+  chatgptAccountState,
+  chatgptStatusFault,
+  CHATGPT_ACCOUNT_WORDS,
+  CHATGPT_UNREADABLE_WORDS,
+  CODEX_LOGIN_COMMAND,
+  type ChatgptAccountState,
+} from "./chatgpt-connection";
 import type { DisconnectTarget } from "./credential-ops";
 import { SEND_KEYS_COPY } from "./hub-auto-heal";
 import { isNewOrganization } from "./organization-new";
 
 // Settings › Accounts (#639; layout, states and copy from #621's resolution;
 // ADR-0136 §3–§7, ADR-0138 §3–§8 and §12, ADR-0141 §8) as pure data: every
-// word and every state the cluster renders, so its components only render.
+// word and every state the section renders, so its components only render.
 // `accountsView` builds it from the sidecar's answers and the settings; the
 // Connect flow is connect-flow.ts's.
 //
@@ -55,8 +62,6 @@ import { isNewOrganization } from "./organization-new";
 // group is by title (case-insensitive, then by code unit, then by key).
 
 // --- Words -------------------------------------------------------------------
-
-export const ACCOUNTS_EYEBROW = { one: "Account", many: "Accounts" } as const;
 
 export const LEGACY_STRIP = {
   lead: "Your saved session key has expired.",
@@ -74,6 +79,9 @@ export const RECONNECT_STRIP_TAIL = "Their limits show the last reading until th
 export const HUB_STRIP = {
   lead: "Limits come from the Hub, ",
   tail: ". Keys you connect here stay on this machine too, for when the Hub can't read.",
+  // While ChatGPT is tracked (ADR-0168 §2): a Hub reads nothing of ChatGPT
+  // itself, and serves the newest reading its clients report (ADR-0155 §9).
+  chatgpt: " ChatGPT's are the newest reading any of its machines has made.",
   sendKeysLabel: SEND_KEYS_COPY.label,
   sendKeysTitle: SEND_KEYS_COPY.title,
 } as const;
@@ -91,11 +99,70 @@ export const PROVIDER_SECTION = {
   addAccount: "+ Add account",
   description:
     "An Account's usage counts while it is tracked, in each Organization that is tracked too. A connected key reads its limits.",
+  // ChatGPT's Container (ADR-0168 §1): its Accounts are the logins of the
+  // listed Codex homes, so it has no Add account.
+  chatgptDescription: "Read from Codex on this machine. MaxPrice holds no ChatGPT login.",
 } as const;
+
+// The Agent whose logs a Provider's usage is read from.
+const AGENT_NAMES: Readonly<Record<Provider, string>> = {
+  anthropic: "Claude Code",
+  openai: "Codex",
+};
+
+// Each Provider's Track switch on its Container's header (ADR-0168 §1,
+// ADR-0153 §1–§4): `Tracked` or `Not tracked`, and an Excluded provider's
+// Container is its header and one line. The last Tracked provider's switch is
+// locked, with its reason.
+export const PROVIDER_TRACK = {
+  on: "Tracked",
+  off: "Not tracked",
+  onTitle: (provider: Provider) =>
+    `Tracked: ${AGENT_NAMES[provider]}'s usage counts on this machine. Turn off to exclude ${PROVIDER_NAMES[provider]}`,
+  offTitle: (provider: Provider) =>
+    `Not tracked: nothing of ${AGENT_NAMES[provider]} is read on this machine. Turn on to track ${PROVIDER_NAMES[provider]}`,
+  last: (provider: Provider) =>
+    `${PROVIDER_NAMES[provider]} is the only Tracked provider, and this machine must count one. Track ${PROVIDER_NAMES[provider === "openai" ? "anthropic" : "openai"]} first.`,
+} as const;
+export function excludedProviderLine(provider: Provider): string {
+  return `Not tracked. Nothing of ${AGENT_NAMES[provider]} is read on this machine.`;
+}
 
 export const NOT_TRACKED = {
   title: (n: number) => `Not tracked · ${n}`,
   hint: "Seen in your logs; nothing of theirs counts.",
+  chatgptHint: "Seen in Codex's logs; nothing of theirs counts.",
+} as const;
+
+// A signed-out Codex's fix, one line under its Account, always in view
+// (ADR-0168 §2): what happened, where limits come from until `codex login`
+// runs in a terminal, that MaxPrice never signs in itself, and the command to
+// copy. No button opens a flow: there is nothing to paste.
+export const CHATGPT_FIX = {
+  before:
+    "Codex is signed out on this machine. Its login expired, or it uses an API key. Limits come from Codex's logs until you run ",
+  command: CODEX_LOGIN_COMMAND,
+  after: " in a terminal. MaxPrice never signs in to ChatGPT itself.",
+  copy: "Copy",
+  copied: "Copied",
+} as const;
+
+// An Unreadable ChatGPT membership's pill (ADR-0168 §2's table).
+export const CHATGPT_UNREADABLE_TITLE =
+  "No Codex home on this machine has this workspace selected now, so its limits can't be read. Its usage still counts while it is tracked.";
+
+// ChatGPT tracked with no Codex home found: ADR-0166 §10's unboxed trouble
+// inside its Container (ADR-0168 §2), where MaxPrice looked, and the button
+// that adds a Codex data path.
+export const NO_CODEX_HOME = {
+  title: "No Codex home found",
+  action: "Add a Codex data path",
+  reason: (codexPaths: readonly string[] | undefined): string =>
+    codexPaths === undefined
+      ? "MaxPrice looked in ~/.codex, or where $CODEX_HOME points. Sessions and limits appear once it finds one."
+      : codexPaths.length === 0
+        ? "No Codex data path is listed. Sessions and limits appear once one is."
+        : `MaxPrice looked in ${codexPaths.join(", ")}. Sessions and limits appear once it finds one.`,
 } as const;
 // The Not tracked group folds past this many Accounts.
 export const NOT_TRACKED_FOLD_PAST = 2;
@@ -259,7 +326,17 @@ export interface AccountsViewInput {
   roster: OrganizationsResponse | undefined;
   // The persisted Home membership and tracked lists, which alone decide
   // what a switch can write; null while the settings load.
-  settings: Pick<Settings, "homeMemberships" | "trackedOrganizations" | "trackedAccounts"> | null;
+  settings: Pick<
+    Settings,
+    "homeMemberships" | "trackedOrganizations" | "trackedAccounts" | "claudeAccountsPending"
+  > | null;
+  // The Tracked providers settings.json names (ADR-0153 §1), which each
+  // Container's switch shows; absent, Claude alone.
+  trackedProviders?: readonly Provider[];
+  // ChatGPT's half of the status (#801, ADR-0168 §2): each tracked
+  // Membership's connection and readability, the Codex binary, the Codex
+  // homes read (null before a status names them) and settings' `codexPaths`.
+  chatgpt?: ChatgptViewInput;
   // GET /api/account-sources.
   sources: AccountSourcesResponse | undefined;
   // GET /api/organization-assertions: the sessions assigned to each
@@ -284,6 +361,13 @@ export interface AccountsViewInput {
   nowMs: number;
 }
 
+export interface ChatgptViewInput {
+  memberships: readonly ChatgptMembershipStatus[];
+  codexBinary: CodexBinaryStatus | null;
+  codexHomes: readonly string[] | null;
+  codexPaths: readonly string[] | undefined;
+}
+
 export type StripView =
   | { kind: "legacy"; lead: string; rest: string; action: string }
   | {
@@ -298,6 +382,8 @@ export type StripView =
       lead: string;
       host: string;
       tail: string;
+      // ChatGPT's half, while it is tracked; else null.
+      chatgpt: string | null;
       sendKeys: { label: string; title: string; on: boolean };
     };
 
@@ -313,7 +399,7 @@ export interface HomeOptionView {
 }
 
 export interface HomeSelectView {
-  provider: ProviderId;
+  provider: Provider;
   providerName: string;
   // The Provider's mark shows once there are two Providers.
   showMark: boolean;
@@ -359,7 +445,7 @@ export interface MembershipRowView {
 export interface AccountCardView {
   key: string;
   accountUuid: string | null;
-  provider: ProviderId;
+  provider: Provider;
   pending: boolean;
   avatar: { letter: string; dashed: boolean };
   title: string;
@@ -368,8 +454,13 @@ export interface AccountCardView {
   userLabel: string | null;
   // As read on this machine, for the filter and the folded line.
   email: string | null;
-  // Null for a Pending account, which shows no connection state.
+  // Null for a Pending account, which shows no connection state, and for a
+  // ChatGPT Account the status names no Membership of.
   connection: { state: UsageConnection; text: string; tone: Tone } | null;
+  // A ChatGPT Account's connection (ADR-0168 §2), else null.
+  chatgptState: ChatgptAccountState | null;
+  // A signed-out Codex's fix line under the Account (ADR-0168 §2), else null.
+  fix: typeof CHATGPT_FIX | null;
   action: "Connect" | "Reconnect" | null;
   track: { on: boolean; canToggle: boolean; title: string };
   tools: {
@@ -401,11 +492,21 @@ export interface AccountCardView {
 }
 
 export interface ProviderSectionView {
-  provider: ProviderId;
+  provider: Provider;
   name: string;
   showMark: boolean;
-  addAccount: string;
+  // Null for ChatGPT, whose Accounts are its Codex homes' logins.
+  addAccount: string | null;
   description: string;
+  // The Provider's own Track switch (ADR-0168 §1).
+  tracking: { on: boolean; canToggle: boolean; text: string; title: string };
+  // An Excluded provider's one line, in place of everything below its
+  // header; null while it is tracked.
+  excludedLine: string | null;
+  // No Codex home found (ADR-0168 §2), else null.
+  trouble: { title: string; reason: string; action: string } | null;
+  // Something here needs the user: the index's Accounts dot (ADR-0168 §2).
+  fault: boolean;
   // Past CARDS_FOLD_PAST Accounts: the filter's placeholder; else null.
   filterPlaceholder: string | null;
   cards: AccountCardView[];
@@ -439,7 +540,6 @@ export interface GatewaysView {
 }
 
 export interface AccountsView {
-  eyebrow: string;
   strips: StripView[];
   // Hidden (null) at one Account.
   home: HomeView | null;
@@ -511,11 +611,17 @@ function keyAction(entry: AccountEntry, state: UsageConnection): "Connect" | "Re
 }
 
 // The Account's tracking as the settings decide it (the sidecar's resolution:
-// the list UNION the Home's Account; no Home or no list excludes nothing),
-// else as GET /api/accounts last resolved it.
-function accountTracked(entry: AccountEntry, settings: ViewSettings): boolean {
+// the list UNION the Home's Account), else as GET /api/accounts last resolved
+// it. For Claude no Home or no list excludes nothing; ChatGPT's sets are never
+// null (`codex-boot.ts`): no Home admits none of its Accounts, and no list
+// only the Home's.
+function accountTracked(entry: AccountEntry, settings: ViewSettings, provider: Provider): boolean {
   if (settings === null) return entry.tracked;
-  const home = homeMembershipOf(settings);
+  const home = homeMembershipOf(settings, provider);
+  if (provider === "openai") {
+    if (home === null) return false;
+    return home.accountUuid === entry.key || (settings.trackedAccounts ?? []).includes(entry.key);
+  }
   if (home === null || settings.trackedAccounts === null) return true;
   return home.accountUuid === entry.key || settings.trackedAccounts.includes(entry.key);
 }
@@ -524,10 +630,11 @@ function organizationTracked(
   uuid: string,
   entry: OrganizationEntry | undefined,
   settings: ViewSettings,
+  provider: Provider,
 ): boolean {
   if (settings === null) return entry?.tracked ?? true;
-  const home = homeMembershipOf(settings);
-  if (home === null) return true;
+  const home = homeMembershipOf(settings, provider);
+  if (home === null) return provider !== "openai";
   return home.organizationUuid === uuid || settings.trackedOrganizations.includes(uuid);
 }
 
@@ -540,16 +647,17 @@ export function organizationTrack(
   entry: OrganizationEntry | undefined,
   settings: ViewSettings,
   accountOn: boolean,
+  provider: Provider = "anthropic",
 ): MembershipRowView["track"] {
-  const on = organizationTracked(uuid, entry, settings);
-  const home = settings === null ? null : homeMembershipOf(settings);
+  const on = organizationTracked(uuid, entry, settings, provider);
+  const home = settings === null ? null : homeMembershipOf(settings, provider);
   const isHomeOrg = home !== null && home.organizationUuid === uuid;
   return {
     on,
     canToggle: settings !== null && home !== null && !isHomeOrg,
     title: isHomeOrg
       ? HOME_LOCK
-      : settings !== null && home === null
+      : settings !== null && home === null && provider !== "openai"
         ? ORGANIZATION_TRACK_TITLE.noHome
         : !accountOn
           ? ORGANIZATION_TRACK_TITLE.accountExcluded
@@ -566,8 +674,23 @@ function byTitle(a: AccountCardView, b: AccountCardView): number {
   return byCodeUnit(a.title, b.title) || byCodeUnit(a.key, b.key);
 }
 
+// What the Account's menu holds (ADR-0164 §3): Rename (or Label) and, while
+// this machine holds its key, Disconnect. A Not tracked row takes no
+// Disconnect, as its tool line never did. With neither, there is no menu: a
+// ChatGPT Account takes no label and holds no key (ADR-0169 §4), so it has
+// none.
+export function accountMenu(
+  card: AccountCardView,
+  compact: boolean,
+): { rename: "Rename" | "Label" | null; disconnect: boolean } | null {
+  const rename = card.tools.rename;
+  const disconnect = !compact && card.tools.disconnect !== null;
+  return rename === null && !disconnect ? null : { rename, disconnect };
+}
+
 // #621's matcher: the Account's title, its user label, its email and its
-// Organizations' labels, case-insensitive; an empty query matches every card.
+// Organizations' labels, case-insensitive; an empty query matches every
+// Account.
 export function matchAccountCard(card: AccountCardView, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (q === "") return true;
@@ -583,12 +706,39 @@ export function filterAccountCards(
   return cards.filter((card) => matchAccountCard(card, query));
 }
 
+// Whether Accounts needs the user, so the Settings index's Accounts entry
+// carries a dot: a notice asks for a reconnect (ADR-0164 §3), or a tracked
+// ChatGPT is signed out, has no Codex new enough, or no Codex home
+// (ADR-0168 §2).
+export function keyNeedsYou(view: AccountsView): boolean {
+  return (
+    view.strips.some((s) => s.kind === "legacy" || s.kind === "reconnect") ||
+    view.providers.some((p) => p.fault)
+  );
+}
+
+function chatgptConnectionTone(state: ChatgptAccountState): Tone {
+  switch (state) {
+    case "signed-in":
+      return "good";
+    case "logs-only":
+      return "soft";
+    case "signed-out":
+    case "no-codex":
+    case "too-old":
+      return "warn";
+  }
+}
+
 export function accountsView(input: AccountsViewInput): AccountsView {
   const { accounts, keys, roster, settings, hub, nowMs } = input;
+  const trackedProviders = input.trackedProviders ?? ["anthropic"];
+  const chatgpt = input.chatgpt;
   const entries = accounts.accounts;
   const rosterBy = new Map((roster?.organizations ?? []).map((o) => [o.uuid, o]));
   const labels = displayOrganizationLabels(roster?.organizations ?? []);
-  const home = settings === null ? null : homeMembershipOf(settings);
+  const homeOf = (provider: Provider) =>
+    settings === null ? null : homeMembershipOf(settings, provider);
   const heldKeys = new Map((keys?.keys ?? []).map((k) => [k.accountUuid, k.connection]));
   const legacy = keys?.legacy ?? null;
   const sourceBy = new Map((input.sources?.accounts ?? []).map((s) => [s.key, s]));
@@ -601,27 +751,42 @@ export function accountsView(input: AccountsViewInput): AccountsView {
 
   const cardOf = (entry: AccountEntry, foldable: boolean): AccountCardView => {
     const { title, sub, userLabel } = accountTitle(entry);
+    const provider = providerOf(entry);
+    // A ChatGPT Account holds no key, takes no label and has no Connect
+    // (ADR-0152 §1, ADR-0169 §4): its connection is its Codex homes' login.
+    const isChatgpt = provider === "openai";
     const email = emailOf(entry);
     const accountUuid = entry.accountUuid;
-    const local = accountUuid === null ? null : (heldKeys.get(accountUuid) ?? null);
+    const local = accountUuid === null || isChatgpt ? null : (heldKeys.get(accountUuid) ?? null);
     const legacyHere =
+      !isChatgpt &&
       accountUuid !== null &&
       local === null &&
       legacy !== null &&
       legacy.accountUuid === accountUuid;
     const state = effectiveConnection(entry);
-    const tracked = accountTracked(entry, settings);
+    const chatgptState =
+      isChatgpt && accountUuid !== null
+        ? chatgptAccountState(accountUuid, chatgpt?.memberships, chatgpt?.codexBinary ?? undefined)
+        : null;
+    const tracked = accountTracked(entry, settings, provider);
+    const home = homeOf(provider);
     const isHomeAccount = home !== null && home.accountUuid === entry.key;
     const canToggleAccount =
-      settings !== null && home !== null && settings.trackedAccounts !== null && !isHomeAccount;
-    const action = keyAction(entry, state);
+      settings !== null &&
+      home !== null &&
+      trackedAccountListFor(settings, provider) !== null &&
+      !isHomeAccount;
+    const action = isChatgpt ? null : keyAction(entry, state);
     const memberships = entry.memberships.map((m) =>
-      membershipRow(m, entry, tracked, action === "Reconnect"),
+      membershipRow(m, entry, tracked, action === "Reconnect", provider),
     );
     const holdsHome = memberships.some((m) => m.home);
     const holdsNew = memberships.some((m) => m.isNew);
     const source = sourceBy.get(entry.key);
-    const hubHoldsKey = hub.hubSourced && !entry.pending && entry.connection !== "disconnected";
+    const hubHoldsKey =
+      !isChatgpt && hub.hubSourced && !entry.pending && entry.connection !== "disconnected";
+    const fix = chatgptState === "signed-out" ? CHATGPT_FIX : null;
     const setAt = accountUuid === null ? undefined : input.keySetAt?.get(accountUuid);
     const orgPart =
       memberships.length === 1
@@ -630,7 +795,7 @@ export function accountsView(input: AccountsViewInput): AccountsView {
     return {
       key: entry.key,
       accountUuid,
-      provider: providerOf(entry),
+      provider,
       pending: entry.pending,
       avatar: entry.pending
         ? { letter: PENDING_AVATAR, dashed: true }
@@ -639,13 +804,23 @@ export function accountsView(input: AccountsViewInput): AccountsView {
       sub,
       userLabel,
       email,
-      connection: entry.pending
-        ? null
-        : {
-            state,
-            text: (hub.hubSourced ? HUB_CONNECTION_WORDS : CONNECTION_WORDS)[state],
-            tone: connectionTone(state),
-          },
+      connection: isChatgpt
+        ? chatgptState === null
+          ? null
+          : {
+              state: chatgptState === "signed-in" ? "connected" : "disconnected",
+              text: CHATGPT_ACCOUNT_WORDS[chatgptState],
+              tone: chatgptConnectionTone(chatgptState),
+            }
+        : entry.pending
+          ? null
+          : {
+              state,
+              text: (hub.hubSourced ? HUB_CONNECTION_WORDS : CONNECTION_WORDS)[state],
+              tone: connectionTone(state),
+            },
+      chatgptState,
+      fix,
       action,
       track: {
         on: tracked,
@@ -659,7 +834,7 @@ export function accountsView(input: AccountsViewInput): AccountsView {
               : ACCOUNT_TRACK_TITLE.off,
       },
       tools: {
-        rename: entry.pending ? null : userLabel !== null ? "Rename" : "Label",
+        rename: entry.pending || isChatgpt ? null : userLabel !== null ? "Rename" : "Label",
         disconnect:
           local !== null && accountUuid !== null
             ? { kind: "account", accountUuid }
@@ -671,13 +846,13 @@ export function accountsView(input: AccountsViewInput): AccountsView {
             ? `key set ${formatWallDayMonth(setAt, input.display)}`
             : null,
         localKey:
-          !hub.hubSourced || entry.pending
+          !hub.hubSourced || entry.pending || isChatgpt
             ? null
             : local === null && !legacyHere
               ? LOCAL_KEY_WORDS.none
               : LOCAL_KEY_WORDS.held,
       },
-      usePct: accountUse(entry, nowMs),
+      usePct: accountUse(entry, nowMs, input.chatgpt?.memberships),
       seenThrough: seenThrough(source, gatewayHost),
       hubHoldsKey,
       disconnectNote: hubHoldsKey && hub.hubHost !== null ? disconnectNote(hub.hubHost) : null,
@@ -686,7 +861,7 @@ export function accountsView(input: AccountsViewInput): AccountsView {
       holdsNew,
       fold: {
         foldable,
-        openByDefault: !foldable || action !== null || holdsNew || holdsHome,
+        openByDefault: !foldable || action !== null || fix !== null || holdsNew || holdsHome,
         line: `${email ?? title} · ${orgPart}`,
       },
     };
@@ -697,8 +872,16 @@ export function accountsView(input: AccountsViewInput): AccountsView {
     entry: AccountEntry,
     accountOn: boolean,
     reconnect: boolean,
+    provider: Provider,
   ): MembershipRowView => {
     const rosterEntry = rosterBy.get(m.organizationUuid);
+    // A ChatGPT workspace nobody renamed is named by its plan word, else
+    // `Workspace <first 8>` (ADR-0169 §2); its rename is an Organization's
+    // (§1).
+    const fallback =
+      provider === "openai"
+        ? chatgptWorkspaceFallback(m.organizationUuid)
+        : organizationLabel(new Map(), m.organizationUuid);
     const others = entries
       .filter((e) => e.key !== entry.key)
       .filter((e) => e.memberships.some((x) => x.organizationUuid === m.organizationUuid))
@@ -706,30 +889,66 @@ export function accountsView(input: AccountsViewInput): AccountsView {
     return {
       organizationUuid: m.organizationUuid,
       label: organizationLabel(labels, m.organizationUuid),
-      bareLabel: rosterEntry?.label ?? organizationLabel(new Map(), m.organizationUuid),
+      bareLabel: rosterEntry?.label ?? fallback,
       renamed: rosterEntry?.renamed ?? false,
-      defaultLabel: rosterEntry?.plan ?? `Organization ${m.organizationUuid.slice(0, 8)}`,
+      defaultLabel:
+        rosterEntry?.plan ??
+        (provider === "openai" ? fallback : `Organization ${m.organizationUuid.slice(0, 8)}`),
       plan: rosterEntry?.plan ?? null,
       isNew: rosterEntry !== undefined && isNewOrganization(rosterEntry, input.lastOpenedAt),
       also: others.length === 0 ? null : `also ${others.join(", ")}`,
       assigned: assignedWordsOrNull(assignedBy.get(m.organizationUuid) ?? 0),
-      read: readNote(m, reconnect, nowMs),
+      read:
+        provider === "openai"
+          ? chatgptReadNote(entry, m, chatgpt?.memberships)
+          : readNote(m, reconnect, nowMs),
       home: m.home,
-      track: organizationTrack(m.organizationUuid, rosterEntry, settings, accountOn),
+      track: organizationTrack(m.organizationUuid, rosterEntry, settings, accountOn, provider),
     };
   };
 
-  // Providers, in first-seen order; Claude alone today (`providerOf`). With
-  // no Account at all, Claude's section still shows, to add the first.
-  const providerIds: ProviderId[] = entries.length === 0 ? ["anthropic"] : [];
-  for (const e of entries) {
-    const p = providerOf(e);
-    if (!providerIds.includes(p)) providerIds.push(p);
-  }
-  const two = providerIds.length > 1;
+  // Both Providers' Containers always show, Claude's first (ADR-0168 §1):
+  // an Excluded provider's is its header and one line.
+  const providerIds: Provider[] = ["anthropic", "openai"];
+  const two = trackedProviders.length > 1;
+  const entriesOf = (provider: Provider) => entries.filter((e) => providerOf(e) === provider);
 
   const providers = providerIds.map((provider): ProviderSectionView => {
-    const all = entries.filter((e) => providerOf(e) === provider);
+    const on = trackedProviders.includes(provider);
+    const isChatgpt = provider === "openai";
+    const tracking = {
+      on,
+      canToggle: settings !== null && !(on && trackedProviders.length === 1),
+      text: on ? PROVIDER_TRACK.on : PROVIDER_TRACK.off,
+      title:
+        on && trackedProviders.length === 1
+          ? PROVIDER_TRACK.last(provider)
+          : on
+            ? PROVIDER_TRACK.onTitle(provider)
+            : PROVIDER_TRACK.offTitle(provider),
+    };
+    const head = {
+      provider,
+      name: PROVIDER_NAMES[provider],
+      showMark: true,
+      addAccount: isChatgpt ? null : PROVIDER_SECTION.addAccount,
+      description: isChatgpt ? PROVIDER_SECTION.chatgptDescription : PROVIDER_SECTION.description,
+      tracking,
+    };
+    if (!on) {
+      return {
+        ...head,
+        addAccount: null,
+        description: excludedProviderLine(provider),
+        excludedLine: excludedProviderLine(provider),
+        trouble: null,
+        fault: false,
+        filterPlaceholder: null,
+        cards: [],
+        notTracked: null,
+      };
+    }
+    const all = entriesOf(provider);
     const foldable = all.length > CARDS_FOLD_PAST;
     const cards = all.map((e) => cardOf(e, foldable));
     const tracked = cards.filter((c) => c.track.on);
@@ -739,12 +958,22 @@ export function accountsView(input: AccountsViewInput): AccountsView {
       "used",
     ).map((r) => r.card);
     off.sort(byTitle);
+    const trouble =
+      isChatgpt && chatgpt?.codexHomes?.length === 0
+        ? {
+            title: NO_CODEX_HOME.title,
+            reason: NO_CODEX_HOME.reason(chatgpt.codexPaths),
+            action: NO_CODEX_HOME.action,
+          }
+        : null;
     return {
-      provider,
-      name: PROVIDER_NAMES[provider],
-      showMark: two,
-      addAccount: PROVIDER_SECTION.addAccount,
-      description: PROVIDER_SECTION.description,
+      ...head,
+      excludedLine: null,
+      trouble,
+      fault:
+        isChatgpt &&
+        (trouble !== null ||
+          chatgptStatusFault(chatgpt?.memberships, chatgpt?.codexBinary ?? undefined) !== null),
       filterPlaceholder: foldable ? filterPlaceholder(all.length) : null,
       cards: ranked,
       notTracked:
@@ -752,7 +981,7 @@ export function accountsView(input: AccountsViewInput): AccountsView {
           ? null
           : {
               title: NOT_TRACKED.title(off.length),
-              hint: NOT_TRACKED.hint,
+              hint: isChatgpt ? NOT_TRACKED.chatgptHint : NOT_TRACKED.hint,
               hasNew: off.some((c) => c.holdsNew),
               foldedByDefault: off.length > NOT_TRACKED_FOLD_PAST,
               cards: off,
@@ -760,19 +989,19 @@ export function accountsView(input: AccountsViewInput): AccountsView {
     };
   });
 
+  // The Home select of each tracked Provider past one Account (ADR-0136 §5),
+  // once it has a Home: with none the sidecar excludes nothing of Claude's,
+  // and a pick would narrow every set (`homeMembershipPatch` refuses it).
+  const selects = providers
+    .filter((p) => p.tracking.on && entriesOf(p.provider).length > 1 && homeOf(p.provider) !== null)
+    .map((p) => homeSelect(p, two, homeOf(p.provider), labels, rosterBy));
+
   return {
-    eyebrow: entries.length > 1 ? ACCOUNTS_EYEBROW.many : ACCOUNTS_EYEBROW.one,
     strips: strips(input, providers),
-    // No Home membership: the sidecar excludes nothing, and a pick would
-    // narrow every set (`homeMembershipPatch` refuses it), so no select.
     home:
-      entries.length <= 1 || home === null
+      selects.length === 0
         ? null
-        : {
-            title: HOME_SECTION.title,
-            description: HOME_SECTION.description,
-            selects: providers.map((p) => homeSelect(p, two, home, labels, rosterBy)),
-          },
+        : { title: HOME_SECTION.title, description: HOME_SECTION.description, selects },
     providers,
     gateways: gatewaysView(input, titles),
   };
@@ -803,6 +1032,26 @@ function readNote(m: AccountMembership, reconnect: boolean, nowMs: number): Read
     return { kind: "unreadable", text: UNREADABLE_PILL, title: UNREADABLE_TITLE, reconnect: false };
   }
   return null;
+}
+
+// A ChatGPT Membership's note (ADR-0168 §2): `Not readable now` while no
+// Codex home has its workspace selected. A ChatGPT reading is never stale
+// (ADR-0152 §4).
+function chatgptReadNote(
+  entry: AccountEntry,
+  m: AccountMembership,
+  statuses: readonly ChatgptMembershipStatus[] | undefined,
+): ReadNoteView | null {
+  const status = (statuses ?? []).find(
+    (x) => x.accountUuid === entry.accountUuid && x.organizationUuid === m.organizationUuid,
+  );
+  if (status?.readability !== "unreadable") return null;
+  return {
+    kind: "unreadable",
+    text: CHATGPT_UNREADABLE_WORDS,
+    title: CHATGPT_UNREADABLE_TITLE,
+    reconnect: false,
+  };
 }
 
 function seenThrough(
@@ -850,6 +1099,7 @@ function strips(input: AccountsViewInput, providers: readonly ProviderSectionVie
       lead: HUB_STRIP.lead,
       host: input.hub.hubHost,
       tail: HUB_STRIP.tail,
+      chatgpt: (input.trackedProviders ?? []).includes("openai") ? HUB_STRIP.chatgpt : null,
       sendKeys: {
         label: HUB_STRIP.sendKeysLabel,
         title: HUB_STRIP.sendKeysTitle,

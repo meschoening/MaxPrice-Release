@@ -1,8 +1,12 @@
 import {
-  pendingAccountKey,
+  OPENAI_PROVIDER,
+  pendingAccountKeyAt,
+  providerOf,
   resolveMergeTarget,
+  type EventProvider,
   type HomeMembership,
   type HubMachine,
+  type Provider,
 } from "@maxprice/shared";
 import type { StoredEvent } from "./store";
 
@@ -54,6 +58,14 @@ import type { StoredEvent } from "./store";
 // an unstamped usage-limits reading (`sampleAccount`), never a row.
 // `StoredEvent.accountUuid` / `accountEmailHash` stay evidence, exactly as the
 // Organization tag does.
+//
+// Since Map 10 (#826) every rule here is per Provider, and never crosses one:
+// an owner-less Codex row (`provider: "openai"`) is presumed under ChatGPT's
+// Home membership, this machine's or the one its machine published as
+// `homeMemberships.openai` (the `openai` half), never under a Claude one, and
+// no Organization assertion answers it, since a claim names a Claude session
+// (ADR-0155 §13 leaves a Codex session ref to the slice that needs one). A
+// Claude row is answered exactly as before.
 
 // A Membership assertion's resolved claim (ADR-0137 §5): the Organization a
 // session's owner-less usage belongs to and, optionally, the Account. An
@@ -97,6 +109,18 @@ export type Presumption = {
   // its writer. It answers an unstamped usage-limits reading's Account
   // (`sampleAccount`, ADR-0139 §8) and never a usage row's (#635).
   readonly membershipRoster: ReadonlyMap<string, ReadonlySet<string>>;
+  // OpenAI's half (ADR-0153 §5, ADR-0155 §4): ChatGPT's Home membership on
+  // this machine, null while ChatGPT is excluded or none is chosen, and the
+  // ChatGPT Home Organizations other machines published. Only a Codex row is
+  // answered from it.
+  readonly openai: ProviderHomes;
+};
+
+// One Provider's Homes: this machine's Home membership and every other
+// machine's published Home Organization.
+export type ProviderHomes = {
+  readonly selfHome: HomeMembership | null;
+  readonly homeOrganizationByMachine: ReadonlyMap<string, string>;
 };
 
 // The one empty map every presumption that names no peer Homes shares. Shared
@@ -115,14 +139,21 @@ const NO_ROSTER: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 // never-mutated set, like NO_ASSERTIONS.
 export const NO_DORMANT: ReadonlySet<string> = new Set();
 
+// OpenAI's half of a presumption that knows no ChatGPT Home.
+const NO_PROVIDER_HOMES: ProviderHomes = {
+  selfHome: null,
+  homeOrganizationByMachine: NO_PUBLISHED_HOME_ORGANIZATIONS,
+};
+
 // A NEW identity per call — a holder compares identity, never contents.
 export function createPresumption(
   selfHome: HomeMembership | null,
   homeOrganizationByMachine: ReadonlyMap<string, string> = NO_PUBLISHED_HOME_ORGANIZATIONS,
   assertedBySession: ReadonlyMap<string, MembershipClaim> = NO_ASSERTIONS,
   membershipRoster: ReadonlyMap<string, ReadonlySet<string>> = NO_ROSTER,
+  openai: ProviderHomes = NO_PROVIDER_HOMES,
 ): Presumption {
-  return { selfHome, homeOrganizationByMachine, assertedBySession, membershipRoster };
+  return { selfHome, homeOrganizationByMachine, assertedBySession, membershipRoster, openai };
 }
 
 // A Home membership whose Account is unknown: the Home organization alone, as
@@ -146,8 +177,20 @@ export function withSelfHome(p: Presumption, selfHome: HomeMembership | null): P
 export function withMachineDirectory(
   p: Presumption,
   homeOrganizationByMachine: ReadonlyMap<string, string>,
+  openaiHomeOrganizationByMachine: ReadonlyMap<string, string> = NO_PUBLISHED_HOME_ORGANIZATIONS,
 ): Presumption {
-  return { ...p, homeOrganizationByMachine };
+  return {
+    ...p,
+    homeOrganizationByMachine,
+    openai: { ...p.openai, homeOrganizationByMachine: openaiHomeOrganizationByMachine },
+  };
+}
+
+// The OpenAI Home writer's swap (#826): a new identity with this machine's
+// ChatGPT Home membership replaced, null while ChatGPT is excluded or none is
+// chosen, and every other half kept as it is.
+export function withOpenaiHome(p: Presumption, selfHome: HomeMembership | null): Presumption {
+  return { ...p, openai: { ...p.openai, selfHome } };
 }
 
 // The assertion writer's swap (bootSidecar()'s `installAssertions`, #310,
@@ -228,6 +271,7 @@ function viewerMergeClass(
 export function publishedHomeOrganizations(
   machines: readonly HubMachine[],
   selfMachineId: string,
+  provider: Provider = "anthropic",
 ): ReadonlyMap<string, string> {
   const byId = new Map(machines.map((m) => [m.machineId, m]));
   const viewer = viewerMergeClass(machines, selfMachineId);
@@ -235,7 +279,7 @@ export function publishedHomeOrganizations(
   for (const m of machines) {
     if (viewer.has(m.machineId)) continue;
     const target = resolveMergeTarget(machines, m.machineId);
-    const home = byId.get(target)?.homeMemberships?.anthropic?.organizationUuid;
+    const home = byId.get(target)?.homeMemberships?.[provider]?.organizationUuid;
     if (typeof home === "string" && home !== "") homes.set(m.machineId, home);
   }
   return homes.size === 0 ? NO_PUBLISHED_HOME_ORGANIZATIONS : homes;
@@ -296,8 +340,16 @@ export function sameAssertions(
 // out-rank the Home this machine is actually running under. A peer that
 // published no Home, or is absent from the directory, is presumed under the
 // viewer's Home Organization too (ADR-0098, ADR-0103), unchanged by #635.
-export function presumedOrganization(p: Presumption, machineId: string): string | undefined {
-  return p.homeOrganizationByMachine.get(machineId) ?? p.selfHome?.organizationUuid;
+//
+// `provider` names the row's Provider (#826): a Codex row is presumed under
+// ChatGPT's Homes alone, a Claude row (no `provider`) under Claude's.
+export function presumedOrganization(
+  p: Presumption,
+  machineId: string,
+  provider?: EventProvider,
+): string | undefined {
+  const homes = provider === OPENAI_PROVIDER ? p.openai : p;
+  return homes.homeOrganizationByMachine.get(machineId) ?? homes.selfHome?.organizationUuid;
 }
 
 // The Organization a session's owner-less rows are asserted to (#309), or
@@ -340,8 +392,10 @@ export function dormantSessions(
 // rather than `Pick`ed, because a wire row omits the key where a `StoredEvent`
 // carries it as `undefined`, and both mean "no evidence". Type-only — a
 // `StoredEvent` passes exactly as before.
+// `provider` is the row's Provider, absent for Claude (ADR-0155 §4).
 export type OrganizationResolvable = Pick<StoredEvent, "sessionId" | "machineId"> & {
   organizationUuid?: string;
+  provider?: EventProvider;
 };
 
 // The Account evidence a row carries, as the store resolved it (ADR-0137 §2):
@@ -357,18 +411,26 @@ export type AccountResolvable = OrganizationResolvable & {
 // THE Account key of a row's evidence: its uuid, or `pending:<hash>` for a
 // Pending account, or `undefined` when the row carries no Account evidence.
 // The key the tracked Account set, the Account axis and a Membership compare.
+// A Codex row's hash, a Gateway credential's email (ADR-0150 §3), is ChatGPT's
+// Pending account, `openai-pending:<hash>` (#843), never a claude.ai one.
 export function accountKeyOf(e: {
+  provider?: EventProvider;
   accountUuid?: string;
   accountEmailHash?: string;
 }): string | undefined {
   if (e.accountUuid !== undefined) return e.accountUuid;
-  return e.accountEmailHash === undefined ? undefined : pendingAccountKey(e.accountEmailHash);
+  if (e.accountEmailHash === undefined) return undefined;
+  return pendingAccountKeyAt(providerOf(e), e.accountEmailHash);
 }
 
 // THE resolution, and the only one: evidence first, assertion second,
 // presumption third. Every axis, report and scope that asks "which Organization
 // does this event count under?" asks it here.
+// A Codex row has no assertion step (#826): no claim names a Codex session.
 export function eventOrganization(e: OrganizationResolvable, p: Presumption): string | undefined {
+  if (e.provider !== undefined) {
+    return e.organizationUuid ?? presumedOrganization(p, e.machineId, e.provider);
+  }
   return (
     e.organizationUuid ??
     assertedOrganization(p, e.sessionId) ??
@@ -398,7 +460,7 @@ export function eventOrganization(e: OrganizationResolvable, p: Presumption): st
 export function eventAccount(e: AccountResolvable, p: Presumption): string | undefined {
   const evidence = accountKeyOf(e);
   if (evidence !== undefined) return evidence;
-  if (e.organizationUuid !== undefined) return undefined;
+  if (e.organizationUuid !== undefined || e.provider !== undefined) return undefined;
   return p.assertedBySession.get(e.sessionId)?.accountUuid;
 }
 
@@ -424,7 +486,9 @@ export function eventOrganizationResolution(
   p: Presumption,
 ): OrganizationResolution | undefined {
   if (e.organizationUuid !== undefined) return "evidence";
-  if (assertedOrganization(p, e.sessionId) !== undefined) return "assigned";
-  if (presumedOrganization(p, e.machineId) !== undefined) return "presumed";
+  if (e.provider === undefined && assertedOrganization(p, e.sessionId) !== undefined) {
+    return "assigned";
+  }
+  if (presumedOrganization(p, e.machineId, e.provider) !== undefined) return "presumed";
   return undefined;
 }

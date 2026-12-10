@@ -1,11 +1,12 @@
 import { ChevronDown } from "lucide-react";
-import type { HomeView, StripView } from "@/lib/accounts-view";
-import { cn } from "@/lib/utils";
+import { STALE_RECONNECT, type HomeSelectView, type StripView } from "@/lib/accounts-view";
+import { SettingRow } from "../settings-rows";
 
-// The head of Settings › Accounts (#621): the attention strips, shown only
-// when they apply (the expired legacy key, ADR-0138 §12; dead keys, §8; a
-// hub-connected client, §7), and the Home membership select (ADR-0136 §5),
-// hidden at one Account. Pure.
+// Settings › Accounts' notices and Home row (#621; ADR-0164 §3). The notices
+// lead the section while something needs the user, each with the one button
+// that fixes it (the expired legacy key, ADR-0138 §12; dead keys, §8; a
+// hub-connected client, §7). The Home row sits in its Provider's Container,
+// hidden at one Account (ADR-0136 §5). Pure.
 
 export function AccountStrips({
   strips,
@@ -66,6 +67,15 @@ export function AccountStrips({
                   ))}
                   . {strip.tail}
                 </span>
+                {strip.accounts[0] !== undefined ? (
+                  <button
+                    type="button"
+                    className="chip warn"
+                    onClick={() => onReconnect(strip.accounts[0]!.key)}
+                  >
+                    {STALE_RECONNECT}
+                  </button>
+                ) : null}
               </div>
             );
           case "hub":
@@ -76,6 +86,7 @@ export function AccountStrips({
                     {strip.lead}
                     <b>{strip.host}</b>
                     {strip.tail}
+                    {strip.chatgpt}
                   </span>
                   <button
                     type="button"
@@ -109,48 +120,51 @@ function optionValue(o: { organizationUuid: string; accountUuid: string | null }
   return `${o.organizationUuid}|${o.accountUuid ?? ""}`;
 }
 
-export function HomeMembershipSelects({
-  home,
+// A Provider's Home row: the select of its tracked Accounts' Memberships.
+export function HomeRow({
+  title,
+  description,
+  select,
+  anchored = true,
   onPick,
 }: {
-  home: HomeView;
+  title: string;
+  description: string;
+  select: HomeSelectView;
+  // Whether the row carries the Home membership's anchor: only the first
+  // Provider's does, so two Providers' rows never share one.
+  anchored?: boolean;
   onPick: (organizationUuid: string, accountUuid: string) => void;
 }): React.ReactElement {
+  const chosen = select.options.find((o) => o.selected);
   return (
-    <>
-      {home.selects.map((select) => {
-        const chosen = select.options.find((o) => o.selected);
-        return (
-          <div key={select.provider} className="row-line acct-home-row">
-            {select.showMark ? (
-              <span className={cn("acct-mark", select.provider)} title={select.providerName}>
-                {select.providerName[0]}
-              </span>
-            ) : null}
-            <div className="select-wrap acct-home-select">
-              <select
-                className="input"
-                aria-label={
-                  select.showMark ? `${select.providerName} Home membership` : "Home membership"
-                }
-                value={chosen === undefined ? "" : optionValue(chosen)}
-                onChange={(e) => {
-                  const [organizationUuid, accountUuid] = e.target.value.split("|");
-                  if (organizationUuid && accountUuid) onPick(organizationUuid, accountUuid);
-                }}
-              >
-                {chosen === undefined ? <option value="">Choose a Membership…</option> : null}
-                {select.options.map((o) => (
-                  <option key={optionValue(o)} value={optionValue(o)}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown aria-hidden />
-            </div>
-          </div>
-        );
-      })}
-    </>
+    <SettingRow
+      title={title}
+      description={description}
+      id={anchored ? undefined : null}
+      control={
+        <div className="select-wrap acct-home-select">
+          <select
+            className="input"
+            aria-label={
+              select.showMark ? `${select.providerName} Home membership` : "Home membership"
+            }
+            value={chosen === undefined ? "" : optionValue(chosen)}
+            onChange={(e) => {
+              const [organizationUuid, accountUuid] = e.target.value.split("|");
+              if (organizationUuid && accountUuid) onPick(organizationUuid, accountUuid);
+            }}
+          >
+            {chosen === undefined ? <option value="">Choose a Membership…</option> : null}
+            {select.options.map((o) => (
+              <option key={optionValue(o)} value={optionValue(o)}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <ChevronDown aria-hidden />
+        </div>
+      }
+    />
   );
 }

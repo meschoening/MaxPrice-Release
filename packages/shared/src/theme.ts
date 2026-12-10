@@ -1,25 +1,21 @@
-// The pure half of the theme mechanism (ADR-0043) — the preference contract
-// both apps' theme chips speak. Two consumers, one implementation: the desktop
-// topbar chip (apps/desktop/src/components/Topbar.tsx) and the hub console's
-// header chip (apps/hub-desktop/src/App.tsx). They used to carry byte-identical
-// copies of the cycle, the parse/resolve rules, and the chip label template —
-// em dash included — kept aligned only by a pair of "keep in lockstep"
-// comments. Nothing enforced that; this module removes the need to.
+// The pure half of the theme mechanism (ADR-0043, ADR-0160) — the preference
+// contract both apps speak: the Desktop client's Settings › Appearance and the
+// hub console's Appearance card (apps/hub-desktop/src/components/AppearanceCard.tsx).
 //
 // Everything here is DOM-free. Each app's src/lib/theme.ts owns the parts that
-// touch the machine — the localStorage key it shares with its own
+// touch the machine — the localStorage keys it shares with its own
 // public/theme-boot.js, the <html data-theme> stamp, and the useTheme hook —
 // and re-exports this contract so app code has one theme import.
 
+// The Theme preference (ADR-0160 §2): Match the system, Light or Dark.
 export type ThemePref = "system" | "light" | "dark";
 
-// The chip's cycle order. "system" leads because it is the default and a
-// meaningful state of its own, not merely the absence of a preference.
-const CYCLE: readonly ThemePref[] = ["system", "light", "dark"];
+// The Dark theme (ADR-0160 §2): which look fills the night side.
+export type DarkTheme = "black" | "classic";
 
-export function nextThemePref(pref: ThemePref): ThemePref {
-  return CYCLE[(CYCLE.indexOf(pref) + 1) % CYCLE.length] ?? "system";
-}
+// A Theme (ADR-0160 §1): the one look a surface is drawn in, and the value
+// <html data-theme> carries. Never "dark" and never "system".
+export type Theme = "light" | DarkTheme;
 
 // The stored preference is EXPLICIT ("light" | "dark") or absent for "system".
 // Anything else — a stale value, a hand-edited one — reads as "system".
@@ -27,16 +23,18 @@ export function parseThemePref(stored: string | null): ThemePref {
   return stored === "light" || stored === "dark" ? stored : "system";
 }
 
-// The resolved mode that <html data-theme> carries. `osDark` is the caller's
-// prefers-color-scheme reading, taken as a parameter so this stays DOM-free.
-export function resolveTheme(pref: ThemePref, osDark: boolean): "light" | "dark" {
-  return pref === "system" ? (osDark ? "dark" : "light") : pref;
+// The stored Dark theme is "classic" or absent for Black (ADR-0160 §3: an
+// install that never chose one shows Black, with no upgrade code). Anything
+// else reads as Black.
+export function parseDarkTheme(stored: string | null): DarkTheme {
+  return stored === "classic" ? "classic" : "black";
 }
 
-// Accessible name (and tooltip) for the icon-only theme chip. The chips show a
-// glyph and no words, so this string IS the accessible name in both apps. It
-// names the NEXT state as well as the current one — the ambiguity a bare cycle
-// button otherwise leaves you to guess at.
-export function themeChipLabel(pref: ThemePref): string {
-  return `Theme: ${pref} — click for ${nextThemePref(pref)}`;
+// The resolved Theme that <html data-theme> carries (ADR-0160 §2): Light when
+// the preference is Light, or Match the system while the system is light;
+// otherwise the Dark theme. `osDark` is the caller's prefers-color-scheme
+// reading, taken as a parameter so this stays DOM-free.
+export function resolveTheme(pref: ThemePref, darkTheme: DarkTheme, osDark: boolean): Theme {
+  const dark = pref === "dark" || (pref === "system" && osDark);
+  return dark ? darkTheme : "light";
 }

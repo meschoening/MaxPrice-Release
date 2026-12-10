@@ -1,5 +1,6 @@
 import type { GatewayState } from "@maxprice/shared";
 import {
+  codexCredentials,
   credentialEmailHashes,
   inferStatisticsOff,
   reduceCliProxyRecord,
@@ -15,9 +16,11 @@ import {
 // to its credential's email hash, and two successive reads with no record
 // read between them while a credential's counters rose say `statistics-off`
 // (`inferStatisticsOff`). The queue is then read dry, each record reduced
-// with the caller's resolver (a failed attempt skipped, §2), and the reduced
-// records handed to the caller's sink. The caller owns the state's storage,
-// its scheduling, and what a sink does with a record.
+// with the caller's resolver (a failed attempt skipped, §2; a Codex record
+// reduced as one, its workspace from its credential and no resolver applied,
+// ADR-0150), and the reduced records handed to the caller's sink. The caller
+// owns the state's storage, its scheduling, and what a sink does with a
+// record.
 
 export const CREDENTIALS_REFRESH_MS = 5 * 60_000;
 
@@ -63,7 +66,9 @@ export async function drainGatewayOnce(
   step: GatewayDrainStep,
 ): Promise<number> {
   const { api, now } = step;
+  let readCredentialsNow = false;
   if (g.credentialsAt === null || now() - g.credentialsAt >= step.refreshMs) {
+    readCredentialsNow = true;
     const listed = await api.listCredentials();
     if (step.gone()) return 0;
     if (!listed.ok) {
@@ -95,11 +100,35 @@ export async function drainGatewayOnce(
     g.lastRecordAt = new Date(now()).toISOString();
     g.statisticsOff = false;
   }
+  // A Codex record served by a credential added since the list was read
+  // would name no workspace (ADR-0150 §3): read the list again, once, and
+  // lay its Codex credentials (workspace and email hash) over the cached
+  // ones for this drain alone. Over, not instead: a credential rotated out
+  // since may still name earlier records. The baseline, its schedule and
+  // `afterCredentials` are untouched, so every Claude record is reduced, and
+  // the next read falls, as before. Until that read, each drain carrying such
+  // a record reads the list.
   const credentials = credentialEmailHashes(g.credentials ?? []);
+  const codex = codexCredentials(g.credentials ?? []);
+  const known = new Set((g.credentials ?? []).map((c) => c.authIndex));
+  if (
+    !readCredentialsNow &&
+    !step.gone() &&
+    drained.records.some((r) => r.codex && r.authIndex !== undefined && !known.has(r.authIndex))
+  ) {
+    const listed = await api.listCredentials();
+    if (listed.ok) {
+      const fresh = listed.credentials.filter((c) => c.codex === true);
+      for (const [authIndex, credential] of codexCredentials(fresh))
+        codex.set(authIndex, credential);
+      for (const [authIndex, hash] of credentialEmailHashes(fresh))
+        credentials.set(authIndex, hash);
+    }
+  }
   const resolve = step.resolver();
   const reduced: ReducedCliProxyRecord[] = [];
   for (const record of drained.records) {
-    const r = reduceCliProxyRecord(record, { credentials, resolve });
+    const r = reduceCliProxyRecord(record, { credentials, codexCredentials: codex, resolve });
     if (r !== null) reduced.push(r);
   }
   if (reduced.length > 0) step.sink(reduced);

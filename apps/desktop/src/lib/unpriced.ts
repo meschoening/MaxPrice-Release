@@ -1,4 +1,4 @@
-import { normalizeModelName, type ModelFamily } from "@maxprice/shared";
+import { modelFamily, type ModelFamily } from "@maxprice/shared";
 
 // #110 / ADR-0087 — joining a row's raw model names against the GLOBAL
 // unpriced set the sidecar publishes on `pricing.unpricedModels`. The wire
@@ -15,7 +15,7 @@ export function unpricedIn(models: readonly string[], unpriced: ReadonlySet<stri
 }
 
 // Family → the raw unpriced names under it. Badges and legends show families
-// (the `normalizeModelName` contract everywhere), so a family is marked when
+// (the `modelFamily` contract everywhere), so a family is marked when
 // ANY raw member is unpriced and the tooltip names the members.
 export function unpricedFamilies(
   models: readonly string[],
@@ -23,7 +23,7 @@ export function unpricedFamilies(
 ): Map<ModelFamily, string[]> {
   const out = new Map<ModelFamily, string[]>();
   for (const raw of unpricedIn(models, unpriced)) {
-    const family = normalizeModelName(raw);
+    const family = modelFamily(raw);
     const list = out.get(family);
     if (list) list.push(raw);
     else out.set(family, [raw]);

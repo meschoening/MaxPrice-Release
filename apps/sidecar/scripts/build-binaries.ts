@@ -142,6 +142,24 @@ function hostKey(): string {
   return hostKeyFrom(process.platform, process.arch);
 }
 
+// The `bun build` line for one target. `MAXPRICE_TEST_CODEX_SEARCH` is
+// defined away (#801, src/codex-search.ts), so the binary searches the
+// machine for `codex` and never reads the seam's global at runtime, which
+// BUN_OPTIONS=--preload could set.
+export function compileArgv(entryPath: string, outfile: string, bunTarget: string): string[] {
+  return [
+    "bun",
+    "build",
+    "--compile",
+    `--target=${bunTarget}`,
+    "--define",
+    "MAXPRICE_TEST_CODEX_SEARCH=undefined",
+    entryPath,
+    "--outfile",
+    outfile,
+  ];
+}
+
 async function compile(
   entry: string,
   outName: string,
@@ -155,18 +173,10 @@ async function compile(
 
   console.log(`[build] ${entry} → ${outfile}`);
   try {
-    const proc = Bun.spawn(
-      [
-        "bun",
-        "build",
-        "--compile",
-        `--target=${target.bunTarget}`,
-        entryPath,
-        "--outfile",
-        outfile,
-      ],
-      { stdout: "inherit", stderr: "inherit" },
-    );
+    const proc = Bun.spawn(compileArgv(entryPath, outfile, target.bunTarget), {
+      stdout: "inherit",
+      stderr: "inherit",
+    });
     const code = await proc.exited;
     if (code !== 0) throw new Error(`bun build failed for ${entry} (exit ${code})`);
   } finally {

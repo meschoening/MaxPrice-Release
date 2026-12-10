@@ -11,7 +11,7 @@ import type { ScopeQueryParams } from "./scope-params";
 
 // The uniform query-input shape accepted by every /api/<report> hook. `mode`
 // is optional here and defaults to "auto" in `normalize`; `projects` /
-// `models` are the filter rail's multi-select passthroughs (Part 4).
+// `models` are Filters' multi-select passthroughs (Part 4).
 export type ReportQueryInput = {
   since?: string;
   until?: string;
@@ -38,6 +38,12 @@ export type ReportQueryInput = {
   // Any present names the Scope alone (the sidecar ignores the two axes beside
   // them); absent or empty sends none, so every other URL stays byte-identical.
   memberships?: string[];
+  // The Provider axis (#828, ADR-0156 §3): the wire's Provider names,
+  // serialized as repeated `provider=` params. The Headless client's
+  // `--provider` sets it, and the Desktop's Provider switch while it is on one
+  // Provider (#801, ADR-0168 §6); on All the Desktop sets none, so its URLs
+  // stay byte-identical.
+  provider?: string[];
 };
 
 // Collapse a hook's loose input into the canonical QueryInput used for both
@@ -56,6 +62,7 @@ export function normalize(opts: ReportQueryInput): QueryInput {
     organization: opts.organization,
     account: opts.account,
     memberships: opts.memberships,
+    provider: opts.provider,
   };
 }
 
@@ -76,6 +83,7 @@ export function appendFilterParams(
     organization?: string[];
     account?: string[];
     memberships?: string[];
+    provider?: string[];
   },
 ): void {
   params.set("mode", input.mode);
@@ -98,11 +106,14 @@ export function appendFilterParams(
 //     to before the scope existed, and one token is the one param the v0.9.x
 //     Organization scope sent;
 //   - #632: the Account axis, absent unless named;
-//   - #637: the Scope as Memberships.
+//   - #637: the Scope as Memberships;
+//   - #828: the Provider axis, which the Headless client's `--provider` and
+//     the Desktop's Provider switch name (#801).
 export function appendScopeParams(params: URLSearchParams, scope: ScopeQueryParams): void {
   for (const o of [...(scope.organization ?? [])].sort()) params.append("organization", o);
   for (const a of [...(scope.account ?? [])].sort()) params.append("account", a);
   for (const m of [...(scope.memberships ?? [])].sort()) params.append("membership", m);
+  for (const p of [...(scope.provider ?? [])].sort()) params.append("provider", p);
 }
 
 // Shared URL composer for every /api/<report> endpoint. The param shape is
@@ -119,7 +130,7 @@ export function buildReportUrl(path: string, input: QueryInput): string {
 // --- /api/intraday (the renderer's `use-intraday.ts`) ------------------------
 
 // The hook's loose input. `mode` is optional and defaults to "auto" in
-// `normalizeIntradayInput` below; `projects` / `models` are the filter rail's
+// `normalizeIntradayInput` below; `projects` / `models` are Filters'
 // multi-select passthroughs, serialized as repeated query params.
 export type IntradayHookInput = {
   span: Span;

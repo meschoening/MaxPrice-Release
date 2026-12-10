@@ -1,7 +1,7 @@
 import type { HubConnection } from "./hub";
 
 // The Hub connection's label (ADR-0035): one line per `hubConnection` state,
-// shared by the Desktop client's sidebar foot and Settings › Usage hub and by
+// shared by the Desktop client's Connections and Settings › Usage hub and by
 // the Headless client's `maxprice status` (ADR-0118 §7's presentation tier,
 // moved here by #463). The dot and text-emphasis maps stay in the Desktop
 // client's `lib/hub-status.ts`: they are Tailwind classes, and only its

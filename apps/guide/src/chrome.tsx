@@ -1,13 +1,16 @@
-// The page's frame, the Desktop client's (ADR-0135 §1), rendered to static HTML
-// (ADR-0131 §9): a detached sidebar beside one Glass page panel, and below
-// 920px a frosted pill header whose Menu opens the same tree. Every control is
-// a link or a <details>, so no navigation needs JavaScript.
-import type { ReactNode } from "react";
+// The page's frame (ADR-0170 §1, §2), rendered to static HTML (ADR-0131 §9):
+// the app's top bar, holding the identity, the five sections and Releases;
+// an index of the current section's pages beside the page; and the page, its
+// title and lead on the page and each `## ` section in its own Container.
+// Below 920px the bar's links give way to a Menu holding the whole tree, and
+// the index becomes a strip of the section's pages under the bar. Every
+// control is a link or a <details>, so no navigation needs JavaScript.
+import { Fragment, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Icon } from "./icons";
-import { hrefBetween, SECTIONS, type Page } from "./pages";
+import { hrefBetween, SECTIONS, type Page, type Section } from "./pages";
 
-/** A `## ` heading the page keeps, for "On this page". */
+/** A `## ` heading the page keeps, for its section links. */
 export type Heading = { id: string; text: string };
 
 export type PageView = {
@@ -17,13 +20,17 @@ export type PageView = {
   version: string;
   /** The page's HTML up to its lead paragraph: the title, and the lead. */
   intro: string;
-  /** The rest of the page's HTML. */
-  body: string;
+  /**
+   * The rest of the page's HTML, one entry per Container: whatever stands
+   * between the lead and the first `## ` heading, if anything, then each
+   * `## ` section from its heading on.
+   */
+  sections: readonly string[];
   headings: readonly Heading[];
 };
 
-/** "On this page" lists the `## ` headings of a page with this many or more. */
-const ON_THIS_PAGE_MIN = 3;
+/** A page with this many `## ` headings or more lists them as section links. */
+const SECTION_LINKS_MIN = 3;
 
 const RELEASES_URL = "https://github.com/meschoening/MaxPrice-Release/releases";
 
@@ -32,16 +39,32 @@ export function renderChrome(view: PageView): string {
   return renderToStaticMarkup(<Frame {...view} />);
 }
 
-function Frame({ page, pages, version, intro, body, headings }: PageView) {
-  const landing = pages[0]!;
-  const onThisPage = headings.length >= ON_THIS_PAGE_MIN;
+function Frame({ page, pages, version, intro, sections, headings }: PageView) {
+  const home = pages[0]!;
+  const isLanding = page.section === null;
+  const linked = !isLanding && headings.length >= SECTION_LINKS_MIN;
   return (
     <>
       <a className="skip-link" href="#content">
         Skip to content
       </a>
       <header className="top-bar panel">
-        <Identity href={hrefBetween(page, landing)} />
+        <Identity href={hrefBetween(page, home)} />
+        <nav className="bar-sections" aria-label="Sections">
+          {presentSections(pages).map((section) => (
+            <a
+              key={section}
+              className={page.section === section ? "active" : undefined}
+              href={hrefBetween(page, firstOf(pages, section))}
+            >
+              {section}
+            </a>
+          ))}
+        </nav>
+        <a className="bar-releases external" href={RELEASES_URL}>
+          Releases
+          <Icon name="external" />
+        </a>
         <details className="guide-menu">
           <summary className="chip">Menu</summary>
           <nav className="menu-leaf panel" aria-label="Guide">
@@ -49,24 +72,31 @@ function Frame({ page, pages, version, intro, body, headings }: PageView) {
           </nav>
         </details>
       </header>
-      <div className="frame">
-        <aside className="sidebar panel">
-          <Identity href={hrefBetween(page, landing)} />
-          <nav className="sidebar-nav" aria-label="Guide">
-            <NavTree page={page} pages={pages} />
-          </nav>
-        </aside>
-        <main id="content" className={onThisPage ? "page panel has-rail" : "page panel"}>
-          <div className="page-column">
-            <article className="prose">
+      <div className={isLanding ? "frame landing" : "frame"}>
+        {page.section !== null && (
+          <SectionIndex
+            page={page}
+            pages={pages}
+            section={page.section}
+            headings={linked ? headings : []}
+          />
+        )}
+        <main id="content" className="page">
+          <article className="prose">
+            <div className="page-head">
               {page.section !== null && <p className="kicker eyebrow">{page.section}</p>}
               <Html html={intro} />
-              {onThisPage && <OnThisPage headings={headings} variant="box" />}
-              <Html html={body} />
-            </article>
-            <Pager page={page} pages={pages} />
-          </div>
-          {onThisPage && <OnThisPage headings={headings} variant="rail" />}
+              {linked && <SectionLinks headings={headings} />}
+            </div>
+            {sections.map((html, at) => (
+              <section
+                key={at}
+                className={isLanding ? "section" : "section panel"}
+                dangerouslySetInnerHTML={{ __html: html }}
+              />
+            ))}
+          </article>
+          <Pager page={page} pages={pages} />
         </main>
       </div>
       <footer className="site-foot">
@@ -90,14 +120,61 @@ function Identity({ href }: { href: string }) {
   );
 }
 
-// Home, then one open group per section, in SECTIONS' order; the current page
-// wears the accent pill, and its section's chevron the accent.
+/** The sections that hold pages, in SECTIONS' order. */
+function presentSections(pages: readonly Page[]): Section[] {
+  return SECTIONS.filter((section) => pages.some((p) => p.section === section));
+}
+
+function firstOf(pages: readonly Page[], section: Section): Page {
+  return pages.find((p) => p.section === section)!;
+}
+
+// The current section's pages beside the page, the current one in the
+// selected fill with the page's own section links under it (ADR-0170 §1).
+// Below 920px it is a strip of the pages under the bar, and the section links
+// show under the lead instead.
+function SectionIndex({
+  page,
+  pages,
+  section,
+  headings,
+}: {
+  page: Page;
+  pages: readonly Page[];
+  section: Section;
+  headings: readonly Heading[];
+}) {
+  return (
+    <nav className="section-index" aria-label={section}>
+      <p className="section-index-title">{section}</p>
+      {pages
+        .filter((p) => p.section === section)
+        .map((p) => (
+          <Fragment key={p.out}>
+            <NavLink from={page} to={p} />
+            {p === page && headings.length > 0 && (
+              <ul className="index-headings">
+                {headings.map((h) => (
+                  <li key={h.id}>
+                    <a href={`#${h.id}`}>{h.text}</a>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Fragment>
+        ))}
+    </nav>
+  );
+}
+
+// The Menu's tree: Home, then one open group per section, in SECTIONS' order;
+// the current page wears the selected fill.
 function NavTree({ page, pages }: { page: Page; pages: readonly Page[] }) {
-  const landing = pages[0]!;
+  const home = pages[0]!;
   return (
     <>
-      <NavLink from={page} to={landing} className="nav-home" />
-      {SECTIONS.filter((section) => pages.some((p) => p.section === section)).map((section) => (
+      <NavLink from={page} to={home} className="nav-home" />
+      {presentSections(pages).map((section) => (
         <details
           key={section}
           className={page.section === section ? "nav-group current" : "nav-group"}
@@ -136,15 +213,11 @@ function NavLink({ from, to, className }: { from: Page; to: Page; className?: st
   );
 }
 
-function OnThisPage({
-  headings,
-  variant,
-}: {
-  headings: readonly Heading[];
-  variant: "box" | "rail";
-}) {
+// The page's section links as a box under the lead, shown below 920px, where
+// the index is a strip with no room for them.
+function SectionLinks({ headings }: { headings: readonly Heading[] }) {
   return (
-    <nav className={`on-this-page ${variant}`} aria-label="On this page">
+    <nav className="section-links" aria-label="On this page">
       <p className="eyebrow">On this page</p>
       <ul>
         {headings.map((h) => (

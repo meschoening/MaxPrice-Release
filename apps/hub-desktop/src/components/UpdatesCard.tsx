@@ -2,11 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { USER_GUIDE_ADDRESS } from "@maxprice/shared";
 import { ControlRow, LinkRow, Row } from "@/components/Rows";
+import { StateLine } from "@/components/state-lines";
 import { logHubEvent } from "@/lib/hub-log";
 import { updateCardView, type UpdateCardState } from "@/lib/update-card";
 import { applyUpdate, detectUpdate, updatesSupported } from "@/lib/updater";
 import { openUserGuide, USER_GUIDE_HREF } from "@/lib/user-guide";
+import { useAutostart } from "@/state/use-autostart";
 import { useNowTick } from "@/state/use-now-tick";
+import { autostartRow } from "@/lib/presentation";
 
 // App info — the console's sixth card (map #143). A plain `panel card` peer of
 // the other five, not a recessive treatment and not a footer strip: the console's
@@ -26,7 +29,8 @@ import { useNowTick } from "@/state/use-now-tick";
 // Every update string is in `lib/update-card.ts`; this file is structure and
 // wiring only. All copy decisions live there with their reasoning.
 //
-// The User guide row (#564) closes the card, as it closes the client's App
+// Starts at login (ADR-0051) follows the Updates row, moved here when the
+// Hub status card went (ADR-0163 §3): it is the app's, not the daemon's. The User guide row (#564) closes the card, as it closes the client's App
 // info: the guide's address as a link, which opens the Hub tray app's Overview
 // in the default browser. Its words are the client's, from the shared
 // user-guide constants.
@@ -86,8 +90,8 @@ export function UpdatesCard(): React.ReactElement {
     // macOS `applyUpdate` relaunches the app once the new one is in place. Only
     // the rejection path is reachable, and it is the one T2's table does not cover
     // — it returns to `available` with the button live and an `.err` line
-    // inside the same inset, the console's established shape for a failed
-    // action (HubStatusCard's firewall and compact insets do exactly this).
+    // under the same disclosure, the console's established shape for a failed
+    // action (the firewall fix and Compact now do exactly this).
     applyUpdate(update).catch((err: unknown) => {
       const detail = err instanceof Error ? err.message : String(err);
       logHubEvent(`updates: install of ${version} failed — ${detail}`);
@@ -122,11 +126,15 @@ export function UpdatesCard(): React.ReactElement {
   }, []);
 
   const view = updateCardView(state, now);
+  // Pending reads as "unsupported" ⇒ no row, rather than a row that flickers
+  // through a wrong answer on the way to the right one.
+  const { data: autostart } = useAutostart();
+  const login = autostartRow(autostart ?? "unsupported");
 
   return (
     <section className="panel card" aria-label="App info">
       <div className="card-head">
-        <span className="eyebrow">App info</span>
+        <h2 className="ctitle">App info</h2>
         <span className="status" />
       </div>
       <div className="krows">
@@ -149,32 +157,36 @@ export function UpdatesCard(): React.ReactElement {
           ) : null}
         </ControlRow>
       </div>
-      {/* Step 2 — consequential, so it lives INSIDE the disclosure. The control
-          relocates rather than mutating: the restart sentence cannot be skipped
-          on the way to the button. Neutral tint, not warn — a newer build
-          existing is not a fault, and spending the warn colour here would
-          devalue the firewall row two cards up. (`chip active` is glass's name
-          for the recipe the mock drew as `.chip.accent`.) */}
-      {view.below?.kind === "inset" ? (
-        <div className="inset" role="note">
-          <p className="lead">{view.below.lead}</p>
-          <p>{view.below.body}</p>
-          <div className="btns">
-            <button
-              type="button"
-              className="chip active"
-              disabled={view.below.action.disabled}
-              onClick={runInstall}
-            >
-              {view.below.action.label}
-            </button>
-          </div>
+      {/* Step 2 — consequential, so it lives in the disclosure, at the
+          right of the restart sentence. The control relocates rather than
+          mutating: the sentence cannot be skipped on the way to the button.
+          No dot — a newer build existing is not a fault, and spending the warn
+          colour here would devalue the firewall item in Needs attention; and
+          no box, inside a Container (ADR-0166 §10). (`chip active` is glass's
+          name for the recipe the mock drew as `.chip.accent`.) */}
+      {view.below?.kind === "disclosure" ? (
+        <>
+          <StateLine
+            role="note"
+            title={view.below.lead}
+            reason={view.below.body}
+            action={
+              <button
+                type="button"
+                className="chip active"
+                disabled={view.below.action.disabled}
+                onClick={runInstall}
+              >
+                {view.below.action.label}
+              </button>
+            }
+          />
           {view.below.error !== undefined ? (
             <p className="err" title={view.below.error.title}>
               {view.below.error.message}
             </p>
           ) : null}
-        </div>
+        </>
       ) : null}
       {view.below?.kind === "err" ? <p className="err">{view.below.body}</p> : null}
       {view.below?.kind === "hint" ? (
@@ -187,6 +199,19 @@ export function UpdatesCard(): React.ReactElement {
       {/* Last in the card, below the Updates row's disclosure, so the
           disclosure stays under the row it belongs to. */}
       <div className="krows">
+        {/* Does the always-on hub actually survive a reboot (ADR-0051)? Read
+            from the host's own registry, not the daemon — and read-only: the
+            one "no" the operator can act on is their own Task Manager opt-out,
+            which this app honours instead of silently overriding. Absent
+            entirely off Windows, where we manage no login entry. */}
+        {login !== null ? (
+          <Row
+            label="Starts at login"
+            value={login.value}
+            warn={login.warn}
+            title="Whether this installed app is registered to launch when you log in"
+          />
+        ) : null}
         <LinkRow
           label="User guide"
           value={USER_GUIDE_ADDRESS}

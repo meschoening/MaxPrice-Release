@@ -1,480 +1,433 @@
-import { useEffect, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
-import { Check, Copy } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useParams } from "react-router-dom";
 import {
   abbreviate,
-  deriveProjectPath,
-  formatAbsoluteTimestamp,
-  formatCost,
-  formatRelativeTime,
-  scopeKeyPart,
-  type CostMode,
-  type TimeDisplay,
+  deriveProjectName,
   foldMachineIdList,
+  formatCost,
+  parentProjectSlug,
+  type SessionEventFrame,
+  type SessionSummaryFrame,
 } from "@maxprice/shared";
-import { useFilters, type Metric } from "@/state/filters";
-import { useSettings, useTimeDisplay } from "@/state/use-settings";
-import { useScope } from "@/state/use-scope";
-import { useAllMembershipsScope } from "@/state/use-all-memberships-scope";
-import { isUnfilteredSession } from "@/lib/finder";
 import { useNowTick } from "@/state/use-now-tick";
-import { useSessionEvents, type SessionEventsData } from "@/state/use-session-events";
+import { useTimeDisplay } from "@/state/use-settings";
+import { useSessionStream, useSessionStreamInput } from "@/state/use-session-stream";
 import { useSessionRow } from "@/state/use-session-row";
 import { useMachineAxis, type MachineAxis } from "@/state/use-machine-axis";
+import { useOrganizationLabels } from "@/state/use-organizations";
+import { sessionEventsQueryKey, type SessionEventsData } from "@/state/use-session-events";
 import { MachineChip } from "@/components/machine-chip";
-import { ModelSplitBar } from "@/components/model-split-bar";
 import { UnpricedChip } from "@/components/unpriced-chip";
 import { ZeroCostNote } from "@/components/zero-cost-note";
-import { SessionTimeline } from "@/components/session-timeline";
-import { StripIdentity, StripStat } from "@/components/detail-strip";
+import { StateLine, StateMissing, StateNone, TryAgain } from "@/components/state-lines";
+import { useFilters } from "@/state/filters";
+import { finderSessionPath } from "@/lib/finder";
+import { SessionBuildUp } from "@/components/session-build-up";
+import { SessionRequestList } from "@/components/session-request-list";
+import { familyColor } from "@/lib/list-format";
+import { withSelectedParam } from "@/lib/session-selection";
+import {
+  formatTook,
+  modelShares,
+  sessionRequests,
+  startedText,
+  type SessionRequest,
+} from "@/lib/session-requests";
 import { cn } from "@/lib/utils";
 
-// M5 — the standalone /sessions/:id page wearing Glass (T6 `lens`,
-// ADR-0043). The back navigation
-// lives in the topbar's back chip (Topbar's SessionHeading); the old
-// SessionHeader + KeyValueGrid + split Card fuse into ONE summary strip
-// panel; the timeline is the lens panel in `session-timeline.tsx`. The data
-// path is untouched: NDJSON streaming via `useSessionEvents` (ADR-0012 frame
-// order), cost-mode / filter changes re-key and re-stream.
+// Session detail (ADR-0167 §8–§11). Under the head the shell builds (Back,
+// `Session <id>` with the full id to copy, one line of context;
+// `page-head.tsx`), one Container leads with the session's cost: the fixed
+// title `Cost` over the figure, the other facts beside it, the build-up chart
+// and its model key. Then the Requests in a second Container. From 1400px of
+// content the Requests stand beside the leading Container; under 860px the
+// facts sit under the figure (globals.css). The data path is the stream
+// `useSessionEvents` opens (ADR-0012's frames); a cost mode, filter or Scope
+// change re-keys and re-streams it.
 
-// The strip's relative timestamps age while the page is open; 30s is plenty
-// for a minute-granularity label.
+// The facts' relative words ("Today, 14:02") age while the page is open.
 const NOW_TICK_MS = 30_000;
-
-// ---------------------------------------------------------------------------
-// Page
-// ---------------------------------------------------------------------------
-
-// The empty filter list, shared so an unfiltered page keeps one identity.
-const NO_FILTER: string[] = [];
 
 export function SessionDetailPage(): React.ReactElement {
   const { id } = useParams<{ id: string }>();
-  // Cost mode is durable settings (settings.json, ADR-0014); a change re-keys
-  // `useSessionEvents` and re-streams. The session-events NDJSON endpoint is
-  // per-event and carries no `tz` param, so `mode` and the model filter flow
-  // through here.
-  const { data: settings } = useSettings();
-  const costMode = settings?.costMode ?? "auto";
-  // The Scope (ADR-0106, #637) rides beside `mode`: a flip re-keys and
-  // re-streams the session's in-scope events.
-  const { params: railScope } = useScope();
-  // The rail's model filter narrows the timeline + totals (ADR-0017): only
-  // matching messages stream, and the summary covers exactly those.
-  const railModels = useFilters((s) => s.models);
-  // The rail's machine filter narrows the same way (ADR-0041 M6) — the axis
-  // supplies alias-expanded machine= params and the em-dash-vs-chips gate.
-  const machineAxis = useMachineAxis();
-  // Opened from the ⌘K finder, which ignores the rail's filters: every tracked
-  // Membership and no Model or Machine filter (`finderSessionPath`, #640).
-  const [searchParams] = useSearchParams();
-  const unfiltered = isUnfilteredSession(searchParams);
-  const allScope = useAllMembershipsScope();
-  const scope = unfiltered ? allScope : railScope;
-  const models = unfiltered ? NO_FILTER : railModels;
-  const machineParams = unfiltered ? NO_FILTER : machineAxis.machineParams;
-  // Cost vs tokens toggle for the per-model split bar — page-local, not a
-  // persisted filter (it only affects this one bar).
-  const [splitMetric, setSplitMetric] = useState<Metric>("cost");
-
   const sessionId = id ?? "";
-  const query = useSessionEvents(sessionId, costMode, models, machineParams, scope);
+  const input = useSessionStreamInput();
+  const query = useSessionStream(sessionId);
   const data: SessionEventsData | undefined = query.data;
+  // One identity per stream: another session, cost mode, filter or Scope.
+  const identity = JSON.stringify(
+    sessionEventsQueryKey(sessionId, input.costMode, input.models, input.machines, input.scope),
+  );
+  const freshFrom = useFreshFrom(identity, query.isFetching, data);
 
-  // Arrival flash (T6): a re-stream (SSE invalidation) fully rebuilds the
-  // timeline; rows beyond the PREVIOUS settled count are genuinely new and
-  // enter on the arrive rise + accent flash. The first pour of a key has no
-  // settled baseline, so nothing flashes; a key change (cost mode / filters /
-  // Scope / another session) resets the baseline the same way.
-  const streamIdentity = [
-    sessionId,
-    costMode,
-    models.join("\0"),
-    machineParams.join("\0"),
-    JSON.stringify(scopeKeyPart(scope) ?? null),
-  ].join("|");
+  // A failed request, one that never reached the summary frame, fails the
+  // page. A mid-stream `error` frame after a summary keeps the Requests that
+  // did arrive and says the list may be short (SessionContent).
+  const requestFailed =
+    query.isError || (data !== undefined && data.summary === null && data.error !== null);
+
+  if (requestFailed) {
+    return (
+      <div className="sd">
+        <section className="panel sd-c" aria-label="Session">
+          <StateLine
+            tone="bad"
+            title="Couldn’t load this session"
+            reason={
+              <span className="num break-words">
+                {data?.error ?? (query.error as Error | undefined)?.message ?? "Request failed."}
+              </span>
+            }
+            action={<TryAgain onClick={() => void query.refetch()} />}
+          />
+        </section>
+      </div>
+    );
+  }
+  if (data === undefined || data.summary === null) return <Loading />;
+  if (data.summary.eventCount === 0 && !query.isFetching) {
+    return (
+      <MissingSession
+        sessionId={sessionId}
+        filtered={!input.unfiltered && (input.models.length > 0 || input.machines.length > 0)}
+        unfiltered={input.unfiltered}
+      />
+    );
+  }
+  return (
+    <SessionContent
+      // A new stream starts with no Request chosen: its indices are its own.
+      key={identity}
+      sessionId={sessionId}
+      summary={data.summary}
+      events={data.events}
+      streamError={data.error}
+      streaming={query.isFetching}
+      freshFrom={freshFrom}
+      zeroCostMode={input.costMode === "display"}
+      onRetry={() => void query.refetch()}
+    />
+  );
+}
+
+// The arrival flash: a re-stream (SSE invalidation) rebuilds the list, and the
+// rows past the previous settled count are new, entering on the arrive rise.
+// The first pour of a key has no settled baseline, so nothing flashes, and a
+// key change (another session, cost mode, filter or Scope) resets it.
+function useFreshFrom(
+  identity: string,
+  isFetching: boolean,
+  data: SessionEventsData | undefined,
+): number | null {
   const settledCount = useRef<number | null>(null);
   const [freshFrom, setFreshFrom] = useState<number | null>(null);
-  const prevIdentity = useRef(streamIdentity);
-  if (prevIdentity.current !== streamIdentity) {
-    prevIdentity.current = streamIdentity;
+  const prevIdentity = useRef(identity);
+  if (prevIdentity.current !== identity) {
+    prevIdentity.current = identity;
     settledCount.current = null;
     if (freshFrom !== null) setFreshFrom(null);
   }
   const wasFetching = useRef(false);
   useEffect(() => {
-    if (query.isFetching && !wasFetching.current) {
-      // A stream (re)opened — everything past the last settle is fresh.
-      setFreshFrom(settledCount.current);
-    }
-    if (!query.isFetching && wasFetching.current) {
-      settledCount.current = data?.events.length ?? 0;
-    }
-    wasFetching.current = query.isFetching;
-  }, [query.isFetching, data]);
-  // Drop the fresh marker shortly after settle: the 900ms arrive animation is
-  // done, and a lingering class would replay it when virtualization remounts
-  // a scrolled-away row.
+    if (isFetching && !wasFetching.current) setFreshFrom(settledCount.current);
+    if (!isFetching && wasFetching.current) settledCount.current = data?.events.length ?? 0;
+    wasFetching.current = isFetching;
+  }, [isFetching, data]);
+  // Drop the marker once the 900ms arrive animation is done.
   useEffect(() => {
-    if (query.isFetching || freshFrom === null) return;
+    if (isFetching || freshFrom === null) return;
     const t = setTimeout(() => setFreshFrom(null), 1500);
     return () => clearTimeout(t);
-  }, [query.isFetching, freshFrom]);
+  }, [isFetching, freshFrom]);
+  return freshFrom;
+}
 
-  // A failed *request* — one that never reached the summary frame — is a
-  // full-page error. A mid-stream `error` frame that arrives AFTER a summary
-  // is instead a partial-failure warn inset (rendered inside SessionContent)
-  // so the rows that did stream in are kept.
-  const requestFailed =
-    query.isError || (data !== undefined && data.summary === null && data.error !== null);
+function SessionContent({
+  sessionId,
+  summary,
+  events,
+  streamError,
+  streaming,
+  freshFrom,
+  zeroCostMode,
+  onRetry,
+}: {
+  sessionId: string;
+  summary: SessionSummaryFrame;
+  events: readonly SessionEventFrame[];
+  streamError: string | null;
+  streaming: boolean;
+  freshFrom: number | null;
+  zeroCostMode: boolean;
+  onRetry: () => void;
+}): React.ReactElement {
+  const built = useRef<{ events: readonly SessionEventFrame[]; requests: SessionRequest[] }>({
+    events: [],
+    requests: [],
+  });
+  const requests = useMemo(() => {
+    const next = sessionRequests(events, built.current);
+    built.current = { events, requests: next };
+    return next;
+  }, [events]);
+
+  // The chosen Request opens in the list and rings its dot. A choice on the
+  // chart also brings its row into view.
+  const [chosen, setChosen] = useState<number | null>(null);
+  const pick = useCallback((index: number) => {
+    setChosen(index);
+    requestAnimationFrame(() => {
+      const row = document.querySelector<HTMLElement>(`.sd-rq[data-request="${index}"]`);
+      const smooth = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      row?.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+    });
+  }, []);
+
+  // In the `display` cost mode a session whose logs stored no cost reads
+  // $0.00 throughout; the note says why and where to price it.
+  const allZeroCost = zeroCostMode && requests.length > 0 && requests.every((r) => r.cost === 0);
+  const filteredOut = summary.eventCount === 0;
 
   return (
-    <div className="flex flex-col gap-[18px]">
-      {requestFailed ? (
-        <ErrorState
-          message={data?.error ?? (query.error as Error | undefined)?.message ?? "Request failed."}
-        />
-      ) : data === undefined ? (
-        <LoadingSkeleton />
-      ) : data.summary && data.summary.eventCount === 0 ? (
-        <EmptyState
-          sessionId={sessionId}
-          filtered={models.length > 0 || machineParams.length > 0}
-        />
-      ) : (
-        <SessionContent
-          sessionId={sessionId}
-          data={data}
-          costMode={costMode}
-          machineAxis={machineAxis}
-          splitMetric={splitMetric}
-          onSplitMetricChange={setSplitMetric}
-          streaming={query.isFetching}
-          freshFrom={freshFrom}
-        />
-      )}
+    <div className="sd">
+      <section className="panel sd-c sd-lead" aria-label="Cost">
+        <div className="sd-leadrow">
+          <div className="sd-figblock">
+            <h2>Cost</h2>
+            <span className="sd-fig num">
+              {formatCost(summary.totalCost)}
+              <UnpricedChip models={summary.modelBreakdowns.map((b) => b.modelName)} />
+            </span>
+          </div>
+          <Facts sessionId={sessionId} summary={summary} requests={requests} />
+        </div>
+        {allZeroCost ? <ZeroCostNote /> : null}
+        {requests.length > 0 ? (
+          <>
+            <SessionBuildUp requests={requests} chosen={chosen} onPick={pick} />
+            <ModelKey requests={requests} />
+          </>
+        ) : null}
+      </section>
+
+      <section className="panel sd-c sd-reqbox" aria-label="Requests">
+        <div className="sd-rhead">
+          <h2>
+            Requests <em className="num">{summary.eventCount.toLocaleString("en-US")}</em>
+          </h2>
+          {streaming && requests.length < summary.eventCount ? (
+            <small className="num">
+              Loading {requests.length.toLocaleString("en-US")} of{" "}
+              {summary.eventCount.toLocaleString("en-US")}
+            </small>
+          ) : requests.length > 0 ? (
+            <small>Choose one for its tokens</small>
+          ) : null}
+          <span className={cn("stream-bar", !streaming && "done")} aria-hidden>
+            <i />
+          </span>
+        </div>
+        {streamError !== null ? (
+          <StateLine
+            tone="warn"
+            title="The session stopped loading early"
+            reason={<span className="num">Its list may be short. {streamError}</span>}
+            action={<TryAgain onClick={onRetry} />}
+          />
+        ) : null}
+        {filteredOut ? (
+          // Only while a re-stream is on its way: a settled empty stream is
+          // MissingSession's page.
+          <StateNone>Loading…</StateNone>
+        ) : (
+          <SessionRequestList
+            requests={requests}
+            chosen={chosen}
+            onChoose={setChosen}
+            freshFrom={freshFrom}
+          />
+        )}
+      </section>
     </div>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Loaded content
-// ---------------------------------------------------------------------------
-
-function SessionContent({
+// The facts beside the figure: Requests, Tokens, Took and Started from the
+// stream; Project, Machine and Organization from the session's row and summary.
+function Facts({
   sessionId,
-  data,
-  costMode,
-  machineAxis,
-  splitMetric,
-  onSplitMetricChange,
-  streaming,
-  freshFrom,
+  summary,
+  requests,
 }: {
   sessionId: string;
-  data: SessionEventsData;
-  costMode: CostMode;
-  machineAxis: MachineAxis;
-  splitMetric: Metric;
-  onSplitMetricChange: (m: Metric) => void;
-  streaming: boolean;
-  freshFrom: number | null;
+  summary: SessionSummaryFrame;
+  requests: readonly SessionRequest[];
 }): React.ReactElement {
-  const { summary, events, error } = data;
-  const now = useNowTick(NOW_TICK_MS);
-  // first / last activity are not in the summary frame — derive them from the
-  // streamed event frames. They update as more events arrive.
-  const first = events[0]?.timestamp ?? null;
-  const last = events.at(-1)?.timestamp ?? null;
-
-  // An all-zero timeline in `display` mode is correct, not a bug — current
-  // Claude Code omits the JSONL cost field. Surface a gentle hint.
-  const allZeroCost =
-    costMode === "display" && events.length > 0 && events.every((e) => e.cost === 0);
-
-  return (
-    <>
-      <SummaryStrip
-        sessionId={sessionId}
-        data={data}
-        first={first}
-        last={last}
-        now={now}
-        machineAxis={machineAxis}
-        splitMetric={splitMetric}
-        onSplitMetricChange={onSplitMetricChange}
-      />
-
-      {/* A mid-stream `error` frame after a valid summary: keep the streamed
-          rows, surface the failure as a warn inset ABOVE them. */}
-      {error !== null ? (
-        <div className="inset warn" role="alert">
-          <p>
-            <span className="lead">The event stream ended early</span> — this timeline may be
-            incomplete. <span className="num">{error}</span>
-          </p>
-        </div>
-      ) : null}
-
-      {allZeroCost ? <ZeroCostNote /> : null}
-
-      <SessionTimeline
-        events={events}
-        totalEvents={summary?.eventCount ?? null}
-        streaming={streaming}
-        freshFrom={freshFrom}
-      />
-    </>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// The summary strip — SessionHeader + KeyValueGrid + the split Card, fused
-// into ONE glass panel wearing the lists family's two-row layout (T6).
-// ---------------------------------------------------------------------------
-
-function SummaryStrip({
-  sessionId,
-  data,
-  first,
-  last,
-  now,
-  machineAxis,
-  splitMetric,
-  onSplitMetricChange,
-}: {
-  sessionId: string;
-  data: SessionEventsData;
-  first: string | null;
-  last: string | null;
-  now: number;
-  machineAxis: MachineAxis;
-  splitMetric: Metric;
-  onSplitMetricChange: (m: Metric) => void;
-}): React.ReactElement {
-  const { summary } = data;
-  // The project path comes from the session's /api/sessions row (frozen wire:
-  // the summary frame carries no path) — absent on a deep link outside the
-  // rail's range, in which case the line is just the projects link.
-  const row = useSessionRow(sessionId);
   const display = useTimeDisplay();
-
-  const [copied, setCopied] = useState(false);
-  // The copy-confirmation timer must be cleared on unmount so navigating away
-  // mid-confirmation can't call setState on an unmounted component.
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(copyTimer.current), []);
-
-  const copyUuid = (): void => {
-    void navigator.clipboard?.writeText(sessionId);
-    setCopied(true);
-    clearTimeout(copyTimer.current);
-    copyTimer.current = setTimeout(() => setCopied(false), 1200);
-  };
-
+  const now = useNowTick(NOW_TICK_MS);
+  const row = useSessionRow(sessionId);
+  const machineAxis = useMachineAxis();
+  const labels = useOrganizationLabels();
+  const first = requests[0]?.at ?? NaN;
+  const last = requests.at(-1)?.at ?? NaN;
+  // The session's row names its Organization, not its Account: the wire
+  // carries no Account for a session (ADR-0167's consequence names one).
+  const organization =
+    row?.organizationUuid === undefined ? undefined : labels.get(row.organizationUuid);
   return (
-    <section className="panel strip" aria-label="Session summary">
-      <StripIdentity title={sessionId.slice(0, 8)}>
-        <button
-          type="button"
-          onClick={copyUuid}
-          className="copy-btn num"
-          title="Copy full session id"
-        >
-          <span className="trunc">{sessionId}</span>
-          {copied ? <Check aria-hidden className="ok" /> : <Copy aria-hidden />}
-        </button>
-        {/* Flex so a long project path truncates while the link stays — a
-            plain ellipsis span would swallow "View projects →" whole. */}
-        <span className="sub flex min-w-0 items-center gap-1.5">
-          {row ? (
-            <>
-              <span className="num min-w-0 truncate">{deriveProjectPath(row.path)}</span>
-              <span aria-hidden>·</span>
-            </>
-          ) : null}
-          <Link to="/projects" className="shrink-0">
-            View projects →
+    <div className="sd-facts">
+      <Fact title="Requests">{summary.eventCount.toLocaleString("en-US")}</Fact>
+      <Fact title="Tokens">{abbreviate(summary.totalTokens)}</Fact>
+      <Fact title="Took">
+        {Number.isNaN(first) || Number.isNaN(last) ? "—" : formatTook(last - first)}
+      </Fact>
+      <Fact title="Started">{Number.isNaN(first) ? "—" : startedText(first, display, now)}</Fact>
+      {row ? (
+        <Fact title="Project">
+          <Link
+            className="sd-plain"
+            to={`/projects?${withSelectedParam(new URLSearchParams(), parentProjectSlug(row.projectPath)).toString()}`}
+            title={row.path}
+          >
+            {deriveProjectName(row.path)}
           </Link>
-        </span>
-      </StripIdentity>
-
-      <StripStat label="first event">
-        <TimeValue iso={first} now={now} display={display} />
-      </StripStat>
-      <StripStat label="last event">
-        <TimeValue iso={last} now={now} display={display} />
-      </StripStat>
-      <StripStat label="events">
-        {summary ? <span className="num">{summary.eventCount.toLocaleString()}</span> : <Dash />}
-      </StripStat>
-      {/* The machine attribution stat (ADR-0041 M6) — chips for the summary's
-          full alias-folded machine set; present ONLY while the axis is
-          enabled, em-dash until the summary frame arrives. */}
-      {machineAxis.enabled ? (
-        <StripStat label="machine">
-          {summary && summary.machines.length > 0 ? (
-            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              {foldMachineIdList(summary.machines, machineAxis.directory).map((mid) => (
-                <MachineChip key={mid} id={mid} machineAxis={machineAxis} />
-              ))}
-            </span>
-          ) : (
-            <Dash />
-          )}
-        </StripStat>
+        </Fact>
       ) : null}
-      <StripStat label="total cost">
-        {summary ? (
-          <span className="num">
-            {formatCost(summary.totalCost)}
-            <UnpricedChip models={summary.modelBreakdowns.map((b) => b.modelName)} />
-          </span>
-        ) : (
-          <Dash />
-        )}
-      </StripStat>
-      <StripStat label="total tokens">
-        {summary ? <span className="num">{abbreviate(summary.totalTokens)}</span> : <Dash />}
-      </StripStat>
-
-      {/* Row 2: the per-model split pinned full-width below, with the
-          page-local cost/tokens seg (T6). */}
-      <div className="flex w-full min-w-0 flex-col gap-1.5">
-        <div className="flex items-center gap-3">
-          <span className="eyebrow text-[10px] tracking-[0.08em] whitespace-nowrap">
-            Per-model split
-          </span>
-          <div className="seg seg-mini" role="group" aria-label="Split metric">
-            {(["cost", "tokens"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => onSplitMetricChange(m)}
-                aria-pressed={m === splitMetric}
-                className={cn(m === splitMetric && "active")}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
-        </div>
-        {summary && summary.modelBreakdowns.length > 0 ? (
-          <ModelSplitBar
-            breakdowns={summary.modelBreakdowns}
-            size="md"
-            showLegend
-            metric={splitMetric}
-          />
-        ) : (
-          // The empty track while the summary is still in flight — the strip
-          // never reflows when the real bar lands.
-          <div className="splitbar" aria-hidden />
-        )}
-      </div>
-    </section>
+      {machineAxis.enabled && summary.machines.length > 0 ? (
+        <Fact title={summary.machines.length > 1 ? "Machines" : "Machine"}>
+          <Machines ids={summary.machines} machineAxis={machineAxis} />
+        </Fact>
+      ) : null}
+      {organization !== undefined ? <Fact title="Organization">{organization}</Fact> : null}
+    </div>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Small helpers + states
-// ---------------------------------------------------------------------------
-
-function Dash(): React.ReactElement {
-  return <span className="dash">—</span>;
-}
-
-// Relative time with the absolute timestamp in a tooltip. `now` is threaded in
-// from a `useNowTick` subscription so the label ages instead of freezing.
-//
-// The tooltip used to be the raw ISO string — i.e. UTC. Since the visible label
-// is relative ("3h ago"), that tooltip is the ONLY absolute reading this surface
-// offers, and answering it in UTC hands the user arithmetic to do. ADR-0060
-// renders it in the Settings timezone and the chosen format instead.
-function TimeValue({
-  iso,
-  now,
-  display,
+function Machines({
+  ids,
+  machineAxis,
 }: {
-  iso: string | null;
-  now: number;
-  display: TimeDisplay;
+  ids: readonly string[];
+  machineAxis: MachineAxis;
 }): React.ReactElement {
-  if (iso === null) return <Dash />;
   return (
-    <span className="num" title={formatAbsoluteTimestamp(iso, display)}>
-      {formatRelativeTime(iso, now)}
+    <span className="sd-machines">
+      {foldMachineIdList([...ids], machineAxis.directory).map((mid) => (
+        <MachineChip key={mid} id={mid} machineAxis={machineAxis} />
+      ))}
     </span>
   );
 }
 
-// Skeleton — flat tint blocks pulsing at the system cadence, never a frosted
-// shimmer (T6). Shaped like the strip + timeline panels so settling doesn't
-// shift the layout.
-function LoadingSkeleton(): React.ReactElement {
+function Fact({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col gap-[18px]" aria-busy="true" aria-label="Loading session">
-      <section className="panel strip">
-        <div className="skel w-full max-w-[420px]">
-          <i style={{ width: "38%", height: 14 }} />
-          <i style={{ width: "64%" }} />
-          <i style={{ width: "52%" }} />
+    <div className="sd-fact">
+      <small>{title}</small>
+      <b>{children}</b>
+    </div>
+  );
+}
+
+// Under the chart: each model's cost and its count of Requests.
+function ModelKey({ requests }: { requests: readonly SessionRequest[] }): React.ReactElement {
+  const shares = useMemo(() => modelShares(requests), [requests]);
+  return (
+    <div className="sd-keys">
+      {shares.map((s) => (
+        <span key={s.family}>
+          <i className="sd-sq" style={{ background: familyColor(s.family) }} />
+          {s.family}
+          <b className="num">{formatCost(s.cost)}</b>
+          <em className="num">
+            {s.count.toLocaleString("en-US")} {s.count === 1 ? "request" : "requests"}
+          </em>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+// While the summary frame is on its way: both Containers, each with a quiet
+// line where its content will be, so the page keeps its shape.
+function Loading(): React.ReactElement {
+  return (
+    <div className="sd" aria-busy="true">
+      <section className="panel sd-c sd-lead" aria-label="Cost">
+        <div className="sd-figblock">
+          <h2>Cost</h2>
+          <StateNone>Loading the session…</StateNone>
         </div>
       </section>
-      <section className="panel table-panel">
-        <div className="skel m-[18px]">
-          <i style={{ height: 42, borderRadius: 10 }} />
-          <i style={{ height: 42, borderRadius: 10 }} />
-          <i style={{ height: 42, borderRadius: 10 }} />
+      <section className="panel sd-c sd-reqbox" aria-label="Requests">
+        <div className="sd-rhead">
+          <h2>Requests</h2>
         </div>
       </section>
     </div>
   );
 }
 
-// A zero-event summary has two distinct causes. With no filter active it is a
-// genuinely empty session (brand-new, or no assistant turns yet). With a model
-// (ADR-0017) or machine (ADR-0041 M6) filter active the session HAS events —
-// they just don't match the selection; the empty-session copy would misdirect,
-// so branch it. Both wear the dashed neutral inset (T6: dashing marks absence,
-// never a status tint).
-function EmptyState({
+// A settled stream with no Requests has three causes, each a page for
+// something that is not there (ADR-0166 §10, #798): a title, one sentence and
+// one button, with no Container. With a Model or Machine filter on, the
+// session has Requests that don't match. Under the Scope alone, its
+// Memberships may all be outside it, so the page offers the finder's view of
+// every Membership with no filter. Only that view can say the session is not
+// on this machine: an unknown id, a session forgotten in Storage and one an
+// Excluded organization keeps out all stream nothing.
+function MissingSession({
   sessionId,
   filtered,
+  unfiltered,
 }: {
   sessionId: string;
   filtered: boolean;
+  unfiltered: boolean;
 }): React.ReactElement {
-  return (
-    <div className="inset dashed">
-      {filtered ? (
-        <>
-          <p className="lead">No events match the current filters</p>
-          <p>
-            Session <span className="num break-all">{sessionId}</span> has events, but none match
-            the model or machine filters in the filter rail. Clear them to see the full timeline.
-          </p>
-        </>
-      ) : (
-        <>
-          <p className="lead">No usage events</p>
-          <p>
-            Session <span className="num break-all">{sessionId}</span> has no recorded usage events.
-            It may be a brand-new session, or one with no assistant turns yet.
-          </p>
-        </>
-      )}
-    </div>
-  );
-}
-
-// A failed request (no summary frame ever arrived) replaces the whole content
-// column with the danger inset (T6).
-function ErrorState({ message }: { message: string }): React.ReactElement {
-  return (
-    <div className="inset danger" role="alert">
-      <p className="lead">Could not load the timeline</p>
-      <p className="num break-words">{message}</p>
-    </div>
+  const setModels = useFilters((s) => s.setModels);
+  const setMachines = useFilters((s) => s.setMachines);
+  return filtered ? (
+    <StateMissing
+      title="No requests match the current filters"
+      action={
+        <button
+          type="button"
+          className="chip"
+          onClick={() => {
+            setModels([]);
+            setMachines([]);
+          }}
+        >
+          Clear filters
+        </button>
+      }
+    >
+      Session <span className="num break-all">{sessionId}</span> has requests, but none match the
+      model or machine filters in Filters. Clear them to see the whole session.
+    </StateMissing>
+  ) : !unfiltered ? (
+    <StateMissing
+      title="No requests in this view"
+      action={
+        <Link to={finderSessionPath(sessionId)} className="chip">
+          Show every Membership
+        </Link>
+      }
+    >
+      Session <span className="num break-all">{sessionId}</span> has no requests in the Memberships
+      Filters shows. Look at it across every Membership to see whether it is on this machine.
+    </StateMissing>
+  ) : (
+    <StateMissing
+      title="Session not found"
+      action={
+        <Link to="/live" className="chip">
+          Back to Live
+        </Link>
+      }
+    >
+      No session has the id <span className="num break-all">{sessionId}</span>. It may have been
+      forgotten in Settings › Storage, or belong to an Organization this machine excludes.
+    </StateMissing>
   );
 }

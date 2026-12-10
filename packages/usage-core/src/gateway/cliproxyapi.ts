@@ -3,9 +3,11 @@ import {
   GATEWAY_WARNINGS,
   accountUuidSchema,
   emailHash,
+  gatewayModelSchema,
+  gatewayTokenCountSchema,
   normalizeGatewayUrl,
+  OPENAI_PROVIDER,
   organizationUuidKeySchema,
-  reducedGatewayRecordSchema,
   sessionIdKeySchema,
   type GatewayCheckFailure,
   type GatewayWarning,
@@ -13,7 +15,8 @@ import {
 } from "@maxprice/shared";
 import type { FetchLike } from "../usage-client";
 
-// The CLIProxyAPI v8 adapter (ADR-0141 §7, D8): the one Gateway adapter. It
+// The CLIProxyAPI v8 adapter (ADR-0141 §7, D8; Codex ADR-0150): the one
+// Gateway adapter, for Claude Code's records and Codex's alike. It
 // makes two calls and no others, each with `Authorization: Bearer <management
 // key>`:
 //
@@ -26,6 +29,12 @@ import type { FetchLike } from "../usage-client";
 // promise, so the schema below pins only the fields read and fails closed: a
 // record it cannot read is dropped and counted (`unreadable`), never guessed
 // at, and its line stays unmatched (§4).
+//
+// A Codex record (ADR-0150 §2) is told by its `provider`, `codex`, or by its
+// credential's (`provider`/`type` in the credential list). It is reduced as
+// a Codex record, never as a Claude one: tagged `openai`, with its reasoning
+// count, its Organization the serving credential's workspace (§3), and no
+// resolver applied, so it is never relayed or matched as Claude's.
 
 export const CLIPROXYAPI_CREDENTIALS_PATH = "/v8/management/credentials";
 export const CLIPROXYAPI_QUEUE_PATH = "/v8/management/observability/usage/queue";
@@ -60,7 +69,11 @@ const optionalSession = z
   .optional()
   .transform((value) => (value === "" ? undefined : value))
   .pipe(sessionIdKeySchema.optional());
-const tokenCount = reducedGatewayRecordSchema.shape.inputTokens;
+const tokenCount = gatewayTokenCountSchema;
+
+// CLIProxyAPI's provider id for its Codex (ChatGPT OAuth) executor
+// (`codex_executor.go`'s `Identifier()`), on a record and on its credential.
+export const CLIPROXYAPI_CODEX_PROVIDER = "codex";
 
 // One queue record as this adapter reads it. The transform drops the email at
 // parse: `source` and nothing else in the record carries one, and it leaves
@@ -75,14 +88,27 @@ export const cliProxyRecordSchema = z
     parent_session_id: optionalSession,
     source: z.string().optional(),
     auth_index: z.string().min(1).max(256).optional(),
+    provider: z.string().optional(),
     tokens: z.object({
       input_tokens: tokenCount,
       output_tokens: tokenCount,
       cache_read_tokens: tokenCount,
       cache_creation_tokens: tokenCount,
+      // Codex's fifth count (`output_tokens_details.reasoning_tokens`); read
+      // only for a Codex record, absent in older records.
+      reasoning_tokens: tokenCount.nullish(),
     }),
     failed: z.boolean(),
-    model: reducedGatewayRecordSchema.shape.model,
+    // Read to tell the image model's side record (ADR-0150 §6), which
+    // CLIProxyAPI publishes beside a response that used image generation
+    // (`PublishAdditionalModel`): it names the image model where `alias`
+    // keeps the response's requested one, is built with no `response_model`,
+    // and counts images when the response's output items did. A response's
+    // own record can count images too, but names its response model.
+    image_count: z.number().nullish(),
+    alias: z.string().nullish(),
+    response_model: z.string().nullish(),
+    model: gatewayModelSchema,
     timestamp: z.string().refine((ts) => Number.isFinite(Date.parse(ts))),
     response_headers: z.record(z.array(z.string())).nullable().optional(),
   })
@@ -96,11 +122,19 @@ export const cliProxyRecordSchema = z
         ? emailHash(raw.source)
         : undefined,
     authIndex: raw.auth_index,
+    codex: raw.provider === CLIPROXYAPI_CODEX_PROVIDER,
     inputTokens: raw.tokens.input_tokens,
     outputTokens: raw.tokens.output_tokens,
     cacheReadTokens: raw.tokens.cache_read_tokens,
     cacheCreationTokens: raw.tokens.cache_creation_tokens,
+    reasoningTokens: raw.tokens.reasoning_tokens ?? 0,
     failed: raw.failed,
+    imageSide:
+      (raw.response_model ?? "") === "" &&
+      raw.alias !== undefined &&
+      raw.alias !== null &&
+      raw.alias !== raw.model &&
+      ((raw.image_count !== undefined && raw.image_count !== null) || /image/i.test(raw.model)),
     model: raw.model,
     timestamp: new Date(Date.parse(raw.timestamp)).toISOString(),
     organizationUuid: headerValue(raw.response_headers ?? {}, "Anthropic-Organization-Id"),
@@ -114,11 +148,14 @@ export const cliProxyRecordSchema = z
       parentSessionId: sessionIdKeySchema.optional(),
       sourceEmailHash: z.string().optional(),
       authIndex: z.string().optional(),
+      codex: z.boolean(),
       inputTokens: tokenCount,
       outputTokens: tokenCount,
       cacheReadTokens: tokenCount,
       cacheCreationTokens: tokenCount,
+      reasoningTokens: tokenCount,
       failed: z.boolean(),
+      imageSide: z.boolean(),
       model: z.string(),
       timestamp: z.string(),
       organizationUuid: organizationUuidKeySchema.optional(),
@@ -132,11 +169,18 @@ export type CliProxyRecord = z.infer<typeof cliProxyRecordSchema>;
 // One credential as this adapter reads it: its `auth_index`, its email's hash
 // (the address is dropped at parse), and `served`, its `success` plus
 // `failed` counters when the Gateway gives them (the `statistics-off`
-// inference reads them). Entries with no `auth_index` are skipped.
+// inference reads them). A Codex credential (its `provider` or `type` is
+// `codex`) is marked `codex`, with `organizationUuid`, its workspace: the
+// `chatgpt_account_id` of the decoded `id_token` claims the list already
+// returns (ADR-0150 §3):
+// read from the list, never from `/credentials/download`. Entries with no
+// `auth_index` are skipped.
 export type CliProxyCredential = {
   authIndex: string;
   emailHash?: string;
   served?: number;
+  codex?: true;
+  organizationUuid?: string;
 };
 
 const credentialEntrySchema = z.object({
@@ -144,7 +188,11 @@ const credentialEntrySchema = z.object({
   email: z.string().optional(),
   success: z.number().int().nonnegative().optional(),
   failed: z.number().int().nonnegative().optional(),
+  provider: z.string().optional(),
+  type: z.string().optional(),
+  id_token: z.unknown().optional(),
 });
+const idTokenClaimsSchema = z.object({ chatgpt_account_id: organizationUuidKeySchema });
 const credentialListSchema = z.object({ files: z.array(z.unknown()) });
 
 function readCredentials(body: unknown): CliProxyCredential[] | null {
@@ -154,18 +202,23 @@ function readCredentials(body: unknown): CliProxyCredential[] | null {
   for (const file of list.data.files) {
     const entry = credentialEntrySchema.safeParse(file);
     if (!entry.success) continue;
-    const { auth_index, email, success, failed } = entry.data;
+    const { auth_index, email, success, failed, provider, type, id_token } = entry.data;
     const credential: CliProxyCredential = { authIndex: auth_index };
     if (email !== undefined && EMAIL_SHAPE.test(email.trim()))
       credential.emailHash = emailHash(email);
     if (success !== undefined || failed !== undefined)
       credential.served = (success ?? 0) + (failed ?? 0);
+    if (provider === CLIPROXYAPI_CODEX_PROVIDER || type === CLIPROXYAPI_CODEX_PROVIDER) {
+      credential.codex = true;
+      const claims = idTokenClaimsSchema.safeParse(id_token);
+      if (claims.success) credential.organizationUuid = claims.data.chatgpt_account_id;
+    }
     out.push(credential);
   }
   return out;
 }
 
-// ── Reduce (ADR-0141 §5) ─────────────────────────────────────────────────────
+// ── Reduce (ADR-0141 §5, ADR-0150) ───────────────────────────────────────────
 
 // A record reduced for matching and the wire, with its credential's email
 // hash beside it for the machine that read it (a client's pair table may
@@ -178,11 +231,19 @@ function readCredentials(body: unknown): CliProxyCredential[] | null {
 // `resolve` maps an email hash to an account uuid where the caller knows one
 // (the Hub through its keys' `/api/account`, a client through its pair
 // table); a value that is not an account uuid is ignored.
+//
+// A Codex record (its own `provider`, or its credential's in `codex`, from
+// `codexCredentials`) is reduced as one (ADR-0150): tagged `openai`, with
+// its reasoning count, its Organization its credential's workspace, and no
+// `resolve`, which knows Claude's Accounts alone. Null, beside a failed
+// attempt, for the image model's side record, which has no line to match
+// (§6): consumed and dropped.
 export type ReducedCliProxyRecord = { reduced: ReducedGatewayRecord; emailHash?: string };
 export function reduceCliProxyRecord(
   record: CliProxyRecord,
   opts: {
     credentials?: ReadonlyMap<string, string>;
+    codexCredentials?: ReadonlyMap<string, CodexCredential>;
     resolve?: (emailHash: string) => string | undefined;
   } = {},
 ): ReducedCliProxyRecord | null {
@@ -190,27 +251,65 @@ export function reduceCliProxyRecord(
   const hash =
     record.sourceEmailHash ??
     (record.authIndex === undefined ? undefined : opts.credentials?.get(record.authIndex));
+  const codexCredential =
+    record.authIndex === undefined ? undefined : opts.codexCredentials?.get(record.authIndex);
+  if (record.codex || codexCredential !== undefined) {
+    return reduceCodexRecord(record, codexCredential, hash);
+  }
   const resolved = hash === undefined ? undefined : opts.resolve?.(hash);
   const accountUuid =
     resolved !== undefined && accountUuidSchema.safeParse(resolved).success ? resolved : undefined;
   const reduced: ReducedGatewayRecord = {
+    ...reducedFields(record, { upstreamRequestId: record.upstreamRequestId }),
+    ...(record.organizationUuid === undefined ? {} : { organizationUuid: record.organizationUuid }),
+    ...(accountUuid === undefined ? {} : { accountUuid }),
+  };
+  return hash === undefined ? { reduced } : { reduced, emailHash: hash };
+}
+
+// A Codex record, reduced (ADR-0150 §3–§4, §6): the join's keys (the session
+// pair and five counts) and the credential's workspace. Neither the upstream
+// `Request-Id` nor an `Anthropic-Organization-Id` header is read: a rollout
+// keeps no request id (§4), and the workspace is the credential's.
+function reduceCodexRecord(
+  record: CliProxyRecord,
+  credential: CodexCredential | undefined,
+  hash: string | undefined,
+): ReducedCliProxyRecord | null {
+  if (record.imageSide) return null;
+  const reduced: ReducedGatewayRecord = {
+    ...reducedFields(record, { provider: OPENAI_PROVIDER }),
+    reasoningTokens: record.reasoningTokens,
+    ...(credential?.organizationUuid === undefined
+      ? {}
+      : { organizationUuid: credential.organizationUuid }),
+  };
+  return hash === undefined ? { reduced } : { reduced, emailHash: hash };
+}
+
+// The fields both Providers' reduced records take from the record alike, in
+// the wire's order, with `between` (the upstream request id, or the
+// Provider) after the session pair.
+function reducedFields(
+  record: CliProxyRecord,
+  between: { upstreamRequestId?: string | undefined; provider?: typeof OPENAI_PROVIDER },
+): ReducedGatewayRecord {
+  return {
     executionId: record.executionId,
     ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
-    ...(record.upstreamRequestId === undefined
+    ...(between.upstreamRequestId === undefined
       ? {}
-      : { upstreamRequestId: record.upstreamRequestId }),
+      : { upstreamRequestId: between.upstreamRequestId }),
     ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
     ...(record.parentSessionId === undefined ? {} : { parentSessionId: record.parentSessionId }),
+    ...(between.provider === undefined ? {} : { provider: between.provider }),
     inputTokens: record.inputTokens,
     outputTokens: record.outputTokens,
     cacheReadTokens: record.cacheReadTokens,
     cacheCreationTokens: record.cacheCreationTokens,
     model: record.model,
     timestamp: record.timestamp,
-    ...(record.organizationUuid === undefined ? {} : { organizationUuid: record.organizationUuid }),
-    ...(accountUuid === undefined ? {} : { accountUuid }),
   };
-  return hash === undefined ? { reduced } : { reduced, emailHash: hash };
 }
 
 // The credential list as `reduceCliProxyRecord`'s `credentials`: auth_index
@@ -220,6 +319,27 @@ export function credentialEmailHashes(
 ): Map<string, string> {
   const out = new Map<string, string>();
   for (const c of credentials) if (c.emailHash !== undefined) out.set(c.authIndex, c.emailHash);
+  return out;
+}
+
+// A Codex credential as `reduceCliProxyRecord` reads it: its workspace's
+// Organization uuid, when its claims name one.
+export type CodexCredential = { organizationUuid?: string };
+
+// The credential list's Codex credentials as `reduceCliProxyRecord`'s
+// `codexCredentials`: auth_index to the credential's workspace.
+export function codexCredentials(
+  credentials: readonly CliProxyCredential[],
+): Map<string, CodexCredential> {
+  const out = new Map<string, CodexCredential>();
+  for (const c of credentials) {
+    if (c.codex === true) {
+      out.set(
+        c.authIndex,
+        c.organizationUuid === undefined ? {} : { organizationUuid: c.organizationUuid },
+      );
+    }
+  }
   return out;
 }
 

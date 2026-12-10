@@ -56,6 +56,51 @@ pub const POPOUT_GAP: f64 = 8.0;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const POPOUT_CORNER_RADIUS: f64 = 14.0;
 
+/// The hub Popout's logical content heights (ADR-0163 §2), ADDITIVE over a
+/// base: the BASE holds the frame, the headline (the label, the state, its
+/// line) and the Open and Quit buttons, and is what tauri.conf.json's `popout`
+/// window declares (a lib.rs contract test binds the two). The rows that need
+/// doing add one block, a hairline and its padding, plus a row each, and a
+/// stopped daemon's Restart hub adds a line of buttons. The numbers are
+/// globals.css's popout rules added up, each line a fixed height there; the
+/// popout's renderer test measures nothing, so a CSS change that moves them
+/// moves these too.
+///
+/// The window is sized BEFORE it is shown, never by the webview
+/// (ADR-0050, ADR-0076), so what it lists is a shell-side fact: the popout's
+/// renderer reports its shape (`set_popout_shape`) as status arrives, and
+/// `toggle_popout` reads it on every open.
+pub const POPOUT_HEIGHT: f64 = 146.0;
+pub const POPOUT_TODO_HEIGHT: f64 = 23.0;
+pub const POPOUT_ROW_HEIGHT: f64 = 28.0;
+pub const POPOUT_RESTART_HEIGHT: f64 = 40.0;
+
+/// What the hub Popout lists, as its renderer reports it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PopoutShape {
+    /// The rows under the headline that need doing.
+    pub rows: u32,
+    /// The daemon stopped, so Restart hub stands above the actions.
+    pub restart: bool,
+}
+
+/// The height this open should size the window to: the base, the rows'
+/// block when there are rows, and Restart hub's line.
+pub fn popout_content_height(shape: PopoutShape) -> f64 {
+    let rows = if shape.rows == 0 {
+        0.0
+    } else {
+        POPOUT_TODO_HEIGHT + f64::from(shape.rows) * POPOUT_ROW_HEIGHT
+    };
+    POPOUT_HEIGHT
+        + rows
+        + if shape.restart {
+            POPOUT_RESTART_HEIGHT
+        } else {
+            0.0
+        }
+}
+
 /// The popout's physical inner size on the monitor it is about to open on:
 /// its CONFIGURED logical size (tauri.conf.json — the size the CSS layout was
 /// drawn against) times that monitor's live scale factor.
@@ -438,11 +483,35 @@ mod tests {
         assert!(x >= work.x && x + POP.0 <= work.x + work.w);
     }
 
+    // --- popout_content_height: the window follows what the Popout lists ---
+
+    #[test]
+    fn the_height_follows_the_rows_and_restart_hub() {
+        let shape = |rows, restart| PopoutShape { rows, restart };
+        // Nothing to do: the headline and the two buttons, the configured base.
+        assert_eq!(popout_content_height(shape(0, false)), POPOUT_HEIGHT);
+        // The first row brings the hairline block with it; each next adds a row.
+        assert_eq!(
+            popout_content_height(shape(1, false)),
+            POPOUT_HEIGHT + POPOUT_TODO_HEIGHT + POPOUT_ROW_HEIGHT
+        );
+        assert_eq!(
+            popout_content_height(shape(2, false)),
+            POPOUT_HEIGHT + POPOUT_TODO_HEIGHT + 2.0 * POPOUT_ROW_HEIGHT
+        );
+        // A stopped daemon lists nothing and adds Restart hub's line.
+        assert_eq!(
+            popout_content_height(shape(0, true)),
+            POPOUT_HEIGHT + POPOUT_RESTART_HEIGHT
+        );
+        assert_eq!(PopoutShape::default(), shape(0, false));
+    }
+
     // --- popout_physical_size: the size is derived, never inherited ---
 
-    // tauri.conf.json's popout window: 224x224 logical. The lib.rs contract
-    // test is what pins these narrations to the real config; here they are
-    // just the numbers the story is told in.
+    // A 224x224 logical popout, the size this window had before ADR-0163
+    // sized it to its rows: the arithmetic is the same at any size, so these
+    // are just the numbers the story is told in.
     const CONFIGURED: (f64, f64) = (224.0, 224.0);
 
     #[test]

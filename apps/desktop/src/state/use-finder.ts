@@ -4,7 +4,7 @@ import { isFinderHotkey } from "@/lib/finder";
 import { isMacOS } from "@/lib/platform";
 
 // Whether the ⌘K finder is open (#640). A store rather than component state
-// because two places open it: the topbar's Find chip and the hotkey.
+// because two places open it: the top bar's Find field and the hotkey.
 type FinderState = {
   open: boolean;
   setOpen: (open: boolean) => void;

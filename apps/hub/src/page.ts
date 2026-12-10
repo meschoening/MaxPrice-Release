@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import type { Context, Hono } from "hono";
 import {
+  hubChatgptLogins,
   hubKeyCounts,
   hubPageViewSchema,
   type ErrorResponse,
@@ -103,11 +104,15 @@ export function mountHubPage(app: Hono, opts: MountHubPageOptions): void {
   app.get("/page/view", async (c) => {
     if (ready !== undefined) await ready;
     const full = status();
-    // The claude.ai row's data is counts the Hub makes (ADR-0139 §9): no
-    // Account, label or reading leaves.
+    // The claude.ai row's data is counts the Hub makes (ADR-0139 §9), and so
+    // is the ChatGPT fact's, logins by state, only while the Hub knows a
+    // ChatGPT Account (ADR-0168 §8, #801): no Account, label or reading
+    // leaves.
+    const logins = hubChatgptLogins(full.accounts);
     const view = hubPageViewSchema.safeParse({
       ...full,
       keys: hubKeyCounts(full.accounts),
+      ...(logins === null ? {} : { chatgptLogins: logins }),
       liveClients: liveClients(),
       version,
     });

@@ -1,3 +1,5 @@
+import type { EventProvider } from "./provider";
+
 // The `(projectSlug, sessionId)` pair key, joined on NUL.
 //
 // The joiner is not cosmetic: a project slug is a path with every
@@ -17,6 +19,18 @@
 // Named `sessionPairKey`, not `sessionKey`: the barrel already exports a
 // `sessionKey(id)` TanStack query-key builder from `query-keys.ts`, and a
 // re-export collision there is a typecheck error across every workspace.
-export function sessionPairKey(projectSlug: string, sessionId: string): string {
-  return `${projectSlug}\u0000${sessionId}`;
+//
+// A pair of another Provider than Anthropic's names it as a third part
+// (ADR-0155 §13): a Codex thread and a Claude session are two pairs even with
+// the same project and id, and a forget of one never takes the other. A Claude
+// pair has none, so its key is exactly what it always was: the Organization
+// repair's marker persists these keys in its done lists.
+export function sessionPairKey(
+  projectSlug: string,
+  sessionId: string,
+  provider?: EventProvider,
+): string {
+  return provider === undefined
+    ? `${projectSlug}\u0000${sessionId}`
+    : `${projectSlug}\u0000${sessionId}\u0000${provider}`;
 }

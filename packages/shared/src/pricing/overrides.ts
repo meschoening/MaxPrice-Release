@@ -1,5 +1,5 @@
 // Local pricing overrides — gap-fills for models upstream LiteLLM does not
-// price yet (ADR-0027).
+// price yet (ADR-0027), one table per Provider's part (ADR-0151 §2).
 //
 // LiteLLM lags Anthropic releases: a model can appear in Claude Code JSONL on
 // release day with no upstream price entry, which would price its real spend
@@ -24,10 +24,11 @@
 // carry-forward), so the gap-fill survives both the runtime refresh swap and a
 // `snapshot.json` regen.
 
-import type { ModelPricing, PricingSnapshot } from "./snapshot";
+import type { ModelPricing, OpenAIModelPricing, PricingSnapshot } from "./snapshot";
+import { sortedByKey } from "./snapshot-transform";
 
-// Keyed like the snapshot: the exact JSONL model string. Prices are USD per
-// token, same four fields `computeCost` reads.
+// The Claude part's gap-fills, keyed like it: the exact JSONL model string.
+// Prices are USD per token, same four fields `computeCost` reads.
 export const PRICING_OVERRIDES: Record<string, ModelPricing> = {
   // claude-fable-5 — released 2026-06-09; Anthropic-published launch pricing
   // ($10 / $50 / $12.50 / $1 per Mtok). Remove once upstream LiteLLM carries
@@ -51,22 +52,44 @@ export const PRICING_OVERRIDES: Record<string, ModelPricing> = {
   },
 };
 
-// Merge the overrides into a snapshot, snapshot-wins. Identity-preserving:
-// when every override key is already present (the post-self-retirement state,
-// and re-activations of an already-merged snapshot), the input object is
-// returned unchanged — so `setActivePricingSnapshot(pricingSnapshot)` keeps
-// `activePricingSnapshot() === pricingSnapshot`, a property the sidecar's
-// refresh tests assert on every failure path.
+// The Codex part's gap-fills, keyed by the Codex rollout's model slug.
+export const OPENAI_PRICING_OVERRIDES: Record<string, OpenAIModelPricing> = {
+  // codex-auto-review — the hidden model Codex's auto-review (Guardian) checks
+  // run on. A known $0, not an unpriced model (ADR-0151 §6): "auto-review
+  // safety checks are free and don't count toward your plan's usage limits"
+  // with ChatGPT sign-in (https://help.openai.com/en/articles/12642688, read
+  // 2026-11-27), it has no API price, and Codex sends its requests with no
+  // Service tier, so the Standard fields alone cover every tier. Like any
+  // override it yields the day upstream LiteLLM prices the key.
+  "codex-auto-review": {
+    input_cost_per_token: 0,
+    output_cost_per_token: 0,
+    cache_creation_input_token_cost: 0,
+    cache_read_input_token_cost: 0,
+  },
+};
+
+// Merge the overrides into a snapshot, snapshot-wins, in each part.
+// Identity-preserving: when every override key is already present (the
+// post-self-retirement state, and re-activations of an already-merged
+// snapshot), the input object is returned unchanged — so
+// `setActivePricingSnapshot(pricingSnapshot)` keeps `activePricingSnapshot()
+// === pricingSnapshot`, a property the sidecar's refresh tests assert on every
+// failure path.
 export function withPricingOverrides(snapshot: PricingSnapshot): PricingSnapshot {
-  const missing = Object.keys(PRICING_OVERRIDES).filter((key) => !(key in snapshot.models));
-  if (missing.length === 0) return snapshot;
+  const models = gapFilled(snapshot.models, PRICING_OVERRIDES);
+  const openaiModels = gapFilled(snapshot.openaiModels, OPENAI_PRICING_OVERRIDES);
+  if (models === snapshot.models && openaiModels === snapshot.openaiModels) return snapshot;
+  return { capturedAt: snapshot.capturedAt, models, openaiModels };
+}
 
-  const models: Record<string, ModelPricing> = { ...snapshot.models };
-  for (const key of missing) models[key] = PRICING_OVERRIDES[key]!;
+// One part gap-filled with its overrides: the part itself when it lacks none.
+function gapFilled<T>(part: Record<string, T>, overrides: Record<string, T>): Record<string, T> {
+  const missing = Object.keys(overrides).filter((key) => !(key in part));
+  if (missing.length === 0) return part;
 
+  const merged: Record<string, T> = { ...part };
+  for (const key of missing) merged[key] = overrides[key]!;
   // Keep the snapshot's sorted-keys invariant (snapshot-transform sorts).
-  const sortedModels: Record<string, ModelPricing> = {};
-  for (const key of Object.keys(models).sort()) sortedModels[key] = models[key]!;
-
-  return { capturedAt: snapshot.capturedAt, models: sortedModels };
+  return sortedByKey(merged);
 }

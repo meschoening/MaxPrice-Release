@@ -23,7 +23,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   LABEL_DIRECTORY_MAX,
   MEMBERSHIP_ASSERTION_DIRECTORY_MAX,
-  type UsageSample,
+  type HistorySample,
 } from "@maxprice/shared";
 import {
   byCapturedAt,
@@ -393,8 +393,8 @@ function inspectRestoreLock(
 }
 
 // A client's usage history, as the Hub's load reads one: blank lines ignored,
-// every other line a Usage sample or skipped.
-type ClientHistory = { samples: UsageSample[]; skipped: number };
+// every other line a Usage sample of either Provider (ADR-0155 §6) or skipped.
+type ClientHistory = { samples: HistorySample[]; skipped: number };
 
 function readClientHistory(path: string, shown: (path: string) => string): ClientHistory {
   let text: string;
@@ -409,7 +409,7 @@ function readClientHistory(path: string, shown: (path: string) => string): Clien
     if (error instanceof CliError) throw error;
     throw new CliError(EXIT.USAGE, `cannot read ${shown(path)}: ${fsErrorName(error)}`);
   }
-  const samples: UsageSample[] = [];
+  const samples: HistorySample[] = [];
   let skipped = 0;
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
@@ -466,9 +466,10 @@ async function mergeHistory(path: string, clients: readonly ClientHistory[]): Pr
   // append starts a new line rather than join it (#747).
   const store = createSampleStore({ path });
   await store.loadHistory();
+  // Every line the history holds, of both Providers (ADR-0155 §6).
   const historySummary = (): string => {
-    const latest = store.latest();
-    return `${counted(store.all().length, "sample")}${latest === null ? "" : `, the latest at ${latest.capturedAt}`}`;
+    const latest = store.historyLatest();
+    return `${counted(store.history().length, "sample")}${latest === null ? "" : `, the latest at ${latest.capturedAt}`}`;
   };
   if (clients.length === 0) return inBackup ? historySummary() : "none in the backup";
 
@@ -487,14 +488,22 @@ async function mergeHistory(path: string, clients: readonly ClientHistory[]): Pr
   // every identity, independent of the order of samples at the same instant.
   const reread = createSampleStore({ path });
   await reread.loadHistory();
-  const byIdentity = (samples: UsageSample[]) =>
+  // A ChatGPT line's identity holds its Provider and Account too.
+  const byIdentity = (samples: readonly HistorySample[]) =>
     new Map(
       samples.map((sample) => [
-        JSON.stringify([sample.organizationUuid ?? null, sample.capturedAt]),
+        sample.provider === undefined
+          ? JSON.stringify([sample.organizationUuid ?? null, sample.capturedAt])
+          : JSON.stringify([
+              sample.provider,
+              sample.accountUuid,
+              sample.organizationUuid,
+              sample.capturedAt,
+            ]),
         sample,
       ]),
     );
-  if (!isDeepStrictEqual(byIdentity(reread.all()), byIdentity(store.all()))) {
+  if (!isDeepStrictEqual(byIdentity(reread.history()), byIdentity(store.history()))) {
     throw new CliError(EXIT.FAILURE, "the merged usage history did not read back");
   }
   // A history the merge created is the umask's until now.

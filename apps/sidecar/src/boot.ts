@@ -2,10 +2,14 @@ import { stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  ANTHROPIC_PROVIDER,
+  DEFAULT_TRACKED_PROVIDERS,
   foldTrackedAccounts,
   homeMembershipOf,
   homeOrganizationOf,
+  claudeAccountsPending,
   hubKeysReport,
+  isClaudeAccountKey,
   hubMembershipProjection,
   scopeSettingsEqual,
   type AccountsResponse,
@@ -13,10 +17,15 @@ import {
   type HomeMembership,
   type OrganizationsResponse,
   type PendingFold,
+  type Provider,
+  PROVIDERS,
+  resolveTrackedProviders,
   type ScopeSetting,
+  type Settings,
   type UsageKeyset,
   type GatewayConfigEntry,
   NO_LOGIN_PLAN,
+  OPENAI_PROVIDER,
 } from "@maxprice/shared";
 import {
   createHubClient,
@@ -106,7 +115,7 @@ import {
   presumptionWithAssertions,
 } from "./organization-assertions";
 import { gateOrganizationWatcher, prepareOrganizationStore } from "./organization-boot";
-import { createOrganizationRepair } from "./organization-repair";
+import { createOrganizationRepair, replicaProviderPairs } from "./organization-repair";
 import {
   createOrganizationScope,
   effectivePersistedScope,
@@ -131,9 +140,25 @@ import {
   NO_DORMANT,
   withMachineDirectory,
   withMembershipRoster,
+  withOpenaiHome,
   withSelfHome,
   type Presumption,
 } from "./engine/presumption";
+import { createCodexBoot } from "./codex-boot";
+import {
+  codexAccountEntries,
+  codexIds,
+  codexOrganizationEntries,
+  type CodexRosterInput,
+  withoutIds,
+} from "./codex-roster";
+import { createChatgptLimits, type ChatgptLimits } from "./chatgpt-limits";
+import { CODEX_SEARCH } from "./codex-search";
+import {
+  createCodexAppServerBoot,
+  type CodexAppServerBoot,
+  type CodexAppServerHost,
+} from "./codex-app-server-boot";
 import { loadOrCreateMachineId } from "./machine-id";
 import { startSaturationReporting } from "./saturation";
 import { createBootProgressReporter } from "./boot-progress";
@@ -191,6 +216,11 @@ export type BootOptions = {
   // called when a persisted Home was the boot's, nor for a later Home change.
   // The sidecar entry passes none: its renderer saves the seed (ADR-0098 §1).
   onHomeSeeded?: (uuid: string) => void;
+  // #826 (ADR-0153 §5): ChatGPT's Home membership this process picked from
+  // the Codex homes, while ChatGPT is tracked and settings.json names none,
+  // for the host to persist as `homeMemberships.openai`. Called once per pick,
+  // after the store built under it is installed.
+  onCodexHomeSeeded?: (home: HomeMembership) => void;
   // Hears the Account seed (#631 decision 2): the tracked Account list and the
   // Home membership's Account the boot decided while settings.json names no
   // `trackedAccounts`, ADR-0136 §8's upgrade set or §4's first-launch set.
@@ -217,6 +247,19 @@ export type BootOptions = {
   // secrets.json. A change after boot arrives through that route. Absent or
   // empty holds none; the sidecar entry passes none (its renderer pushes).
   gateways?: readonly GatewayConfigEntry[];
+  // The Providers this host can show (ADR-0155's amendment of 2026-11-29):
+  // the cap on settings.json's Tracked providers (`resolveTrackedProviders`).
+  // Both hosts name both since #801 (ADR-0168's Consequences), the sidecar
+  // entry, the Desktop client's, and the Headless client alike, so the file
+  // decides, ChatGPT only once the user opts in (ADR-0153 §2). Required, so
+  // no host is capped by accident.
+  providers: readonly Provider[];
+  // The app-server read (ADR-0152 §5, §7, #830): a host that passes this
+  // starts Codex's own `codex app-server` once every 5 minutes per Codex
+  // home while ChatGPT is tracked, to read each ChatGPT Membership's limits.
+  // Both hosts pass it since #801. Its `search` is a test's, in place of
+  // `PATH` and the known install locations.
+  codexAppServer?: CodexAppServerHost;
 };
 
 function parsePort(raw: string | undefined): number {
@@ -278,6 +321,14 @@ export function bootOptionsFromEnv(env: Record<string, string | undefined>): Boo
         }
       : null,
     usageKeyset: null,
+    // #801 (ADR-0168's Consequences): the Desktop client shows both
+    // Providers, as the Headless client does, so settings.json's Tracked
+    // providers decide, ChatGPT only once the user opts in (ADR-0153 §2)…
+    providers: [...PROVIDERS],
+    // …and reads ChatGPT's limits through Codex's own app-server while it
+    // is tracked (ADR-0152 §7). A harness's spawn searches only where
+    // `MAXPRICE_TEST_CODEX_SEARCH` says (`codex-search.ts`).
+    codexAppServer: CODEX_SEARCH === undefined ? {} : { search: CODEX_SEARCH },
   };
 }
 
@@ -317,7 +368,30 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     }
   }
 
+  // The Claude roots, whether or not Anthropic is tracked: `resolveRoots`
+  // keeps them current, and an engine rebuild walks them once Anthropic is
+  // tracked (`walkRoots`, #827).
+  let claudeRoots: string[] = [];
+
+  // #827 (ADR-0153 §1): while Anthropic is an Excluded provider nothing of
+  // Claude is read, so the roots in force are none: the watcher watches
+  // nothing, a walk walks nothing, and no login file is read. Read from the
+  // file, as the paths are, because the first call precedes the boot's
+  // settings snapshot.
+  function anthropicTrackedInFile(): boolean {
+    const settings = settingsPath === undefined ? null : readSettingsFile(settingsPath);
+    return resolveTrackedProviders(
+      settings?.trackedProviders ?? DEFAULT_TRACKED_PROVIDERS,
+      options.providers,
+    ).includes(ANTHROPIC_PROVIDER);
+  }
+
   async function resolveRoots(): Promise<string[]> {
+    claudeRoots = await resolveClaudeRoots();
+    return anthropicTrackedInFile() ? claudeRoots : [];
+  }
+
+  async function resolveClaudeRoots(): Promise<string[]> {
     if (settingsPath !== undefined) {
       const fromSettings = readClaudePathsFromSettings(settingsPath);
       if (fromSettings !== null) {
@@ -408,16 +482,44 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // always tracked. Its only writers are the boot snapshot and the settings
   // watch.
   let currentTracked: readonly string[] = bootSettings?.trackedOrganizations ?? [];
+  // The Tracked providers (ADR-0153 §1, ADR-0155 §8): settings.json's list,
+  // capped by what this host can show. Every store this process builds reads
+  // it at construction, so a change is a rebuild (the settings watch's). Its
+  // writers are the boot snapshot and the settings watch.
+  const trackedProvidersFrom = (settings: Settings | null): readonly Provider[] =>
+    resolveTrackedProviders(
+      settings?.trackedProviders ?? DEFAULT_TRACKED_PROVIDERS,
+      options.providers,
+    );
+  let currentProviders = trackedProvidersFrom(bootSettings);
+  const trackedProvidersNow = (): readonly Provider[] => currentProviders;
+  const openaiTrackedNow = (): boolean => currentProviders.includes(OPENAI_PROVIDER);
+  const anthropicTrackedNow = (): boolean => currentProviders.includes(ANTHROPIC_PROVIDER);
+  // The roots an engine rebuild walks: the Claude roots while Anthropic is
+  // tracked, read from the live Providers rather than the watcher's roots, so
+  // the rebuild that tracking Anthropic again starts walks them even when it
+  // runs before the watcher has restarted on them (#827).
+  const walkRoots = (): string[] => (anthropicTrackedNow() ? claudeRoots : []);
   const trackedNow = (): ReadonlySet<string> | null =>
     resolveTrackedOrganizations(currentHome, currentTracked);
   // The poll set the tracked set makes: its Organizations, or with no Home
   // (`null`, nothing excluded) every Organization a held key's listing names,
   // so a key stored on a fresh install is polled before any Home exists
-  // (#673).
+  // (#673). While Anthropic is excluded, none, and no Home (#827, ADR-0153
+  // §1): no claude.ai limit is read.
   const pollSetNow = (): readonly string[] | null => {
+    if (!anthropicTrackedNow()) return [];
     const tracked = trackedNow();
-    return tracked === null ? null : [...tracked];
+    return tracked === null ? null : claudePollIds(tracked);
   };
+  // The tracked list holds ChatGPT's workspaces beside Claude's
+  // organizations (#826), and claude.ai is never asked for a ChatGPT
+  // workspace's limits (#827): its ids leave the poll set.
+  const claudePollIds = (ids: Iterable<string>): string[] => {
+    const chatgpt = openaiTrackedNow() ? codexIds(codexRosterInput()).workspaces : null;
+    return [...ids].filter((id) => chatgpt === null || !chatgpt.has(id));
+  };
+  const pollHomeNow = (): string | null => (anthropicTrackedNow() ? currentHome : null);
   // The persisted Home membership's Account (ADR-0136 §5), `null` while
   // unknown: a v0.9.2 file, a seeded Home, or a machine that knows no Account.
   // Its writers are the boot snapshot and the settings watch.
@@ -427,6 +529,10 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // names none (every v0.9.2 file, and a first launch: #631 decision 2). Its
   // writers are the boot snapshot and the settings watch.
   let currentTrackedAccounts: readonly string[] | null = bootSettings?.trackedAccounts ?? null;
+  // Whether Claude's Account seed is still to come over a list a ChatGPT edit
+  // started (#827, `claudeAccountsPending`). Its writers are the boot
+  // snapshot and the settings watch.
+  let currentClaudeAccountsPending = bootSettings?.claudeAccountsPending === true;
   // The Account seed (#631 decision 2): what the boot walk decided while the
   // file names no list — ADR-0136 §8's upgrade set on a machine with a Home,
   // §4's first-launch set on one the walk seeded — and what stands in for the
@@ -452,12 +558,30 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   const foldDecisions = new Map<string, PendingFold>();
   // The tracked Account list in force: the persisted list, else the seed's,
   // with every decided fold applied.
+  // While Claude's seed is still to come over a list ChatGPT's edits
+  // started (#827), the seed's Accounts join that list, as the host's
+  // persisting of it will write it.
+  const claudeListPending = (): boolean =>
+    claudeAccountsPending({
+      trackedAccounts: currentTrackedAccounts as string[] | null,
+      claudeAccountsPending: currentClaudeAccountsPending,
+    });
   const accountListNow = (): readonly string[] | null => {
-    const list = currentTrackedAccounts ?? seededAccounts?.trackedAccounts ?? null;
+    const seed = seededAccounts?.trackedAccounts ?? null;
+    const list =
+      currentTrackedAccounts === null
+        ? seed
+        : claudeListPending() && seed !== null
+          ? [...currentTrackedAccounts, ...seed]
+          : currentTrackedAccounts;
     return list === null || foldDecisions.size === 0
       ? list
       : foldTrackedAccounts(list, [...foldDecisions.values()]);
   };
+  // Claude's list: none while its seed is still to come and not yet decided,
+  // which excludes no Claude Account, as an absent list does.
+  const claudeAccountListNow = (): readonly string[] | null =>
+    claudeListPending() && seededAccounts === null ? null : accountListNow();
   // The Home membership's Account for the Home `home`: the persisted one, else
   // the seed's, while the seed belongs to that Home.
   const homeAccountFor = (home: string | null): string | null =>
@@ -475,14 +599,14 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   const trackedAccountsFor = (home: string | null): ReadonlySet<string> | null =>
     resolveTrackedAccounts(
       home === null ? null : { organizationUuid: home, accountUuid: homeAccountFor(home) },
-      accountListNow(),
+      claudeAccountListNow(),
     );
   const trackedAccountsNow = (): ReadonlySet<string> | null => trackedAccountsFor(currentHome);
   // The seed while it still stands in for the list and no list has been
   // persisted since the boot, folds applied: what the host persists
   // (`seedAccountsPatch`).
   const accountsSeedNow = (): AccountsSeed | null =>
-    accountsSeedPersisted || currentTrackedAccounts !== null || seededAccounts === null
+    accountsSeedPersisted || !claudeListPending() || seededAccounts === null
       ? null
       : {
           ...seededAccounts,
@@ -523,13 +647,20 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // the fleet adopts a union that changed a claim — via `withAssertions` (#309,
   // #310). Each swap carries the other writers' halves unchanged, so none drops
   // another's. `createPresumption` builds the initial cell only.
+  // ChatGPT's half is installed once the Codex boot exists (below), before
+  // any store is built.
   let currentPresumption: Presumption = createPresumption(homeMembershipNow());
   const presumptionNow = (): Presumption => currentPresumption;
   // #278: scope and owner-less rows read the same installed presumption. A
   // requested Home may still be queued behind a tracked-set rebuild, so the
   // Home this answers is the installed one. The endpoints and the live usage
   // channel both read it.
-  const organizationScope = createOrganizationScope(presumptionNow, trackedNow, trackedAccountsNow);
+  const organizationScope = createOrganizationScope(
+    presumptionNow,
+    trackedNow,
+    trackedAccountsNow,
+    () => codex.scopeSets(),
+  );
   // What a null setting falls back to once the seed has run. Null until then,
   // so a settings edit that beats the walk is never overridden.
   let seededHome: string | null = null;
@@ -638,6 +769,93 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   const scanCache = createScanCache({
     path: join(appDataDir, STORAGE_FILE.scanCache),
   });
+
+  // The Codex homes (#826, `codex-boot.ts`): the feed every store's walk
+  // reads while OpenAI is a Tracked provider, through its own scan cache
+  // beside Claude's; ChatGPT's Home membership; the sets OpenAI's rows are
+  // admitted under; and the Codex watcher. Its homes are resolved only while
+  // OpenAI is tracked, so an Excluded provider's home is never even listed
+  // (ADR-0153 §1).
+  // #829: the ChatGPT Memberships' limits, built over the sample store
+  // below; null until then, and nothing asks for them sooner.
+  let chatgptLimits: ChatgptLimits | null = null;
+  // #831: tells the hub-client a reading was taken in, once it exists.
+  let chatgptReported: (() => void) | null = null;
+  // #831 (ADR-0155 §5, §9): what the status shows of ChatGPT while the Hub
+  // owns live state, the Hub's readings and its Accounts' connections; this
+  // machine's own otherwise. Called only by the hub-client's hooks.
+  const showHubChatgpt = (): void =>
+    chatgptLimits?.remote(hubClient.hubOwnsLiveState() ? hubClient.hubOpenaiAccounts() : null);
+  // #830: the app-server read, built beside the ChatGPT limits below, on a
+  // host that reads (`options.codexAppServer`); it reads nothing before the
+  // boot's Logged readings are fed. settings.json's `codexBinary` as the
+  // last settings edit left it.
+  let codexAppServer: CodexAppServerBoot | null = null;
+  let currentCodexBinary = bootSettings?.codexBinary;
+  const codex = createCodexBoot({
+    openaiTracked: openaiTrackedNow,
+    settings: bootSettings,
+    trackedOrganizationList: () => currentTracked,
+    trackedAccountList: () => accountListNow(),
+    readCodexPaths: () =>
+      settingsPath === undefined ? undefined : readSettingsFile(settingsPath)?.codexPaths,
+    codexHomeEnv: process.env.CODEX_HOME,
+    homedir: homedir(),
+    dirExists: isDir,
+    cachePath: join(appDataDir, STORAGE_FILE.codexScanCache),
+    getStore: () => getEngineStore(),
+    installHome: (home) => {
+      currentPresumption = withOpenaiHome(currentPresumption, home);
+    },
+    publishHomes: () => fleet.setHome(homeMembershipNow(), codex.home()),
+    appended: (changed) => {
+      markHasData();
+      fleet.notifyLocalChange();
+      if (changed > 0) {
+        liveHub.emitUsage({
+          project: "",
+          sessionId: "",
+          timestamp: new Date().toISOString(),
+          count: changed,
+        });
+      }
+    },
+    rebuild: () => fleet.rebuildEngine(),
+    onHomeSeeded: options.onCodexHomeSeeded,
+    // #827: the Codex homes on the status, and an unlisted `$CODEX_HOME`,
+    // only while ChatGPT is tracked, so a Claude-only status never carries
+    // either. Patched only when they move.
+    homesResolved: (homes, unlisted) => {
+      // #830: excluded, no home is read by its app-server any more. A home
+      // newly listed is read only once the feed has ingested its readings,
+      // after ChatGPT's Home is picked (`readings.ingest` below).
+      if (homes === null) codexAppServer?.sync();
+      const shown = homes === null ? undefined : [...homes];
+      const flagged = unlisted ?? undefined;
+      const now = liveHub.getStatus();
+      if (
+        JSON.stringify(now.codexHomes) === JSON.stringify(shown) &&
+        now.unlistedCodexHome === flagged
+      ) {
+        return;
+      }
+      liveHub.patchStatus({ codexHomes: shown, unlistedCodexHome: flagged });
+    },
+    // The ChatGPT limits are built beside the sample store, below; nothing
+    // feeds readings before the boot walk has settled.
+    readings: {
+      // #830: then each home listed now is read by its app-server, so a read
+      // never lands before the logs' past or under sets not yet seeded.
+      ingest: async (batch, whole) => {
+        await chatgptLimits?.ingest(batch, whole);
+        codexAppServer?.sync();
+      },
+      reset: () => chatgptLimits?.reset(),
+    },
+  });
+
+  currentPresumption = withOpenaiHome(currentPresumption, codex.home());
+  await codex.resolveHomes();
 
   // ADR-0137 §1: the pair table, email hash → account uuid, local only. Its
   // load rides its write queue, so a pair learned before the load finishes is
@@ -778,6 +996,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       homeAccount: homeAccountFor(currentHome),
       tracked: trackedNow(),
       trackedAccounts: queuedAccounts,
+      providers: trackedProvidersNow(),
+      openai: codex.scopeSets(),
       previousDormant: queuedDormant,
       nextDormant: dormantNow(),
     });
@@ -807,6 +1027,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   let gatewayMatchingLive = false;
   const gatewayMatcher = createGatewayMatcher({
     getStore: () => (gatewayMatchingLive ? getEngineStore() : null),
+    // ADR-0155 §13: a machine that excludes OpenAI ignores Codex records.
+    openaiTracked: openaiTrackedNow,
     evidence: gatewayEvidence,
     pending: gatewayPending,
     // A match re-appended rows: the renderers refetch, and the fleet pushes
@@ -832,6 +1054,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   let engineStore = createEventStore({
     selfMachineId: machineId,
     scanCache,
+    trackedProviders: trackedProvidersNow(),
     trackedOrganizations: trackedNow(),
     trackedAccounts: trackedAccountsNow(),
     accountPairs: accountPairs.snapshot(),
@@ -839,6 +1062,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     getPresumption: presumptionNow,
     onAccountPair: learnTranscriptPair,
     gatewayEvidence,
+    ...codex.storeOptions(),
   });
   const getEngineStore = (): EventStore => engineStore;
   let resolveLocalReady!: () => void;
@@ -932,6 +1156,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
         createEventStore({
           selfMachineId: machineId,
           scanCache,
+          trackedProviders: trackedProvidersNow(),
           trackedOrganizations: trackedNow(),
           trackedAccounts: trackedAccountsNow(),
           accountPairs: accountPairs.snapshot(),
@@ -939,6 +1164,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
           getPresumption: presumptionNow,
           onAccountPair: learnTranscriptPair,
           gatewayEvidence,
+          ...codex.storeOptions(),
         }),
       ),
     // The directory half of the presumption cell (#281): the published Home
@@ -947,8 +1173,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     // implies either — safe, because `currentPresumption` is declared above,
     // and it is how a peer's rows are presumed under its Home offline, before
     // any connect. The fleet pokes the renderers itself after a refresh's swap.
-    installMachineDirectory: (homes) => {
-      currentPresumption = withMachineDirectory(currentPresumption, homes);
+    installMachineDirectory: (homes, openaiHomes) => {
+      currentPresumption = withMachineDirectory(currentPresumption, homes, openaiHomes);
     },
     // The user's renames (#288, #635), synced with the Hub's Label directory:
     // both stores are built above, and nothing is pushed or adopted before
@@ -989,7 +1215,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
         orgs.map((org) => ({ ...org, limits: org.limits ?? answered[org.id]?.limits ?? null })),
       );
     },
-    getRoots: () => watchRoots,
+    getRoots: walkRoots,
     emitMachinesChanged: () => liveHub.emitMachinesChanged(),
     emitIdentityChanged: () => liveHub.emitIdentityChanged(),
     emitOrganizationsChanged: () => liveHub.emitOrganizationsChanged(),
@@ -1031,6 +1257,19 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     isExcludedKey: (key) => getEngineStore().isExcludedDedupKey(key),
     forgetExcludedRowsFromLocalArchive: (rows) => localArchive.forgetExcludedRows(rows),
     forgetRowsOnHub: (rows, target) => fleet.repairOrganizations(rows, target, { rows: true }),
+    // #827 (ADR-0153 §3): excluding a Provider forgets this machine's own
+    // rows of it, from the Local archive and, losslessly, on the Hub.
+    trackedProviders: () => trackedProvidersNow(),
+    trackableProviders: () => options.providers,
+    // …and OpenAI's resolved sets, which see a ChatGPT Account or workspace
+    // excluded where Claude's sets are null (no Claude Home).
+    openaiSets: () => codex.scopeSets(),
+    archiveProviderPairs: (providers) => localArchive.providerPairs(providers),
+    forgetProvidersFromLocalArchive: (providers) => localArchive.forgetProviders(providers),
+    replicaProviderPairs: (providers, epoch) =>
+      replicaProviderPairs(fleet.getReplica(), machineId, providers, epoch),
+    forgetProviderOnHub: (sessions, target) =>
+      fleet.repairOrganizations(sessions, target, { keepLocalArchive: true }),
   });
 
   // The ONE driver of Organization settings edits (#276) — constructed here,
@@ -1039,9 +1278,16 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // arrival order. A fresh driver per edit would be no queue at all.
   const organizationSettings = createOrganizationSettingsDriver({
     // A null set excludes nothing, so the poller polls every listed
-    // Organization (#673).
+    // Organization (#673). While Anthropic is excluded it polls none
+    // (`pollSetNow`, #827).
     setPollingOrganizations: (ids, home) =>
-      usagePoller.setOrganizations(ids === null ? null : [...ids], home),
+      // Until every source of Codex evidence is seeded, the boot's set
+      // (`bootPollSet`, #827).
+      !feedersSeeded
+        ? usagePoller.setOrganizations(bootPollSet(), pollHomeNow())
+        : anthropicTrackedNow()
+          ? usagePoller.setOrganizations(ids === null ? null : claudePollIds(ids), home)
+          : usagePoller.setOrganizations(pollSetNow(), pollHomeNow()),
     // The Home membership the change carries, its Account included (#631).
     installHome: (home, homeAccount) => {
       currentPresumption = withSelfHome(
@@ -1071,6 +1317,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     trackedNow,
     dormantNow,
     trackedAccountsNow,
+    trackedProvidersNow,
+    openaiSetsNow: () => codex.scopeSets(),
   });
 
   // The Repo identity prober (ADR-0062 §2) — the ONE producer of this
@@ -1179,6 +1427,38 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // separate from engineReady: Desktop routes and splash timing stay as they
   // are; one-shot Headless reports can wait for history before reading it.
   void sampleStore.ready.then(() => liveHub.patchStatus({ usageHistoryReady: true }));
+  // #829 (ADR-0152 §2, §4): the Codex homes' Logged readings, filed by the
+  // Memberships ChatGPT tracks, onto the status's `chatgpt` while ChatGPT is a
+  // Tracked provider, and into the Usage history.
+  chatgptLimits = createChatgptLimits({
+    store: sampleStore,
+    tracked: openaiTrackedNow,
+    home: () => codex.home(),
+    sets: () => codex.scopeSets(),
+    // #830: each home's login, from its app-server reads.
+    codexHomes: { listed: () => codex.feed.homes(), loginOf: (home) => codex.feed.loginOf(home) },
+    publish: (memberships) => liveHub.patchStatus({ chatgpt: memberships }),
+    // #831: a reading taken in may change this machine's report to its Hub.
+    // The hub-client is built below; nothing reports before it exists.
+    changed: () => chatgptReported?.(),
+    // #801 (ADR-0169 §2, §4): an email or a plan read names an Account or a
+    // workspace anew, so both rosters are read again.
+    namesChanged: () => {
+      liveHub.emitOrganizationsChanged();
+      liveHub.emitAccountsChanged();
+    },
+  });
+  if (options.codexAppServer !== undefined) {
+    codexAppServer = createCodexAppServerBoot({
+      host: options.codexAppServer,
+      clientVersion: pkg.version,
+      tracked: openaiTrackedNow,
+      homes: () => codex.feed.homes(),
+      configuredBinary: () => currentCodexBinary,
+      onRead: (home, read) => void chatgptLimits?.appServerRead(home, read),
+      publishBinary: (binary) => liveHub.patchStatus({ codexBinary: binary }),
+    });
+  }
   // The app's head rule (`SidecarApp.scopeHead`), assigned once `buildApp`
   // returns: the poller is built first, and a publish before then (none is
   // expected) applies the rule over no candidates.
@@ -1262,6 +1542,9 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // roster pull is its source. Every client reads each arriving key's Account.
   const keyListing = createKeyListing({
     hubConfigured: () => hubTargetNow !== null,
+    // #827 (ADR-0153 §1): nothing of claude.ai is read while Anthropic is
+    // excluded.
+    active: anthropicTrackedNow,
     discover: discoverWithKey,
     fetchAccount: usageKeys.readAccount,
     onListed: usageKeys.listed,
@@ -1325,7 +1608,16 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     return true;
   }
 
-  usagePoller.setOrganizations(pollSetNow(), currentHome);
+  // Until the boot has seeded every source of Codex evidence (the walk's
+  // Codex homes, the Local archive, the replica), nothing tells a ChatGPT
+  // workspace in the tracked list from a claude.ai organization, so while
+  // ChatGPT is tracked the poller asks for Claude's Home alone; once they are
+  // seeded it takes the whole set, ChatGPT's workspaces left out (#827).
+  const bootPollSet = (): readonly string[] | null =>
+    openaiTrackedNow() && anthropicTrackedNow() && trackedNow() !== null && currentHome !== null
+      ? [currentHome]
+      : pollSetNow();
+  usagePoller.setOrganizations(bootPollSet(), pollHomeNow());
   usagePoller.setHomeAccount(homeAccountFor(currentHome));
 
   // Hub client (ADR-0035): connect/backfill/stream toward an optional hub;
@@ -1354,6 +1646,11 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   });
   const hubClient = createHubClient({
     store: sampleStore,
+    // #831 (ADR-0155 §5): this machine's ChatGPT report, none from a client
+    // that never tracked ChatGPT in this process.
+    chatgptReport: () => chatgptLimits?.report() ?? null,
+    // The Hub's ChatGPT Accounts moved: shown while it owns live state.
+    onHubOpenaiAccounts: () => showHubChatgpt(),
     // The cursorless sample exchange's marker (ADR-0139 §8, #634).
     sampleExchange: createSampleExchangeMarkerFile(
       join(appDataDir, STORAGE_FILE.hubSampleExchange),
@@ -1372,6 +1669,9 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     // The Home membership's Account, which the Hub's per-Organization
     // projection prefers (ADR-0139 §10).
     homeAccount: () => homeAccountFor(currentHome),
+    // #827 (ADR-0153 §1): no Claude limit is shown while Anthropic is
+    // excluded, the Hub's included.
+    claudeLimitsShown: anthropicTrackedNow,
     // The Hub's Accounts moved: GET /api/accounts lists them, so its
     // readers refetch. No report reads them (they are not in ADR-0137 §3
     // step 1's roster, #634), so nothing is invalidated.
@@ -1379,7 +1679,10 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     // GET /api/accounts' key half changed sides (`keyKnowledge`, #685): the
     // Hub's Accounts or this machine's poller. A read from the other side,
     // such as one a first connect's `onHubAccounts` prompted, refetches.
-    onHubOwnsLiveState: () => liveHub.emitAccountsChanged(),
+    onHubOwnsLiveState: () => {
+      liveHub.emitAccountsChanged();
+      showHubChatgpt();
+    },
     // The ADR-0041 event-sync seam: hub-client owns connection custody and
     // fires these hooks; fleet.ts drives the event-sync from them.
     fleet: {
@@ -1396,6 +1699,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       onGatewayRecordsPoke: () => gatewayClient.onGatewayRecordsPoke(),
     },
   });
+
+  chatgptReported = () => hubClient.chatgptReadingsChanged();
 
   // The Settings roster (ADR-0098, #287) — GET /api/organizations, and what
   // every rename checks against. A first launch lists only once the walk has
@@ -1425,12 +1730,15 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     const seen = getEngineStore().organizationsSeen();
     await organizationRegistry.observe([...seen.machine, ...seen.fleet]);
     await labelsReady;
-    return listOrganizations({
+    const chatgpt = openaiTrackedNow() ? codexRosterInput() : null;
+    const claude = listOrganizations({
       home: currentHome,
       currentLogins: logins,
       remoteControlAtStartup,
       seen,
-      tracked: trackedNow(),
+      // The lists hold ChatGPT's workspaces beside Claude's (#827).
+      tracked:
+        chatgpt === null ? trackedNow() : withoutIds(trackedNow(), codexIds(chatgpt).workspaces),
       // The poller's published per-Organization answers — a hub-connected
       // client's status mirrors the Hub's map, which is the answer it shows.
       pollerOrganizations: liveHub.getStatus().organizations,
@@ -1438,13 +1746,52 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       registry: organizationRegistry.entries(),
       labels: organizationLabels,
     });
+    // #827 (ADR-0153 §1, §6): each Provider's entries only while it is
+    // tracked, ChatGPT's after Claude's, and the Provider facts only where
+    // they differ from a Claude-only machine's, whose roster is unchanged.
+    const claudeTracked = trackedProvidersNow().includes(ANTHROPIC_PROVIDER);
+    return {
+      home: claudeTracked ? claude.home : null,
+      remoteControlAtStartup: claude.remoteControlAtStartup,
+      organizations: [
+        ...(claudeTracked ? claude.organizations : []),
+        ...(chatgpt === null ? [] : codexOrganizationEntries(chatgpt)),
+      ],
+      ...providersField(),
+      ...(chatgpt === null
+        ? {}
+        : { openaiHome: chatgpt.home?.organizationUuid ?? null, openaiReading: codex.reading() }),
+    };
+  }
+  // ChatGPT's half of both rosters (#827), read as they stand now.
+  function codexRosterInput(): CodexRosterInput {
+    const sets = codex.scopeSets();
+    return {
+      knowledge: codex.feed.knowledge(),
+      seen: getEngineStore().codexOrganizationsSeen(),
+      gatewayAccounts: getEngineStore().codexGatewayAccounts(),
+      home: codex.home(),
+      trackedOrganizations: sets.organizations,
+      trackedAccounts: sets.accounts,
+      organizationLabels,
+      // #801: what names a workspace and an Account, read in memory alone.
+      planOf: (workspace) => chatgptLimits?.planOf(workspace) ?? null,
+      emailOf: (account) => chatgptLimits?.emailOf(account) ?? null,
+    };
+  }
+  // The roster's `providers`: absent while Anthropic alone is tracked.
+  function providersField(): { providers?: Provider[] } {
+    const now = trackedProvidersNow();
+    return now.join() === DEFAULT_TRACKED_PROVIDERS.join() ? {} : { providers: [...now] };
   }
   // PUT /api/organizations/:uuid (#287). A rename that changes the stored
   // label emits the same wholesale invalidation a Home change does (labels
   // decision 10), so every window refetches, and the roster's own
   // organizations:changed poke, so every window rereads the roster. Then it
   // pushes the label map to the Hub's Label directory (#288), so every
-  // other machine adopts it.
+  // other machine adopts it. A ChatGPT workspace takes a label too, in the
+  // same map (#801, ADR-0169 §1), unique among ChatGPT's workspaces alone
+  // (§6); a ChatGPT Account still takes none.
   const renameOrganization = createOrganizationRename({
     list: listOrganizationRoster,
     labels: {
@@ -1497,10 +1844,18 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // GET /api/accounts' composition, synchronous. `emails` only fills each
   // entry's `email`.
   function composeAccountRoster(emails: ReadonlyMap<string, string>): AccountsResponse {
-    return composeAccounts({
+    const chatgpt = openaiTrackedNow() ? codexRosterInput() : null;
+    // The list holds ChatGPT's Accounts beside Claude's (#827).
+    const codexAccounts = chatgpt === null ? new Set<string>() : codexIds(chatgpt).accounts;
+    const list = accountListNow();
+    const claude = composeAccounts({
       knowledge: accountKnowledgeOf(getEngineStore(), currentLogins, accountPairs.snapshot()),
       keys: keyKnowledge(),
-      list: accountListNow(),
+      // …and a key no claude.ai Account can have is a ChatGPT user id.
+      list:
+        list === null
+          ? null
+          : list.filter((key) => !codexAccounts.has(key) && isClaudeAccountKey(key)),
       tracked: trackedAccountsNow(),
       home: homeMembershipNow(),
       emails,
@@ -1508,6 +1863,17 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       seed: accountsSeedNow(),
       folds: foldsToPersist(),
     });
+    // #827: each Provider's Accounts only while it is tracked, ChatGPT's
+    // after Claude's.
+    const claudeTracked = trackedProvidersNow().includes(ANTHROPIC_PROVIDER);
+    if (claudeTracked && chatgpt === null) return claude;
+    return {
+      ...claude,
+      accounts: [
+        ...(claudeTracked ? claude.accounts : []),
+        ...(chatgpt === null ? [] : codexAccountEntries(chatgpt)),
+      ],
+    };
   }
 
   // GET /api/accounts' key half (#633, ADR-0138 §7–§8): each held key's
@@ -1589,7 +1955,25 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     // (assigned after the handshake); `() =>` reads the live value.
     engineReady: () => engineReady,
     // The fleet's cached machine directory + self id, for GET /api/machines.
-    machines: () => fleet.machines(),
+    // A machine shows only its Tracked providers, from the fleet too (ADR-0155
+    // §7, #826): while OpenAI is excluded, a peer's published ChatGPT Home
+    // membership is left out of the directory this answers.
+    machines: () => {
+      const answer = fleet.machines();
+      if (openaiTrackedNow()) return answer;
+      return {
+        ...answer,
+        machines: answer.machines.map((machine) => {
+          const homes = machine.homeMemberships;
+          if (homes?.openai === undefined) return machine;
+          const anthropic = homes.anthropic;
+          return {
+            ...machine,
+            homeMemberships: anthropic === undefined ? {} : { anthropic },
+          };
+        }),
+      };
+    },
     // The Identity directory + self id, for GET /api/project-identity (ADR-0062).
     projectIdentity: () => fleet.identity(),
     projectMerge: (request) => fleet.setProjectMerge(request),
@@ -1828,7 +2212,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     seeded: boolean,
   ): { stale: boolean } {
     const pairs = accountPairs.snapshot();
-    if (home !== null && currentTrackedAccounts === null) {
+    if (home !== null && claudeListPending()) {
       const homeSessionCounts = store.accountSessionCounts(home);
       // #633: the held keys as they stand when the walk settles. A key whose
       // Account is resolved joins "every Account known", and the one whose
@@ -1854,7 +2238,11 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     }
     decideFolds(store, pairs);
     const moves = pairMoves(store.accountEvidenceSeen().hashes, store.accountPairs(), pairs);
-    return { stale: moves.length > 0 };
+    // #826 (ADR-0153 §5): ChatGPT tracked with no Home membership persisted:
+    // the walk has just read the Codex homes, so their threads choose one, and
+    // the store is built again under the sets it tracks.
+    const codexSeeded = codex.settleBoot();
+    return { stale: moves.length > 0 || codexSeeded };
   }
 
   // A pair-table change after the boot (ADR-0137 §1, #631 decision 4): a pair
@@ -1900,6 +2288,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       tracked: trackedNow(),
       previousTrackedAccounts: queuedAccounts,
       nextTrackedAccounts: nextAccounts,
+      providers: trackedProvidersNow(),
+      openai: codex.scopeSets(),
       previousDormant: queuedDormant,
       nextDormant,
       moves: pairMoves(store.accountEvidenceSeen().hashes, queuedPairs, pairs),
@@ -1939,6 +2329,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
         createEventStore({
           selfMachineId: machineId,
           scanCache,
+          trackedProviders: trackedProvidersNow(),
           trackedOrganizations,
           trackedAccounts,
           accountPairs: accountPairs.snapshot(),
@@ -1950,6 +2341,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
           getPresumption: presumptionNow,
           onAccountPair: learnTranscriptPair,
           gatewayEvidence,
+          ...codex.storeOptions(),
         }),
       ),
     // #631: the Account half of each walk (organization-boot.ts).
@@ -1961,7 +2353,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   }).then(({ home, store }) => {
     if (currentHome === null) seededHome = home;
     currentHome = home;
-    usagePoller.setOrganizations(pollSetNow(), currentHome);
+    usagePoller.setOrganizations(bootPollSet(), pollHomeNow());
     // A seeded Home is a Home INSTALL, so it installs the presumption too
     // (#277): without this, a machine whose Home was just chosen from its own
     // corpus would presume nothing for the life of the process. Before
@@ -1980,7 +2372,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     // Account included once known. It waits for the seed so a first launch
     // never publishes a placeholder that every peer would then presume under,
     // and drop its caches for, only to see it replaced.
-    fleet.setHome(homeMembershipNow());
+    fleet.setHome(homeMembershipNow(), codex.home());
     installStore(store);
     // #311: the installed store's snapshot is what the engine now admits
     // under. A claim adopted during the walk queues the change that
@@ -2005,6 +2397,9 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     // Home was the walk's input, so a persisted Home, a seed of none and every
     // later install or Home change report nothing.
     if (seededHome !== null) options.onHomeSeeded?.(seededHome);
+    // #826: ChatGPT's Home membership the walk picked, the same way.
+    const codexSeed = codex.seededHome();
+    if (codexSeed !== null) options.onCodexHomeSeeded?.(codexSeed);
     // #631: the Account seed and the folds the same way, after the Home seed
     // so a host persisting both writes the Home first. The renderer reads
     // both from GET /api/accounts, which the poke asks it to refetch.
@@ -2030,8 +2425,20 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       // #310: the persisted Organization assertions, installed in the
       // presumption cell. Local disk only, and it never rejects.
       bootTrace.track("assertions", assertionsReady),
+      // #829: the boot walk's Logged readings, once its settle has fixed
+      // ChatGPT's sets, so a ready status already carries them. Recorded
+      // after the history's load (local disk); nothing while ChatGPT is
+      // excluded, when it waits on nothing.
+      bootTrace.track(
+        "chatgpt-readings",
+        localReady.then(() => codex.bootReadings()),
+      ),
     ]).then(() => {
       feedersSeeded = true;
+      // #830: the logs' past is in the history now; the app-server reads.
+      codexAppServer?.start();
+      // Every source of Codex evidence is seeded now (`bootPollSet`, #827).
+      if (openaiTrackedNow()) usagePoller.setOrganizations(pollSetNow(), pollHomeNow());
       trackUnsent(getEngineStore());
       fleet.notifyLocalChange();
       // The status's head Organization over the installed corpus: a Scope
@@ -2058,6 +2465,9 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // The scan cache's one write (ADR-0048): after the same gate, behind a
   // macrotask yield so the ready frame's flush always beats the serialization.
   void bootTrace.track("scan-cache", wireScanCachePersist(engineReady, scanCache));
+  // #826: the Codex scan cache's, on the same gate. A process that never
+  // tracked ChatGPT read nothing into it and writes nothing.
+  void bootTrace.track("codex-scan-cache", wireScanCachePersist(engineReady, codex.feed.cache));
 
   // The Identity directory's boot probe (ADR-0062): after the same gate, behind
   // the same macrotask yield — the scanned corpus is what tells the prober
@@ -2164,6 +2574,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     cachePath: join(appDataDir, "pricing-cache.json"),
     patch: liveHub.patchStatus,
     models: () => getEngineStore().models(),
+    codexModels: () => getEngineStore().models(OPENAI_PROVIDER),
     startupFetch: startupPricingFetch,
   });
   // Republish `pricing.unpricedModels` the first time any raw model lands
@@ -2230,7 +2641,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     onReplaced: ({ watcher: next, roots }) => {
       watcher = next;
       watchRoots = roots;
-      // Broadcast the watched paths so the status bar updates live: new after
+      // Broadcast the watched paths so the status updates live: new after
       // a roots change, the same after a recovery.
       liveHub.patchStatus({ watchedPaths: roots });
       // …and the replacement's own health. UNCONDITIONAL, not
@@ -2307,6 +2718,10 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
         // Drain any restart in flight before closing what it installed.
         await watcherRestarts.close();
         if (watcher) await watcher.close();
+        // The Codex watcher (#826), after any step queued before it.
+        await codex.stop();
+        // #830: no app-server starts after this, and each in flight ends.
+        await codexAppServer?.stop();
         // ADR-0098: cancel the repair's hub retry timer so no tick fires
         // post-teardown — and, since a tick reaches the archive, before the
         // archive is closed below.
@@ -2460,6 +2875,10 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       void whenBootResolves(engineReady, () => wireSettingsWatch());
     });
 
+  // The Codex watcher (#826), once the boot's store is installed and seeded,
+  // with a catch-up read; nothing while OpenAI is excluded.
+  void whenBootResolves(engineReady, () => codex.start());
+
   // Every phase is registered — including the watcher above; start the
   // heartbeat. The four `engineReady` wirings are still in flight when the
   // fan-out's own phases settle, which is the point: the first version of this
@@ -2499,6 +2918,9 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
             // stands now (the persisted one, else the seed's).
             const previousTrackedAccounts = queuedAccounts;
             const previousHomeAccount = homeAccountFor(currentHome);
+            // #826: what the Codex feed admits and presumes before this edit,
+            // captured before any of their inputs is written below.
+            const codexBefore = codex.snapshot();
             // The tracked list (the #260 lifecycle decision, item 1) is
             // re-read on every settings edit so the NEXT store this process
             // builds uses it — the fleet's `createStore` closes over
@@ -2515,14 +2937,49 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
             const trackedAccountsChanged =
               JSON.stringify(s.trackedAccounts) !== JSON.stringify(currentTrackedAccounts);
             currentTrackedAccounts = s.trackedAccounts;
-            if (s.trackedAccounts !== null) accountsSeedPersisted = true;
             currentHomeAccount = homeMembershipOf(s)?.accountUuid ?? null;
+            currentClaudeAccountsPending = s.claudeAccountsPending === true;
+            if (!claudeAccountsPending(s)) accountsSeedPersisted = true;
             // The tracked Accounts decide whether a saved Account or
             // Membership Scope applies (`statusScope`), so a change to them
             // republishes the status's head too.
             const scopeChanged =
               !scopeSettingsEqual(s.scope, currentScope) || trackedAccountsChanged;
             currentScope = s.scope;
+            // ADR-0155 §8: a Tracked-provider change rebuilds the engine from
+            // the replica and the Local archive, which keep every Provider's
+            // rows, with no re-fetch. Assigned before anything below can build
+            // a store, so whatever store this edit builds admits under it.
+            const previousProviders = currentProviders;
+            const nextProviders = trackedProvidersFrom(s);
+            currentProviders = nextProviders;
+            // #827 (ADR-0153 §3): excluding a Provider is the Organization
+            // driver's restrictive change below, which rebuilds and repairs;
+            // tracking one is the Codex feed's rebuild here.
+            const providersNarrowed = previousProviders.some((p) => !nextProviders.includes(p));
+            const providersWidened = nextProviders.some((p) => !previousProviders.includes(p));
+            // #826: ChatGPT's Home membership, the Codex homes, and the sets
+            // OpenAI's rows are admitted under, now that their inputs (the
+            // lists, the Providers) are written. A Tracked-provider change, a
+            // move of OpenAI's sets or of `codexPaths` re-reads, rebuilding
+            // where the admitted rows moved (ADR-0155 §8), and restarts the
+            // Codex watcher, or closes it once ChatGPT is excluded.
+            const { homeChanged: codexHomeChanged } = codex.settingsChanged(s, codexBefore, {
+              widened: providersWidened,
+              narrowed: providersNarrowed,
+            });
+            // #830: a codex binary set, changed or unset is read with from
+            // each home's next read.
+            currentCodexBinary = s.codexBinary;
+            // #827 (ADR-0153 §1): while Anthropic is excluded no claude.ai
+            // key lists or reads; tracked again, a client with no Hub lists
+            // each key it holds at once, as a Hub turned off does (#646).
+            const anthropicWas = previousProviders.includes(ANTHROPIC_PROVIDER);
+            if (!anthropicWas && nextProviders.includes(ANTHROPIC_PROVIDER))
+              void keyListing.listAll();
+            // …and the Hub's Claude limits leave or return with it.
+            if (anthropicWas !== nextProviders.includes(ANTHROPIC_PROVIDER))
+              hubClient.homeAccountChanged();
             fleet.applySettings({
               hubShareEvents: s.hubShareEvents,
               hubFleetReplica: s.hubFleetReplica,
@@ -2551,7 +3008,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
             // membership's Account becomes known republishes with it. The
             // Hub's machines poke then carries it to every peer's directory
             // refresh.
-            if (homeChanged) fleet.setHome(homeMembershipNow());
+            if (homeChanged || codexHomeChanged) fleet.setHome(homeMembershipNow(), codex.home());
             // A hand-edited list can name a Pending key a pair already maps.
             if (decideFolds(getEngineStore(), accountPairs.snapshot())) announceFolds();
             // #311: computed after both writes, from the new tracked set and the installed claims.
@@ -2570,6 +3027,14 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
               previousDormant,
               nextDormant,
               reresolved: "none",
+              previousProviders,
+              nextProviders,
+              // #827: OpenAI's sets, before this edit and as it installed them.
+              previousOpenai: {
+                organizations: codexBefore.organizations,
+                accounts: codexBefore.accounts,
+              },
+              nextOpenai: codex.scopeSets(),
             });
             // A scope change moves only which Organization the status's usage
             // connection describes: one status patch, no reading.

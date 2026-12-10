@@ -1,3 +1,4 @@
+import { useLiveStatus } from "@/state/use-live-status";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Dialog as DialogPrimitive } from "radix-ui";
@@ -9,8 +10,6 @@ import {
   formatCalendarDay,
   formatCost,
   parentProjectSlug,
-  RANGE_LABEL,
-  resolveDateRange,
 } from "@maxprice/shared";
 import { Dialog, DialogOverlay, DialogPortal } from "@/components/ui/dialog";
 import { AccountAvatar } from "@/components/account-filter";
@@ -21,7 +20,6 @@ import {
   enterTarget,
   finderResults,
   finderSettings,
-  finderShortcut,
   flatHits,
   type FinderHit,
   finderSessionPath,
@@ -29,10 +27,8 @@ import {
   UNKNOWN_TAG,
 } from "@/lib/finder";
 import { nextOptionIndex } from "@/lib/option-keys";
-import { isMacOS } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useFilters } from "@/state/filters";
-import { useAllMembershipsScope } from "@/state/use-all-memberships-scope";
 import { useAutostart } from "@/state/use-autostart";
 import { useFinder, useFinderHotkey } from "@/state/use-finder";
 import { useAccounts, useOrganizationLabels } from "@/state/use-organizations";
@@ -40,42 +36,17 @@ import { useProjectAxis } from "@/state/use-project-axis";
 import { useProjects } from "@/state/use-projects";
 import { useScope } from "@/state/use-scope";
 import { useSessions } from "@/state/use-sessions";
+import { useAllTimeReportInput } from "@/state/use-session-row";
 import { useSettings, useUpdateSettings } from "@/state/use-settings";
 import { useUnattributedShown } from "@/state/use-unattributed-sessions";
-import { useWeekWindow } from "@/state/use-week";
 
 // The ⌘K finder (#620 item 3, #640): a palette over sessions, projects,
 // Accounts and Settings. The rules are `lib/finder.ts`; this renders them and
 // carries out each result. Radix Dialog supplies the modal's focus trap,
 // Escape, the veil's click-to-close and the return of focus on close.
 
-const MAC = isMacOS();
-const SHORTCUT = finderShortcut(MAC);
 const LISTBOX_ID = "finder-results";
 const optionId = (i: number): string => `finder-option-${i}`;
-
-// The topbar's Find chip: opens the finder, and shows the chord that does.
-export function FinderTrigger(): React.ReactElement {
-  const setOpen = useFinder((s) => s.setOpen);
-  return (
-    <button
-      type="button"
-      className="chip finder-chip"
-      aria-label={`Find (${SHORTCUT.aria})`}
-      title={`Find (${SHORTCUT.aria})`}
-      onClick={(e) => {
-        // WebKit does not focus a clicked button, and the dialog hands focus
-        // back to whatever held it when it opened.
-        e.currentTarget.focus();
-        setOpen(true);
-      }}
-    >
-      <Search aria-hidden />
-      Find
-      <kbd aria-hidden>{SHORTCUT.kbd}</kbd>
-    </button>
-  );
-}
 
 // The finder itself, mounted once in the main window's frame. Its body, and
 // with it every query, mounts only while it is open.
@@ -101,8 +72,8 @@ function FinderBody({ onClose }: { onClose: () => void }): React.ReactElement {
   const { data: settings } = useSettings();
   const update = useUpdateSettings();
   const setProjects = useFilters((s) => s.setProjects);
+  const setDateRange = useFilters((s) => s.setDateRange);
   const { multi } = useScope();
-  const allScope = useAllMembershipsScope();
   const projectIndex = useProjectAxis().index;
   const { data: accountsData } = useAccounts();
   const organizationLabels = useOrganizationLabels();
@@ -111,24 +82,12 @@ function FinderBody({ onClose }: { onClose: () => void }): React.ReactElement {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
 
-  // The haystack: the rail's Date range under every tracked Membership, with
-  // none of the rail's other filters and never the Account filter (#620's
-  // review; `lib/finder.ts`).
+  // The haystack: all time under every tracked Membership (ADR-0159 §4), with
+  // no filter and never the Account filter (#620's review; `lib/finder.ts`).
+  // So a session's cost is its whole cost and a project's its cost over all
+  // time (ADR-0162 §6).
   const tz = settings?.timezone;
-  const dateRange = useFilters((s) => s.dateRange);
-  const week = useWeekWindow();
-  const { since, until } = resolveDateRange(dateRange, tz, week);
-  const rangeLabel = RANGE_LABEL[dateRange];
-  const input = {
-    since,
-    until,
-    mode: settings?.costMode ?? "auto",
-    tz,
-    ...allScope,
-    projects: [],
-    models: [],
-    machines: [],
-  };
+  const input = useAllTimeReportInput();
   const ready = { enabled: settings !== undefined };
   const sessionsQ = useSessions(input, ready);
   const projectsQ = useProjects(input, ready);
@@ -137,6 +96,7 @@ function FinderBody({ onClose }: { onClose: () => void }): React.ReactElement {
     () => foldProjectRows(projectsQ.data?.projects ?? [], projectIndex),
     [projectsQ.data, projectIndex],
   );
+  const chatgpt = useLiveStatus((s) => s.chatgpt);
   const menu = useMemo(
     () =>
       settings && accountsData && accountFilterVisible(accountsData.accounts)
@@ -146,21 +106,22 @@ function FinderBody({ onClose }: { onClose: () => void }): React.ReactElement {
             totals: undefined,
             organizationLabels,
             nowMs: Date.now(),
+            chatgpt,
           })
         : null,
-    [settings, accountsData, organizationLabels],
+    [settings, accountsData, organizationLabels, chatgpt],
   );
   const settingsList = useMemo(
     () =>
       finderSettings({
         background: backgroundResidencySupported(),
         autostart: autostart !== undefined && autostart !== "unsupported",
-        mac: MAC,
         unattributed,
         // Settings › Accounts' Home select shows past one Account (#621).
         homeMembership: (accountsData?.accounts.length ?? 0) > 1,
+        chatgpt: settings?.trackedProviders.includes("openai") ?? false,
       }),
-    [autostart, unattributed, accountsData],
+    [autostart, unattributed, accountsData, settings],
   );
   const results = useMemo(
     () =>
@@ -187,9 +148,12 @@ function FinderBody({ onClose }: { onClose: () => void }): React.ReactElement {
         void navigate(finderSessionPath(hit.row.sessionId));
         return;
       case "project":
-        // A parent slug, as Projects' "Open in Live" writes (the rail's value
-        // space holds parents only; the axis widens one to its worktrees).
+        // A parent slug, as Projects' "Open in Live" writes (the filter's value
+        // space holds parents only; the axis widens one to its worktrees). On
+        // All, the range Find searched and the result's cost answered, so a
+        // project last active before Projects' own range is still there.
         setProjects([parentProjectSlug(hit.row.slug)]);
+        setDateRange("all");
         void navigate("/projects");
         return;
       case "account":
@@ -259,13 +223,23 @@ function FinderBody({ onClose }: { onClose: () => void }): React.ReactElement {
                 , or <b>{UNKNOWN_QUERY}</b>
               </>
             ) : null}
-            . Sessions and projects of {rangeLabel}.
+            . Searches all time.
           </div>
         ) : null}
         {results.map((group) => (
           <div key={group.kind} role="group" aria-labelledby={`finder-group-${group.kind}`}>
-            <div className="menu-head" id={`finder-group-${group.kind}`}>
-              {group.title}
+            <div className="menu-head finder-head" id={`finder-group-${group.kind}`}>
+              <span>{group.title}</span>
+              {group.kind === "session" || group.kind === "project" ? (
+                <>
+                  <span className="finder-when" aria-hidden>
+                    Last active
+                  </span>
+                  <span className="finder-end" aria-hidden>
+                    {group.kind === "project" ? "Cost, all time" : "Cost"}
+                  </span>
+                </>
+              ) : null}
             </div>
             {group.hits.map((hit) => {
               index += 1;
@@ -280,7 +254,7 @@ function FinderBody({ onClose }: { onClose: () => void }): React.ReactElement {
                   onMouseMove={() => i !== active && setActive(i)}
                   onClick={() => go(hit)}
                 >
-                  <HitRow hit={hit} tz={tz} now={now} rangeLabel={rangeLabel} />
+                  <HitRow hit={hit} tz={tz} now={now} />
                 </div>
               );
             })}
@@ -298,13 +272,10 @@ function HitRow({
   hit,
   tz,
   now,
-  rangeLabel,
 }: {
   hit: FinderHit;
   tz: string | undefined;
   now: number;
-  // The rail's Date range, which the project's cost answers.
-  rangeLabel: string;
 }): React.ReactElement {
   switch (hit.kind) {
     case "session":
@@ -321,8 +292,8 @@ function HitRow({
               {UNKNOWN_TAG}
             </span>
           ) : null}
-          <span className="finder-end num">{formatCost(hit.row.totalCost)}</span>
           <em className="finder-when">{formatCalendarDay(hit.row.lastActivity, tz, now)}</em>
+          <span className="finder-end num">{formatCost(hit.row.totalCost)}</span>
         </>
       );
     case "project":
@@ -330,8 +301,8 @@ function HitRow({
         <>
           <b className="finder-name">{hit.name}</b>
           <span className="finder-path">{deriveProjectPath(hit.row.path)}</span>
+          <em className="finder-when">{formatCalendarDay(hit.row.lastActivity, tz, now)}</em>
           <span className="finder-end num">{formatCost(hit.row.costRange)}</span>
-          <em className="finder-when">{rangeLabel}</em>
         </>
       );
     case "account":

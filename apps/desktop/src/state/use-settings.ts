@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { parseSettings, type Settings, type TimeDisplay, DEFAULT_SETTINGS } from "@maxprice/shared";
 import { insideTauri } from "@/lib/tauri";
 import { logClientEvent } from "@/lib/client-log";
-import { showToast } from "@/lib/toast";
+import { errorReason, showFailureToast } from "@/lib/toast";
 import { pruneScope } from "@/lib/scope-view";
 
 // useSettings — the renderer's single read/write surface for the durable
@@ -168,7 +168,7 @@ export function useUpdateSettings(): (update: SettingsUpdate) => Promise<void> {
     // than at the six call sites, which would leave five identical holes.
     run.catch((e: unknown) => {
       logClientEvent(`settings write failed: ${String(e)}`);
-      showToast("Couldn't save settings");
+      showFailureToast("Couldn't save settings", errorReason(e));
     });
     // Returned UNCHANGED, so a caller that does await still sees the rejection
     // (`reset` then reports twice — harmless, and better than a caller whose

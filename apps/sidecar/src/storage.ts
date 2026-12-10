@@ -51,6 +51,11 @@ export const STORAGE_FILE = {
   fleetReplica: "fleet-events.sqlite",
   localArchive: "local-archive.sqlite",
   scanCache: "scan-cache.json",
+  // #826: the Codex homes' parse cache, beside Claude's and in the same
+  // spirit, written only while ChatGPT is a Tracked provider. In `other`,
+  // as Map 10 left it: the Storage page names no Codex segment (#801 does
+  // not add one).
+  codexScanCache: "codex-scan-cache.json",
   usageHistory: "usage-history.jsonl",
   // ADR-0098, #287 and #310 — all four land in the storage report's `other`
   // catch-all on purpose: naming them would put a segment on the bar. The
@@ -440,7 +445,7 @@ export function createStorageReporter(deps: StorageReporterDeps): StorageReporte
  * own: they are the pull cursor's substrate, so dropping one would silently
  * un-anchor the next pull. Deleting either would reclaim a few megabytes today
  * and silently destroy a month of history later. That is what "Forget" is for,
- * and why it is a separate button with a typed confirm.
+ * and why it is a separate button with a confirmation.
  *
  * THE COST, stated because the UI states it. Dropping the parse cache buys the
  * user exactly one slower launch (~3.4 s cold re-parse on the measured corpus)

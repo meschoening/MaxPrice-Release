@@ -10,8 +10,12 @@ import {
   type HubLabelDirectory,
   type HubStatus,
   type HubStatusReportKey,
+  hubAnthropicAccounts,
+  hubOpenaiAccounts,
+  hubWorkspaceLabel,
+  chatgptUserIdSchema,
 } from "@maxprice/shared";
-import { LEGACY_KEY } from "@maxprice/usage-core";
+import { createSampleStore, LEGACY_KEY } from "@maxprice/usage-core";
 import { CliError, EXIT } from "./cli";
 import {
   createLabelDirectory,
@@ -51,6 +55,16 @@ export function namedAs({ id, label }: Named): string {
   return `${label} (${shortId(id)})`;
 }
 
+// Whether `name` names `candidate`: its label exactly, its full id, or the
+// first 8 characters of its id, and only 8.
+export function nameMatches(name: string, candidate: Named): boolean {
+  return (
+    candidate.label === name ||
+    candidate.id === name ||
+    (name.length === 8 && candidate.id.startsWith(name))
+  );
+}
+
 // The one thing `name` names, among `candidates` (ADR-0140 §2): its label
 // exactly, case and all, as an `<org>` is matched; its full id; or the
 // first 8 characters of its id, and only 8. A name that matches nothing, or
@@ -63,13 +77,7 @@ export function resolveName(
 ): Named {
   const matched = new Map<string, Named>();
   for (const candidate of candidates) {
-    if (
-      candidate.label === name ||
-      candidate.id === name ||
-      (name.length === 8 && candidate.id.startsWith(name))
-    ) {
-      matched.set(candidate.id, candidate);
-    }
+    if (nameMatches(name, candidate)) matched.set(candidate.id, candidate);
   }
   const found = [...matched.values()];
   if (found.length === 0) throw new CliError(EXIT.USAGE, `no ${what} on this Hub matches ${name}`);
@@ -141,15 +149,16 @@ export function labelledAccounts(
 }
 
 // Every Account the running Hub knows, the set its own Account rename checks
-// against: every one its status lists with an id (a key held or removed, or
-// named only by an event tag or a published Home), and every one its Label
-// directory holds an entry for.
+// against: every Claude one its status lists with an id (a key held or
+// removed, or named only by an event tag or a published Home), and every one
+// its Label directory holds an entry for. A ChatGPT Account is not one: it
+// takes no label (ADR-0169 §4), and `label account` refuses it by name.
 export async function liveAccounts(hub: RunningHub): Promise<Named[]> {
   const status = liveStatus(hub);
   const labels = (await liveLabelDirectory(hub)).accounts;
   return accountsNamed(
     [
-      ...status.accounts.flatMap((account) =>
+      ...hubAnthropicAccounts(status.accounts).flatMap((account) =>
         account.accountUuid === null ? [] : [account.accountUuid],
       ),
       ...Object.keys(labels),
@@ -171,6 +180,28 @@ export async function liveOrganizations(hub: RunningHub): Promise<Named[]> {
   const parsed = hubOrganizationsResponseSchema.safeParse(answer.body);
   if (!parsed.success) throw unreadable(HUB_ORGANIZATIONS_PATH);
   return parsed.data.organizations.map((row) => ({ id: row.uuid, label: row.label }));
+}
+
+// The ChatGPT workspaces the running Hub knows (ADR-0169 §1, #801): every
+// Membership of each ChatGPT Account its status lists, from its clients'
+// reports and its Usage history, each named as `status` names it
+// (`hubWorkspaceLabel`). `label org` matches them beside the Organizations.
+export async function liveWorkspaces(hub: RunningHub): Promise<Named[]> {
+  const status = liveStatus(hub);
+  const ids = hubOpenaiAccounts(status.accounts).flatMap((account) =>
+    account.memberships.map((m) => m.organizationUuid),
+  );
+  if (ids.length === 0) return [];
+  return workspacesNamed(ids, (await liveLabelDirectory(hub)).organizations);
+}
+
+// The ChatGPT Accounts the running Hub's status lists, named as every Hub
+// surface names them, `Account <first 8>`: `label account` refuses them by
+// name (ADR-0169 §4).
+export function liveChatgptAccounts(hub: RunningHub): Named[] {
+  return chatgptAccountsNamed(
+    hubOpenaiAccounts(liveStatus(hub).accounts).map((account) => account.accountUuid),
+  );
 }
 
 // ── From the data dir's files ───────────────────────────────────────────────
@@ -227,6 +258,58 @@ export function offlineOrganizations(dataDir: string, labels: HubLabelDirectory)
     labels.organizations,
     LEGACY_KEY,
   ).map((row) => ({ id: row.uuid, label: row.label }));
+}
+
+// The Usage history's file in the data dir, as `serve` opens it.
+const USAGE_HISTORY_FILE = "usage-history.jsonl";
+
+// The ChatGPT Memberships the data dir's Usage history names (ADR-0155 §12):
+// with no Hub running, all a command knows of ChatGPT, since what clients
+// report lives in the running Hub's memory alone. A line naming no ChatGPT
+// user id is skipped, as the running Hub skips it. An unreadable history
+// names nothing.
+async function historyChatgptMemberships(
+  dataDir: string,
+): Promise<{ accountUuid: string; organizationUuid: string }[]> {
+  const store = createSampleStore({ path: join(dataDir, USAGE_HISTORY_FILE) });
+  await store.loadHistory();
+  return store
+    .latestChatgptByMembership()
+    .filter((line) => chatgptUserIdSchema.safeParse(line.accountUuid).success)
+    .map((line) => ({ accountUuid: line.accountUuid, organizationUuid: line.organizationUuid }));
+}
+
+// The ChatGPT workspaces the data dir's Usage history names, each named as
+// the running Hub would name it.
+export async function offlineWorkspaces(
+  dataDir: string,
+  labels: HubLabelDirectory,
+): Promise<Named[]> {
+  const memberships = await historyChatgptMemberships(dataDir);
+  return workspacesNamed(
+    memberships.map((m) => m.organizationUuid),
+    labels.organizations,
+  );
+}
+
+// The ChatGPT Accounts the data dir's Usage history names.
+export async function offlineChatgptAccounts(dataDir: string): Promise<Named[]> {
+  const memberships = await historyChatgptMemberships(dataDir);
+  return chatgptAccountsNamed(memberships.map((m) => m.accountUuid));
+}
+
+// Each workspace once, sorted, with the name the Hub gives it.
+function workspacesNamed(
+  ids: readonly string[],
+  labels: HubLabelDirectory["organizations"],
+): Named[] {
+  return [...new Set(ids)].sort().map((id) => ({ id, label: hubWorkspaceLabel(id, labels) }));
+}
+
+// Each ChatGPT Account once, sorted, as `Account <first 8>`: it takes no
+// label.
+function chatgptAccountsNamed(ids: readonly string[]): Named[] {
+  return [...new Set(ids)].sort().map((id) => ({ id, label: hubAccountLabel(id) }));
 }
 
 // Each Account once, sorted, with the label the Hub gives it.

@@ -23,10 +23,8 @@ function DialogClose({ ...props }: React.ComponentProps<typeof DialogPrimitive.C
   return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
 }
 
-// The default overlay is the FLAT glass scrim (--scrim): a frosted
-// full-viewport backdrop-filter is the blur budget's one forbidden move
-// (T7), so no Dialog may inherit one — UpdateGate's gate-scrim override is
-// the same recipe with its own fade.
+// The default overlay is the flat scrim (--scrim): no surface is blurred
+// (ADR-0161 §1).
 function DialogOverlay({
   className,
   ...props

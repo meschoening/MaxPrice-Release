@@ -51,8 +51,8 @@ export const BOOT_PAINT_CEILING_MS = 3000;
 // No error term: a failed query is settled, not pending (TanStack's `isPending`
 // is false once a query errors), so `paintSettled` already covers it. The
 // splash owns pre-ready failure ONLY — post-`ready` trouble belongs to the
-// StatusBar and the per-endpoint error surfaces, which can only speak once the
-// frame is revealed.
+// top bar's status, Connections and the per-endpoint error surfaces, which can
+// only speak once the frame is revealed.
 export function shouldReveal(gate: {
   minDisplayElapsed: boolean;
   paintSettled: boolean;
@@ -78,7 +78,7 @@ export function revealHoldDelay(shownAtMs: number, readyAtMs: number): number {
 // `ready` never arrived, the timeout reason (lowest priority — a real
 // bootFailure or a disconnected channel always outranks it). Null = keep
 // loading. Callers only consult this pre-ready — post-ready failures belong
-// to the StatusBar and the per-endpoint error surfaces.
+// to the top bar's status, Connections and the per-endpoint error surfaces.
 export function bootErrorReason(
   bootFailure: string | null,
   connectionState: ConnectionState,

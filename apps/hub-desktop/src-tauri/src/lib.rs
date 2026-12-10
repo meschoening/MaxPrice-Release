@@ -1067,7 +1067,7 @@ fn show_main_window(app: &AppHandle) {
 
 // ---------- Tray popout (ADR-0050) ----------
 // The native two-item tray menu is gone: BOTH tray clicks summon the
-// pre-created hidden `popout` window (its UI carries Open window / Quit), and
+// pre-created hidden `popout` window (its UI carries Open and Quit), and
 // the popout dismisses on focus loss or Esc. Window manipulation all lives
 // here in Rust; the math is `popout.rs`, pure and unit-tested.
 
@@ -1078,6 +1078,10 @@ struct PopoutState {
     // deactivates on mousedown but delivers the tray Click on mouseup
     // (tauri #8869) — so re-showing would turn a toggle-close into a flicker.
     last_blur_hide: Mutex<Option<Instant>>,
+    // What the Popout lists (ADR-0163 §2), as its renderer last reported it
+    // (`set_popout_shape`): the window's height on the next open. Nothing to
+    // do until the first report.
+    shape: Mutex<popout::PopoutShape>,
 }
 
 // The tray event's rect arrives in physical pixels (tray-icon emits physical;
@@ -1141,7 +1145,10 @@ fn toggle_popout(app: &AppHandle, rect: &tauri::Rect) {
     // popout's previous monitor. The macOS adapter owns the coordinate units.
     #[cfg(target_os = "macos")]
     let anchor = macos_popout::capture(rect);
-    let logical = popout_logical_size(app.config());
+    // The configured width, and the height of what the Popout lists now.
+    let shape = *app.state::<PopoutState>().shape.lock();
+    let logical =
+        popout_logical_size(app.config()).map(|(w, _)| (w, popout::popout_content_height(shape)));
     if let Some(logical) = logical {
         #[cfg(target_os = "macos")]
         {
@@ -1479,6 +1486,17 @@ fn set_tray_tooltip(app: AppHandle, tooltip: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Record what the Popout lists (ADR-0163 §2): how many rows need doing and
+/// whether Restart hub stands above the actions. The popout's renderer
+/// reports it as status arrives, beside the tooltip and the tone, and the
+/// next `toggle_popout` sizes the window by it before it shows. An open
+/// Popout keeps its size until it is shown again: the window is never
+/// resized while visible (ADR-0050, ADR-0076).
+#[tauri::command]
+fn set_popout_shape(app: AppHandle, rows: u32, restart: bool) {
+    *app.state::<PopoutState>().shape.lock() = popout::PopoutShape { rows, restart };
+}
+
 /// The hub's tray icon, or the error its two commands return without one.
 fn hub_tray(app: &AppHandle) -> Result<tauri::tray::TrayIcon, String> {
     app.tray_by_id("hub-tray")
@@ -1546,6 +1564,7 @@ pub fn run() {
             get_operator_token,
             set_tray_tooltip,
             set_tray_tone,
+            set_popout_shape,
             check_firewall,
             fix_firewall,
             autostart_status,
@@ -2223,6 +2242,13 @@ mod tests {
         assert!(
             w.is_finite() && w > 0.0 && h.is_finite() && h > 0.0,
             "the popout's configured size must be a real window, got {w}x{h}"
+        );
+        // The configured height is the base the shell adds rows to
+        // (ADR-0163 §2): the window opens at it before the first report.
+        assert_eq!(
+            h,
+            popout::POPOUT_HEIGHT,
+            "tauri.conf.json's popout height must be popout::POPOUT_HEIGHT"
         );
     }
 

@@ -27,6 +27,7 @@ import {
   PROJECT_IDENTITY_PATH,
   buildAutomaticProjectIdentity,
   isAccountUuid,
+  chatgptUserIdSchema,
   hubEventsForgetResponseSchema,
   hubStatusSchema,
   hubMachinesResponseSchema,
@@ -37,6 +38,8 @@ import {
   projectMergeAssertionKey,
   resolveProjectMergeAssertions,
   forgetRowRef,
+  forgetSessionRef,
+  sessionPairKey,
   type ForgetRequestSession,
   type ForgetSessionRef,
   type HomeMembership,
@@ -52,6 +55,7 @@ import {
   type SidecarMachinesResponse,
   type SidecarProjectIdentityResponse,
   type StatusSnapshot,
+  OPENAI_PROVIDER,
 } from "@maxprice/shared";
 import type { ZodType } from "zod";
 import {
@@ -62,7 +66,12 @@ import { createMachineDirectoryCache } from "./machine-directory-cache";
 import { publishedHomeOrganizations, samePublishedHomeOrganizations } from "./engine/presumption";
 import { scanGate } from "./scan-gate";
 import { storedEventToWire } from "./stored-event-wire";
-import type { EventStore, LocalAppend, StoredEvent } from "./engine/store";
+import {
+  replayLocalAppend,
+  type EventStore,
+  type LocalAppend,
+  type StoredEvent,
+} from "./engine/store";
 import type { LiveHub } from "./live-hub";
 import type { OrganizationAssertions } from "./organization-assertions";
 import type { LearnedOrg } from "./organizations";
@@ -229,7 +238,12 @@ export type FleetSyncDeps = {
   // decides when it CHANGED; the report cache sees the swap by identity
   // (ADR-0057's rebind trigger), and the fleet's own `pokeNow` is the
   // wholesale invalidation that follows it.
-  installMachineDirectory?: (homeOrganizations: ReadonlyMap<string, string>) => void;
+  // Since #826 per Provider: the Anthropic map, and OpenAI's from each
+  // machine's published `homeMemberships.openai`.
+  installMachineDirectory?: (
+    homeOrganizations: ReadonlyMap<string, string>,
+    openaiHomeOrganizations: ReadonlyMap<string, string>,
+  ) => void;
   // The user's Organization and Account labels, synced with the Hub's Label
   // directory (#288, #635). Absent — a rig that wires no label store — and
   // the fleet neither pushes nor pulls them.
@@ -321,7 +335,9 @@ export type FleetSync = {
   // (#375): only the pairs' rows whose key the live store excludes go, their
   // admitted rows stay, and no pair joins the archive's `forgottenPairs`. With
   // `keepLocalArchive` (#311, ADR-0107 §12) it is lossless: the same Hub
-  // deletion, replica removal and resync, but no Local archive rewrite at all.
+  // deletion, replica removal and resync, but no Local archive rewrite at all;
+  // the Provider exclusion's Hub part (#827) uses it too, its archive part
+  // having run first. A pair names its Provider (ADR-0155 §13).
   // Neither takes a row out of the engine (#378), where `forget` does.
   // The durable intent records the mode, so a resumed forget completes in its
   // own mode, and while one is pending a caller of any other mode is refused
@@ -367,7 +383,10 @@ export type FleetSync = {
   // called; a value equal to the last one on both fields is a no-op, so a
   // change of the Account alone publishes; a value set while disconnected is
   // published on the next connect.
-  setHome: (home: HomeMembership | null) => void;
+  // Since #826 with ChatGPT's beside it (`homeMemberships.openai`, ADR-0155
+  // §4), null while ChatGPT is excluded, so a Claude-only machine publishes
+  // exactly what it did.
+  setHome: (home: HomeMembership | null, openai?: HomeMembership | null) => void;
   // A local rename wrote, of an Organization or an Account (#288, #635): push
   // both label maps to the Hub's Label directory. A no-op while disconnected
   // — the next connect pushes anyway.
@@ -386,10 +405,17 @@ export type FleetSync = {
   stop: () => Promise<void>;
 };
 
+// A machine's Home memberships by Provider, as it publishes them (#826).
+type PublishedHomes = { anthropic: HomeMembership | null; openai: HomeMembership | null };
+
+function sameHomes(a: PublishedHomes, b: PublishedHomes): boolean {
+  return sameHome(a.anthropic, b.anthropic) && sameHome(a.openai, b.openai);
+}
+
 // Two Home memberships, equal on both fields (null: no Home). The publish's
 // no-op test and the heal's comparison: an Account learned alone is a change
 // to publish (ADR-0139 §6's republish with its Account).
-function sameHome(
+export function sameHome(
   a: Pick<HomeMembership, "organizationUuid" | "accountUuid"> | null,
   b: HomeMembership | null,
 ): boolean {
@@ -411,10 +437,28 @@ function publishableHome(home: HomeMembership | null): HomeMembership | null {
   return { organizationUuid: home.organizationUuid, accountUuid };
 }
 
-// The self PUT body that publishes `home`: the whole map, its one Provider's
-// Home membership, or null for a machine with no Home.
-function homePublishBody(home: HomeMembership | null): HubMachineSelfUpdateRequest {
-  return { homeMemberships: home === null ? null : { anthropic: home } };
+// OpenAI's Home membership as the directory holds it (ADR-0155 §4): its
+// Account only as a ChatGPT user id, else unknown.
+function publishableOpenaiHome(home: HomeMembership | null): HomeMembership | null {
+  if (home === null) return null;
+  const accountUuid =
+    home.accountUuid !== null && chatgptUserIdSchema.safeParse(home.accountUuid).success
+      ? home.accountUuid
+      : null;
+  return { organizationUuid: home.organizationUuid, accountUuid };
+}
+
+// The self PUT body that publishes `homes`: the whole map, each Provider's
+// Home membership it has, or null for a machine with none. A machine with no
+// ChatGPT Home sends exactly what it sent before #826.
+function homePublishBody(homes: PublishedHomes): HubMachineSelfUpdateRequest {
+  if (homes.anthropic === null && homes.openai === null) return { homeMemberships: null };
+  return {
+    homeMemberships: {
+      ...(homes.anthropic !== null ? { anthropic: homes.anthropic } : {}),
+      ...(homes.openai !== null ? { openai: homes.openai } : {}),
+    },
+  };
 }
 
 function seedEqual(a: HubSeed, b: HubSeed): boolean {
@@ -425,12 +469,14 @@ function seedEqual(a: HubSeed, b: HubSeed): boolean {
 // A forget's batches (#777): at most EVENT_FORGET_SESSIONS_MAX pairs and
 // EVENT_FORGET_ROWS_MAX rows each, the Hub's caps. A pair naming more rows
 // than one batch takes is split across batches, each naming some of them. A
-// ref keeps only its pair and its rows.
+// ref keeps only its pair, its Provider (ADR-0155 §13) and its rows.
 export function forgetBatches(sessions: readonly ForgetRequestSession[]): ForgetRequestSession[][] {
   const batches: ForgetRequestSession[][] = [];
   let batch: ForgetRequestSession[] = [];
   let rows = 0;
-  for (const { projectSlug, sessionId, rows: named } of sessions) {
+  for (const session of sessions) {
+    const pair = forgetSessionRef(session);
+    const named = session.rows;
     const parts: (ForgetRequestSession["rows"] | undefined)[] = [];
     if (named === undefined) parts.push(undefined);
     else
@@ -443,15 +489,7 @@ export function forgetBatches(sessions: readonly ForgetRequestSession[]): Forget
         batch = [];
         rows = 0;
       }
-      batch.push(
-        part === undefined
-          ? { projectSlug, sessionId }
-          : {
-              projectSlug,
-              sessionId,
-              rows: part.map(forgetRowRef),
-            },
-      );
+      batch.push(part === undefined ? pair : { ...pair, rows: part.map(forgetRowRef) });
       rows += count;
     }
   }
@@ -502,11 +540,19 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
   // when it CHANGED. Every GET carries fresh `live`/`lastSeenAt` join fields,
   // so an unconditional install would mint a new presumption identity, and
   // clear every report cache in the fleet, on every 5-minute sweep.
+  let installedOpenaiHomes: ReadonlyMap<string, string> = installedHomes;
   function adoptMachineDirectory(machines: readonly HubMachine[], poke: boolean): void {
     const homes = publishedHomeOrganizations(machines, deps.machineId);
-    if (samePublishedHomeOrganizations(installedHomes, homes)) return;
+    const openaiHomes = publishedHomeOrganizations(machines, deps.machineId, OPENAI_PROVIDER);
+    if (
+      samePublishedHomeOrganizations(installedHomes, homes) &&
+      samePublishedHomeOrganizations(installedOpenaiHomes, openaiHomes)
+    ) {
+      return;
+    }
     installedHomes = homes;
-    deps.installMachineDirectory?.(homes);
+    installedOpenaiHomes = openaiHomes;
+    deps.installMachineDirectory?.(homes, openaiHomes);
     if (poke) pokeNow();
   }
   // Boot: the persisted directory presumes peers offline, before any connect.
@@ -576,9 +622,7 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
     detachReportRelay = null;
     const retained = retainedReportStore;
     if (retained === null || retained === store) return;
-    detachReportRelay = store.onLocalAppend(({ records, projectSlug, sessionId, isSubagent }) => {
-      retained.append(records, projectSlug, sessionId, isSubagent);
-    });
+    detachReportRelay = store.onLocalAppend((batch) => replayLocalAppend(retained, batch));
   }
   // Creates the replica store, records it as the live one, AND returns the same
   // ref — callers operate on the returned ref across their awaits so a
@@ -620,8 +664,7 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
         let replayed = 0;
         const replay = (): void => {
           for (; replayed < batches.length; replayed++) {
-            const batch = batches[replayed]!;
-            fresh.append(batch.records, batch.projectSlug, batch.sessionId, batch.isSubagent);
+            replayLocalAppend(fresh, batches[replayed]!);
           }
         };
         replay();
@@ -793,8 +836,7 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
       let replayed = 0;
       const replay = (): void => {
         for (; replayed < appended.length; replayed++) {
-          const { records, projectSlug, sessionId, isSubagent } = appended[replayed]!;
-          fresh.append(records, projectSlug, sessionId, isSubagent);
+          replayLocalAppend(fresh, appended[replayed]!);
         }
       };
       replay();
@@ -828,13 +870,15 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
         // into the live contribution view meanwhile. Keep those eligible
         // sources, without restoring any archived-only row from the old seed.
         const pairs = new Set(
-          forgottenWhileSeeding.map((s) => JSON.stringify([s.projectSlug, s.sessionId])),
+          forgottenWhileSeeding.map((s) => sessionPairKey(s.projectSlug, s.sessionId, s.provider)),
         );
         fresh.appendFleet(
           deps
             .getStore()
             .contributions()
-            .filter((row) => pairs.has(JSON.stringify([row.projectSlug, row.sessionId])))
+            .filter((row) =>
+              pairs.has(sessionPairKey(row.projectSlug, row.sessionId, row.provider)),
+            )
             .map((row) => ({ ...storedEventToWire(row), machineId: row.machineId, seq: 0 })),
           "archive",
         );
@@ -1098,9 +1142,10 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
           refs
             .map((ref) =>
               JSON.stringify([
-                ref.projectSlug,
-                ref.sessionId,
-                ref.rows?.map((row) => fleetEventKey(row.messageId, row.requestId)).sort() ?? null,
+                sessionPairKey(ref.projectSlug, ref.sessionId, ref.provider),
+                ref.rows
+                  ?.map((row) => fleetEventKey(row.messageId, row.requestId, row.provider))
+                  .sort() ?? null,
               ]),
             )
             .sort(),
@@ -1284,7 +1329,7 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
       }
       if (replica !== null) {
         const pairs = new Set(
-          forgotten.map((row) => JSON.stringify([row.projectSlug, row.sessionId])),
+          forgotten.map((row) => sessionPairKey(row.projectSlug, row.sessionId, row.provider)),
         );
         // The pairs' own rows the replica still holds, picked by their records
         // and read from SQLite a chunk at a time (ADR-0111 §3).
@@ -1296,7 +1341,7 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
           },
           (record) =>
             record.machineId === deps.machineId &&
-            pairs.has(JSON.stringify([record.projectSlug, record.sessionId])),
+            pairs.has(sessionPairKey(record.projectSlug, record.sessionId, record.provider)),
         );
       }
       forgetIntent.write(null);
@@ -1518,9 +1563,16 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
     // and this install says so once per connection.
     if (home !== undefined) {
       const self = out.data.machines.find((m) => m.machineId === deps.machineId);
-      const listed = self?.homeMemberships?.anthropic ?? null;
-      if (!sameHome(listed, home)) {
-        if (landedHome === undefined || !sameHome(landedHome, home) || listed === null) {
+      const listed: PublishedHomes = {
+        anthropic: self?.homeMemberships?.anthropic ?? null,
+        openai: self?.homeMemberships?.openai ?? null,
+      };
+      if (!sameHomes(listed, home)) {
+        if (
+          landedHome === undefined ||
+          !sameHomes(landedHome, home) ||
+          (listed.anthropic === null && listed.openai === null)
+        ) {
           publishHome();
         } else if (!warnedHomeConflict) {
           warnedHomeConflict = true;
@@ -1544,7 +1596,7 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
   // it. `undefined` until the first `setHome` — a first launch's Home is not
   // known until the seed walk settles, and publishing a placeholder would only
   // make every peer drop its caches twice.
-  let home: HomeMembership | null | undefined;
+  let home: PublishedHomes | undefined;
   // The Home this CONNECTION last saw the Hub accept: the value SENT in a PUT
   // answered 2xx — not the live `home` at completion, so a `setHome` landing
   // mid-flight still counts as not landed. The heal's damper (above) reads it,
@@ -1552,7 +1604,7 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
   // are reset on every connection edge (`resetRefreshSerializers`), so a
   // reconnect — the one after a Hub restart included — publishes and heals
   // afresh.
-  let landedHome: HomeMembership | null | undefined;
+  let landedHome: PublishedHomes | undefined;
   let warnedHomeConflict = false;
   // The SAME serializer as the pulls: one PUT in flight, and a burst of
   // `setHome` calls coalesces into one follow-up that publishes the last value.
@@ -2320,9 +2372,9 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
         : null,
     rebuildEngine: requestRebuild,
     invalidateReports: pokeNow,
-    setHome: (requested) => {
-      const next = publishableHome(requested);
-      if (home !== undefined && sameHome(next, home)) return;
+    setHome: (requested, openai = null) => {
+      const next = { anthropic: publishableHome(requested), openai: publishableOpenaiHome(openai) };
+      if (home !== undefined && sameHomes(next, home)) return;
       home = next;
       // No-ops while disconnected; `onConnected` publishes the value later.
       publishHome();
@@ -2344,7 +2396,7 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
       // in both tags too (ADR-0103, ADR-0137 §6): a row fuller or emptier by
       // Organization or Account evidence alone is a different copy. The
       // replica's copy is its record of it (ADR-0111 §2).
-      const held = replica.get(row.messageId, row.requestId);
+      const held = replica.get(row.messageId, row.requestId, row.provider);
       return (
         held !== undefined &&
         held.machineId === row.machineId &&

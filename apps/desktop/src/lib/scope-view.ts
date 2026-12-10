@@ -61,8 +61,8 @@ export interface ScopeView {
   headPending: boolean;
   // A persisted Scope the visible controls cannot show is being read as the
   // default: the Account filter is hidden and `settings.scope` names
-  // Accounts or Memberships (`scopeView`'s `filterVisible`). The topbar says
-  // so (`ScopeHiddenNote`); the file keeps the selection.
+  // Accounts or Memberships (`scopeView`'s `filterVisible`). Filters says so
+  // (`HIDDEN_SELECTION_NOTE`); the file keeps the selection.
   hiddenSelection: boolean;
   // The Scope may hold more than one Membership.
   isWide: boolean;
@@ -84,7 +84,7 @@ const isKey = (token: string): boolean => token !== SCOPE_ALL && token !== SCOPE
 // shared effective-Scope rule's (`effectiveScope`, @maxprice/shared), which
 // the tray readout and the status's head apply too: while the Account filter
 // is hidden only the default Scope and an Organization-axis Scope (which the
-// topbar's Organization scope chip shows and writes) are read; any other
+// Accounts list writes on a one-Account install, ADR-0162 §4) are read; any other
 // persisted Scope, a selection made while the filter showed or one left in a
 // hand-edited file, reads as the default Scope (no params), so it never
 // narrows an install that offers no control to undo it, and
@@ -288,8 +288,16 @@ export function pruneScope(
   settings: Omit<ScopeSettings, "scope">,
 ): ScopeSetting | null {
   if (scope === null) return null;
-  const organizations = trackedOrganizationSet(settings);
-  const accounts = trackedAccountSet(settings);
+  // ChatGPT's Home membership is tracked with it (ADR-0153 §5) though the
+  // lists need not name it (#801).
+  const openaiHome = settings.homeMemberships.openai;
+  const withOpenaiHome = (set: ReadonlySet<string> | null, id: string | null | undefined) =>
+    set === null || id == null ? set : new Set([...set, id]);
+  const organizations = withOpenaiHome(
+    trackedOrganizationSet(settings),
+    openaiHome?.organizationUuid,
+  );
+  const accounts = withOpenaiHome(trackedAccountSet(settings), openaiHome?.accountUuid);
   const organizationKept = (token: string): boolean =>
     !isKey(token) || organizations === null || organizations.has(token);
   const accountKept = (token: string): boolean =>

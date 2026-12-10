@@ -34,7 +34,7 @@ export type ChartModelInput = {
   // X-axis labels for the current window (the compose input's `rows[i].date`).
   labels: string[];
   metric: Metric;
-  // Bars (per-bucket) / Cumulative (running total) / Trend (moving average).
+  // Cumulative (running total) / Bars (per-bucket).
   chartStyle: ChartStyle;
   // Log scale ACTIVE (ADR-0032/0040): the caller has already resolved the gate
   // (toggle && logScaleApplies(axes) && !compact). Every series draws as a line
@@ -54,7 +54,7 @@ export type ChartSeriesModel = {
   label: string;
   // Resolved — never null (the compose step's `color: null` becomes theme.brand).
   color: string;
-  // REAL plotted values: style-transformed (running total / moving average),
+  // REAL plotted values: style-transformed (a running total for Cumulative),
   // never scale-mapped — the scale owns the position mapping, so tooltips and
   // renderers alike read true numbers (a symlog position is never a value).
   values: number[];
@@ -71,13 +71,15 @@ export type ChartTick = { position: number; value: number; label: string };
 // The y-scale (ADR-0032). `position` maps a real plotted value to axis space:
 // the identity for the linear scale, the piecewise symlog transform for log —
 // linear 0→C mapped onto 0→1, one unit per decade above (C→1, 10C→2, …).
-// `tickLabel` labels an axis position (which for the linear scale IS the value;
-// the renderer picks the tick values there, so none are pinned here).
+// The linear scale's `tickLabels` labels the tick values the renderer picks
+// (none are pinned here), all at once: a money axis writes every tick with
+// the same decimals (#872). The symlog scale's `tickLabel` labels an axis
+// position.
 export type ChartScaleModel =
   | {
       kind: "linear";
       position: (v: number) => number;
-      tickLabel: (v: number) => string;
+      tickLabels: (values: readonly number[]) => string[];
     }
   | {
       kind: "symlog";
@@ -122,8 +124,8 @@ export type ChartTooltipModel = {
 };
 
 export type ChartModel = {
-  // What to draw: stacked bars, or overlaid lines (the two line styles and
-  // every log-scale chart — log draws lines even for chartStyle "bars").
+  // What to draw: stacked bars, or overlaid lines (Cumulative and every
+  // log-scale chart — log draws lines even for chartStyle "bars").
   mark: "bars" | "lines";
   // The log variant was requested (even when an all-zero window dropped the
   // scale back to linear) — log charts never carry the cumulative area fill.
@@ -155,11 +157,11 @@ export type ChartModel = {
   tooltip: (index: number) => ChartTooltipModel | null;
 };
 
-// --- cumulative / moving-average transforms (Chart style: cumulative / trend)
+// --- the cumulative transform (Chart style: cumulative) ---------------------
 //
-// The line chart styles are pure client-side transforms of the per-bucket
-// values the chart already receives — the sidecar engine ships only per-bucket
-// sums. `cumulative` reads as a burn-up curve; `trend` smooths spiky buckets.
+// Cumulative is a pure client-side transform of the per-bucket values the chart
+// already receives — the sidecar engine ships only per-bucket sums. It reads as
+// a burn-up curve. Trend, a moving average, was removed (ADR-0165 §4).
 
 // Running total. cumulativeSum([1, 2, 3]) -> [1, 3, 6]; [] -> [].
 export function cumulativeSum(values: number[]): number[] {
@@ -172,44 +174,11 @@ export function cumulativeSum(values: number[]): number[] {
   return out;
 }
 
-// Trailing moving average. out[i] is the mean of values[i-window+1 .. i],
-// clamped at the leading edge so the window grows 1..window — out[0] is
-// always defined (= values[0]). movingAverage([2, 4, 6], 2) -> [2, 3, 5].
-//
-// O(n) sliding sum (not O(n·window)): the ADR-0018 15-min `trend` line runs up
-// to ~2,880 buckets with a ~960-bucket window on every live refetch, where the
-// naive nested loop would be ~2.7M ops per series.
-export function movingAverage(values: number[], window: number): number[] {
-  const w = Math.max(1, Math.floor(window));
-  const out: number[] = [];
-  let sum = 0;
-  for (let i = 0; i < values.length; i++) {
-    sum += values[i] ?? 0;
-    if (i >= w) sum -= values[i - w] ?? 0;
-    const count = Math.min(i + 1, w);
-    out.push(sum / count);
-  }
-  return out;
-}
-
-// The moving-average window for a `trend` chart, auto-derived from the bucket
-// count — ~1/3 of the buckets, floored at 3. The min-3 floor can exceed the
-// bucket count on tiny spans; `movingAverage` clamps each slice to what's
-// available, so the effective window is still never larger than the data.
-export function trendWindow(n: number): number {
-  return Math.max(3, Math.min(n, Math.round(n / 3)));
-}
-
-// The per-bucket → plotted transform for a chart style: raw (bars), running
-// total (cumulative), or trailing moving average (trend). Applied uniformly to
-// every series AND the totals so all see identical values.
-function styleTransform(chartStyle: ChartStyle, n: number): (raw: number[]) => number[] {
-  if (chartStyle === "cumulative") return cumulativeSum;
-  if (chartStyle === "trend") {
-    const w = trendWindow(n);
-    return (raw) => movingAverage(raw, w);
-  }
-  return (raw) => raw;
+// The per-bucket → plotted transform for a chart style: a running total
+// (cumulative) or the raw buckets (bars). Applied uniformly to every series
+// AND the totals so all see identical values.
+function styleTransform(chartStyle: ChartStyle): (raw: number[]) => number[] {
+  return chartStyle === "cumulative" ? cumulativeSum : (raw) => raw;
 }
 
 function abbreviateTokens(value: number): string {
@@ -225,14 +194,37 @@ function metricFormatter(metric: Metric): (n: number) => string {
   return (n: number) => (metric === "cost" ? `$${n.toFixed(2)}` : abbreviateTokens(n));
 }
 
-// The linear y-axis tick label: a bare `$0` at the origin (the glass mock's
-// axis, matching the symlog origin label), `$X` above $10, two decimals below
-// (cost), abbreviated counts for tokens. The renderer picks the linear tick
-// values, so this labels whatever it asks for.
-function linearTickLabel(metric: Metric): (v: number) => string {
-  return metric === "cost"
-    ? (value: number) => (value === 0 ? "$0" : `$${value.toFixed(value < 10 ? 2 : 0)}`)
-    : (value: number) => abbreviateTokens(value);
+// The decimals a money axis writes on every one of its ticks (#872): none
+// while each is whole dollars, else enough for the finest of them, never fewer
+// than two. One format per axis: `$0`, `$5`, `$10`, `$15`, or `$0.00`,
+// `$2.50`, `$5.00`, `$7.50`, never `$5.00` under `$10`.
+function axisMoneyDecimals(values: readonly number[]): number {
+  let decimals = 0;
+  for (const v of values) {
+    let d = 0;
+    // A tolerance relative to the scaled tick absorbs float error (0.1 + 0.2)
+    // without taking a tiny tick for a whole dollar; twelve places reach any
+    // step a sub-cent bucket gives.
+    const off = (x: number): number => Math.abs(x - Math.round(x));
+    while (d < 12 && off(v * 10 ** d) > 1e-9 * Math.abs(v * 10 ** d)) d++;
+    if (d > decimals) decimals = d;
+  }
+  return decimals === 0 ? 0 : Math.max(2, decimals);
+}
+
+function moneyLabel(v: number, decimals: number): string {
+  return `$${v.toFixed(decimals)}`;
+}
+
+// The linear y-axis's tick labels: money in one format for the whole axis
+// (`axisMoneyDecimals`), abbreviated counts for tokens. The renderer picks the
+// linear tick values, so this labels whatever it asks for.
+function linearTickLabels(metric: Metric): (values: readonly number[]) => string[] {
+  if (metric === "tokens") return (values) => values.map((v) => abbreviateTokens(v));
+  return (values) => {
+    const decimals = axisMoneyDecimals(values);
+    return values.map((v) => moneyLabel(v, decimals));
+  };
 }
 
 // --- log scale: single symlog y-axis (ADR-0032) ----------------------------
@@ -281,14 +273,18 @@ function symlogInverse(c: number): (t: number) => number {
   return (t) => (t <= 1 ? t * c : c * Math.pow(10, t - 1));
 }
 
-// Decade tick label: `$0` / `$0.01` / `$0.10` / `$1` / `$10` for cost (enough
-// decimals for sub-cent thresholds, never fewer than 2 below $1), abbreviated
-// counts for tokens. `v` is always 0 or C·10ᵏ, so rounding the log is exact.
-function formatDecadeLabel(v: number, metric: Metric): string {
+// The decimals of a symlog money axis, whose ticks are 0 and C·10ᵏ: none
+// when C is whole dollars, else C's, never fewer than two (#872).
+function decadeMoneyDecimals(c: number): number {
+  return c >= 1 ? 0 : Math.max(2, -Math.round(Math.log10(c)));
+}
+
+// Decade tick label: abbreviated counts for tokens; for cost, the axis's one
+// money format (`decadeMoneyDecimals`), so `$0.00`, `$0.01`, `$0.10`,
+// `$1.00`, `$10.00` (#872). `v` is always 0 or C·10ᵏ.
+function formatDecadeLabel(v: number, metric: Metric, decimals: number): string {
   if (metric === "tokens") return abbreviateTokens(v);
-  if (v === 0) return "$0";
-  if (v >= 1) return `$${v.toFixed(0)}`;
-  return `$${v.toFixed(Math.max(2, -Math.round(Math.log10(v))))}`;
+  return moneyLabel(v, decimals);
 }
 
 // --- the model builder ------------------------------------------------------
@@ -312,7 +308,7 @@ export function buildChartModel(input: ChartModelInput): ChartModel {
   // plotted positions only. styleTransform("bars") is the identity, so the
   // transform applies uniformly.
   const mark: ChartModel["mark"] = logScale || chartStyle !== "bars" ? "lines" : "bars";
-  const transform = styleTransform(chartStyle, n);
+  const transform = styleTransform(chartStyle);
 
   const resolved = composed.series.map((s) => ({
     ...s,
@@ -340,12 +336,13 @@ export function buildChartModel(input: ChartModelInput): ChartModel {
   let scale: ChartScaleModel = {
     kind: "linear",
     position: (v) => v,
-    tickLabel: linearTickLabel(metric),
+    tickLabels: linearTickLabels(metric),
   };
   if (logScale) {
-    // Threshold from every DRAWN series — the current lines and their ghosts.
+    // Threshold from every DRAWN series — the current lines, and the ghost
+    // where one is drawn: beside a single line only (ADR-0165 §4).
     const drawnSeries: number[][] = series.map((s) => s.values);
-    if (ghost) for (const s of series) drawnSeries.push(s.prevValues ?? []);
+    if (ghost && series.length === 1) drawnSeries.push(series[0]?.prevValues ?? []);
     const c = pickLinearThreshold(drawnSeries);
     // `c === null` means an all-zero window — nothing to log, so the plain
     // linear scale above stands and the real values plot untransformed.
@@ -359,11 +356,13 @@ export function buildChartModel(input: ChartModelInput): ChartModel {
       let peakRaw = 0;
       for (const s of drawnSeries) for (const v of s) if (v > peakRaw) peakRaw = v;
       const maxPosition = Math.max(1, Math.ceil(position(peakRaw) - 1e-9));
-      const ticks: ChartTick[] = [];
-      for (let t = 0; t <= maxPosition; t++) {
-        const value = inverse(t);
-        ticks.push({ position: t, value, label: formatDecadeLabel(value, metric) });
-      }
+      const values = Array.from({ length: maxPosition + 1 }, (_, t) => inverse(t));
+      const decimals = metric === "cost" ? decadeMoneyDecimals(c) : 0;
+      const ticks: ChartTick[] = values.map((value, t) => ({
+        position: t,
+        value,
+        label: formatDecadeLabel(value, metric, decimals),
+      }));
       scale = {
         kind: "symlog",
         c,
@@ -371,7 +370,7 @@ export function buildChartModel(input: ChartModelInput): ChartModel {
         position,
         inverse,
         ticks,
-        tickLabel: (t) => formatDecadeLabel(inverse(t), metric),
+        tickLabel: (t) => formatDecadeLabel(inverse(t), metric, decimals),
       };
     }
   }
@@ -389,8 +388,7 @@ export function buildChartModel(input: ChartModelInput): ChartModel {
 
   // The bordered-total label: bars report a plain Total; the line styles name
   // their transform so the tooltip never claims a raw sum it isn't showing.
-  const totalLabel =
-    chartStyle === "bars" ? "Total" : chartStyle === "cumulative" ? "Cumulative" : "Trend (avg)";
+  const totalLabel = chartStyle === "bars" ? "Total" : "Cumulative";
 
   // --- structured tooltip ----------------------------------------------------
   // Reads the REAL (style-transformed, never scale-mapped) values — every
@@ -470,7 +468,6 @@ export function buildChartModel(input: ChartModelInput): ChartModel {
 export const _internals = {
   abbreviateTokens,
   metricFormatter,
-  linearTickLabel,
   formatDecadeLabel,
   pickLinearThreshold,
   symlogTransform,

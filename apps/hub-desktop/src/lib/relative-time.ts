@@ -1,9 +1,9 @@
 // Hub-specific duration formatting. The generic "time since" formatter
 // (`formatRelativeTime`) now lives in @maxprice/shared, imported directly
-// by both apps; only `formatUptime` — used solely by the Hub status card — stays
+// by both apps; only `formatUptime` — used solely by the console's header — stays
 // local here.
 
-// Real daemon uptime for the Hub status card. `startMs` is the epoch-ms of
+// Real daemon uptime for the console's header (ADR-0163 §3). `startMs` is the epoch-ms of
 // `HubStatus.startedAt` (the daemon's own boot time, contract §1), parsed at
 // the call site; rendered relative to `now`.
 export function formatUptime(startMs: number, now: number): string {

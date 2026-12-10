@@ -1,7 +1,7 @@
 import type { ConnectionState } from "@/state/use-live-status";
 
 // THE STALE RULE, and the presentations it resolves to — shared by every
-// surface that draws a mirror of sidecar-owned state (the sidebar foot's two
+// surface that draws a mirror of sidecar-owned state (Connections' two
 // connection lines and its saturation line; Settings' hub + claude.ai status
 // lines). Those surfaces sit inches apart in the same window, so the rule and
 // its copy live here rather than being re-derived per surface: a foot saying
@@ -28,7 +28,7 @@ export function isStale(connectionState: ConnectionState): boolean {
 // The two stale presentations, frozen as shared constants so the foot and the
 // Settings sections cannot drift in either the colour or the wording.
 //
-// `textClass` is unused by the sidebar foot (its lines take their text colour
+// `textClass` is unused by Connections (its rows take their text colour
 // from the surrounding block); it is here for the Settings status lines, which
 // colour their label per state and need the same soft treatment when stale.
 export const STALE_HUB_LINE = {

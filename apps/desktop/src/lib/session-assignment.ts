@@ -140,7 +140,7 @@ export interface GroupOwnerlessOptions {
 
 // The review list (Settings › Unattributed usage): owner-less sessions grouped by folded project
 // name, groups by cost descending (then name), sessions by last activity
-// descending. A search is the table's (DataTable): trimmed, case-insensitive,
+// descending. A search is trimmed, case-insensitive,
 // a substring of any key. A group whose name matches keeps all its sessions;
 // otherwise only its matching sessions show, and a group with none is dropped.
 // Cost and summary describe the shown sessions only — what the group

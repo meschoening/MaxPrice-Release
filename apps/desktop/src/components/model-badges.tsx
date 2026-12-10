@@ -1,4 +1,4 @@
-import { normalizeModelName } from "@maxprice/shared";
+import { modelFamily } from "@maxprice/shared";
 import { familyColor } from "@/lib/list-format";
 import { unpricedFamilies, unpricedTitle } from "@/lib/unpriced";
 import { useUnpricedModels } from "@/state/use-live-status";
@@ -32,7 +32,7 @@ export function ModelBadgesContent({
   unpriced: ReadonlySet<string>;
   className?: string;
 }): React.ReactElement {
-  const families = Array.from(new Set(models.map(normalizeModelName)));
+  const families = Array.from(new Set(models.map(modelFamily)));
   const marked = unpricedFamilies(models, unpriced);
   if (families.length === 0) {
     return <span className="text-xs text-soft">—</span>;

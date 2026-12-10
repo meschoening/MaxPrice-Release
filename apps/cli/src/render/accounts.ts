@@ -3,12 +3,16 @@ import {
   type AccountEntry,
   type AccountsResponse,
   type OrganizationsResponse,
+  OPENAI_PROVIDER,
+  PROVIDER_NAMES,
+  providerOf,
+  rosterHomeOf,
   usageConnectionLabel,
 } from "@maxprice/shared";
 import { terminalText } from "@maxprice/usage-core/terminal-text";
 import { accountShortId, shortId } from "../names";
 import type { Style } from "./style";
-import { type Column, NAME_MIN, type Output, renderTable } from "./table";
+import { type Column, NAME_MIN, type Output, renderTable, withProviderColumn } from "./table";
 
 // `maxprice account list` (ADR-0140 §5), and how every `account` and `home`
 // line names an Account and a Membership. Pure: the commands read the
@@ -50,10 +54,13 @@ export function membershipText(
   return `${organization} · ${account === null ? ACCOUNT_NOT_KNOWN : terminalText(account.label)}`;
 }
 
-// The Organizations the roster tracks: Home and every row it calls tracked.
+// The Organizations the roster tracks: each Provider's Home and every row it
+// calls tracked.
 export function trackedOrganizations(roster: OrganizationsResponse): Set<string> {
   const tracked = new Set(roster.organizations.filter((e) => e.tracked).map((e) => e.uuid));
   if (roster.home !== null) tracked.add(roster.home);
+  const chatgptHome = rosterHomeOf(roster, OPENAI_PROVIDER);
+  if (chatgptHome !== null) tracked.add(chatgptHome);
   return tracked;
 }
 
@@ -61,6 +68,7 @@ type Tracking = "Home" | "Tracked" | "Excluded";
 
 type Row = {
   label: string;
+  provider: string;
   id: string;
   email: string;
   tracking: Tracking;
@@ -110,10 +118,13 @@ export function renderAccounts(
   const rows = ordered.map(
     (entry): Row => ({
       label: entry.label,
+      provider: PROVIDER_NAMES[providerOf(entry)],
       id: accountShortId(entry),
       email: entry.email ?? "—",
       tracking: entry.home ? "Home" : entry.tracked ? "Tracked" : "Excluded",
-      connection: usageConnectionLabel(entry.connection),
+      // A ChatGPT Account holds no session key (ADR-0152 §1): no key's
+      // connection describes it.
+      connection: entry.provider === undefined ? usageConnectionLabel(entry.connection) : "—",
       // GET /api/accounts reads each email live from a root's current login
       // file, and from nothing else (ADR-0136 §7), so an email read here is
       // a current login naming the Account.
@@ -121,5 +132,6 @@ export function renderAccounts(
       organizations: organizationsText(entry, tracked),
     }),
   );
-  return renderTable({ title: "Accounts", columns: COLUMNS, rows }, out);
+  const columns = withProviderColumn(COLUMNS, accounts.accounts);
+  return renderTable({ title: "Accounts", columns, rows }, out);
 }

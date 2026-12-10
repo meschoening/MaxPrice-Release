@@ -2,27 +2,29 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { Settings, WeekSetting } from "@maxprice/shared";
 import { type CliError, usageError } from "./exit";
 
-// The seven keys `maxprice settings get|set|unset` covers (ADR-0122 §4): each
+// The nine keys `maxprice settings get|set|unset` covers (ADR-0122 §4): each
 // one's CLI name and file key, whether the daemon applies it live, how its
 // value words become what the file stores, and how its effective value
 // prints. Every other key in settings.json belongs to another command or to
 // the Desktop client, and is unknown here.
 
-// The keys of settings.json these seven write.
+// The keys of settings.json these nine write.
 export type SettingFile =
   | "timezone"
   | "costMode"
   | "week"
   | "timeFormat"
   | "claudePaths"
+  | "codexPaths"
+  | "codexBinary"
   | "hubShareEvents"
   | "hubFleetReplica";
 
 export type SettingValue = Settings[SettingFile];
 
 export type ParseContext = {
-  // The invoking shell's working directory: a relative claude path is made
-  // absolute against it (ADR-0122 §5).
+  // The invoking shell's working directory: a relative claude or codex path
+  // is made absolute against it (ADR-0122 §5).
   cwd: string;
   // The file's schema reading. A Week set to rolling or limit-reset keeps the
   // stored weekday and time, as the file does while the mode is not custom
@@ -143,19 +145,51 @@ const CLAUDE_PATHS = {
   syntax: "one or more paths",
 } as const;
 
+const CODEX_PATHS = {
+  name: "codex-paths",
+  file: "codexPaths",
+  daemon: true,
+  syntax: "one or more paths",
+} as const;
+
+const CODEX_BINARY = {
+  name: "codex-binary",
+  file: "codexBinary",
+  daemon: true,
+  syntax: "the path of a codex binary",
+} as const;
+
 // ADR-0122 §5: `~` and `~/…` stay literal, since the sidecar expands them
 // against its own home; any other relative path is made absolute against the
-// shell's cwd, which the daemon does not share.
-function parseClaudePaths(words: readonly string[], { cwd }: ParseContext): string[] {
-  if (words.length === 0 || words.includes("")) throw takes(CLAUDE_PATHS, words);
-  return words.map((path) =>
-    path === "~" || path.startsWith("~/") || isAbsolute(path) ? path : resolve(cwd, path),
-  );
+// shell's cwd, which the daemon does not share. The Codex homes take the same
+// rule (ADR-0153 §7).
+function pathsParser(key: { name: string; syntax: string }) {
+  return (words: readonly string[], { cwd }: ParseContext): string[] => {
+    if (words.length === 0 || words.includes("")) throw takes(key, words);
+    return words.map((path) =>
+      path === "~" || path.startsWith("~/") || isAbsolute(path) ? path : resolve(cwd, path),
+    );
+  };
 }
 
-// A stored claude path as the sidecar expands it (`watch-roots.ts`), for the
-// command's warning about a path that is no directory.
-export function expandClaudePath(path: string, home: string): string {
+// #830 (ADR-0152 §5): one path, made absolute as a claude or codex path is.
+function parseCodexBinary(words: readonly string[], context: ParseContext): string {
+  if (words.length !== 1) throw takes(CODEX_BINARY, words);
+  return pathsParser(CODEX_BINARY)(words, context)[0]!;
+}
+
+// With no `codexBinary` in the file, the daemon searches for one (#830).
+export const ABSENT_CODEX_BINARY = "searched for on PATH, then where Codex installs";
+
+// ADR-0153 §7: with no `codexPaths` in the file, the daemon reads
+// `$CODEX_HOME` from its own environment, else `~/.codex`; there is no default
+// list, unlike `claudePaths`.
+export const ABSENT_CODEX_PATHS = "$CODEX_HOME, else ~/.codex";
+
+// A stored claude or codex path as the sidecar expands it (`watch-roots.ts`,
+// `resolveCodexHomes`), for the command's warning about a path that is no
+// directory.
+export function expandHomePath(path: string, home: string): string {
   if (path === "~") return home;
   if (path.startsWith("~/")) return join(home, path.slice(2));
   return path;
@@ -184,8 +218,18 @@ export const SETTING_KEYS: readonly SettingKey[] = [
   enumKey("time-format", "timeFormat", ["12h", "24h"]),
   {
     ...CLAUDE_PATHS,
-    parse: parseClaudePaths,
+    parse: pathsParser(CLAUDE_PATHS),
     format: (settings) => settings.claudePaths.join(", "),
+  },
+  {
+    ...CODEX_PATHS,
+    parse: pathsParser(CODEX_PATHS),
+    format: (settings) => settings.codexPaths?.join(", ") ?? ABSENT_CODEX_PATHS,
+  },
+  {
+    ...CODEX_BINARY,
+    parse: parseCodexBinary,
+    format: (settings) => settings.codexBinary ?? ABSENT_CODEX_BINARY,
   },
   switchKey("share-events", "hubShareEvents"),
   switchKey("fleet-replica", "hubFleetReplica"),
@@ -196,7 +240,7 @@ function nameList(): string {
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-// The key a command names, or a usage error listing the seven.
+// The key a command names, or a usage error listing the nine.
 export function findSettingKey(name: string): SettingKey {
   const key = SETTING_KEYS.find((candidate) => candidate.name === name);
   if (key === undefined) {

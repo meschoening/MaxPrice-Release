@@ -8,7 +8,6 @@ import { currentWindowLabel } from "./lib/tauri";
 import { isMacOS } from "./lib/platform";
 import { queryClient } from "./lib/query";
 import "./styles/globals.css";
-import "./styles/topbar-scope-chip.css";
 
 // ONE bundle, branched on the webview window's label (the hub's ADR-0050
 // pattern; map #168 / M2): the app mounts the router, the tray popout mounts
@@ -18,9 +17,9 @@ import "./styles/topbar-scope-chip.css";
 // `showAppWindow()` (ADR-0066) and put the hidden MAIN window on screen.
 const label = currentWindowLabel();
 
-// The popout paints its own opaque ground (T3: it floats over the desktop,
-// which backdrop-filter cannot blur through) — globals.css scopes the whole
-// popout recipe under this body class, the hub's pattern.
+// The popout paints its own opaque ground (T3: it floats over the desktop;
+// ADR-0161 §1: every surface is opaque) — globals.css scopes the whole popout
+// recipe under this body class, the hub's pattern.
 if (label === "popout") {
   document.body.classList.add("popout-window");
   // macOS only, and stamped HERE rather than queried in CSS: the popout's

@@ -1,19 +1,22 @@
 import {
   excludePatch,
   excludeTitle,
-  homeOrganizationOf,
+  homeMembershipOf,
+  OPENAI_PROVIDER,
   type OrganizationEntry,
   organizationPath,
   ORGANIZATIONS_PATH,
   type OrganizationsResponse,
   organizationsResponseSchema,
+  type Provider,
+  providerOf,
   type Settings,
   trackPatch,
 } from "@maxprice/shared";
 import type { Daemon } from "../daemon-client";
 import { CliError, EXIT, usageError } from "../exit";
 import type { Io, Parsed } from "../main";
-import { resolveOrganization, shortId } from "../names";
+import { providerFlag, resolveOrganization, shortId } from "../names";
 import type { Env } from "../paths";
 import { organizationText, renderOrganizations } from "../render/organizations";
 import { terminalOutput } from "../render/table";
@@ -28,6 +31,7 @@ import {
   putLabel,
   read,
   readyDaemon,
+  rosterRewalking,
   settle,
   trackingSettings,
   waitForEdit,
@@ -44,7 +48,10 @@ import {
 // under the settings lock (§2). The daemon applies it through its own watch
 // of the file (§1), and the command waits until the roster shows it. Home is
 // `maxprice home`'s (ADR-0140 §5); a label is the daemon's rename route's, as
-// the Desktop's Rename is.
+// the Desktop's Rename is. ChatGPT's workspaces are listed and edited beside
+// Claude's organizations while ChatGPT is tracked (#827): an edit's guards
+// read the Home membership of the Organization's own Provider, and a name is
+// matched within the Provider `--provider` names (ADR-0156 §4).
 
 export type OrgDeps = EditDeps;
 
@@ -62,11 +69,19 @@ type Decision = EditDecision<Partial<Membership>>;
 
 // The patch helpers' null, told apart by the tests they make: no Home, the
 // target is Home, and the list's membership.
-type Named = Pick<OrganizationEntry, "uuid" | "label">;
+type Named = Pick<OrganizationEntry, "uuid" | "label" | "provider">;
+
+// ChatGPT has no Home membership until a Codex session names a workspace
+// (ADR-0153 §5), and until then admits no Codex row at all, so no list edit
+// changes what it counts.
+const NO_CHATGPT_HOME =
+  "ChatGPT has no Home membership yet, so no ChatGPT workspace is counted; " +
+  "one is picked once a Codex session on this machine names a workspace";
 
 function decide(verb: Verb, settings: Membership, entry: Named): Decision {
   const name = organizationText(entry);
-  const home = homeOrganizationOf(settings);
+  const provider = providerOf(entry);
+  const home = homeMembershipOf(settings, provider)?.organizationUuid ?? null;
   // With no Home the daemon resolves no tracked set and excludes nothing, so
   // no edit has anything to change.
   if (home === null) {
@@ -74,12 +89,14 @@ function decide(verb: Verb, settings: Membership, entry: Named): Decision {
       kind: "refuse",
       error: new CliError(
         EXIT.FAILURE,
-        "there is no Home membership yet, so every Organization is counted; an edit needs a Home",
+        provider === OPENAI_PROVIDER
+          ? NO_CHATGPT_HOME
+          : "there is no Home membership yet, so every Organization is counted; an edit needs a Home",
       ),
     };
   }
   if (verb === "track") {
-    const patch = trackPatch(settings, entry.uuid);
+    const patch = trackPatch(settings, entry.uuid, provider);
     if (patch !== null) return { kind: "write", patch };
     return {
       kind: "answer",
@@ -89,7 +106,7 @@ function decide(verb: Verb, settings: Membership, entry: Named): Decision {
           : `${name} is already tracked`,
     };
   }
-  const patch = excludePatch(settings, entry.uuid);
+  const patch = excludePatch(settings, entry.uuid, provider);
   if (patch !== null) return { kind: "write", patch };
   if (entry.uuid !== home) return { kind: "answer", line: `${name} is already excluded` };
   return {
@@ -97,7 +114,10 @@ function decide(verb: Verb, settings: Membership, entry: Named): Decision {
     error: new CliError(EXIT.FAILURE, `${name} is Home, which is always tracked`, [
       {
         label: "Make a Membership in another Organization Home first:",
-        command: "maxprice home set --org <org>",
+        command:
+          provider === OPENAI_PROVIDER
+            ? "maxprice home set --provider chatgpt --org <org>"
+            : "maxprice home set --org <org>",
       },
     ]),
   };
@@ -111,16 +131,22 @@ function readRoster(daemon: Daemon): Promise<OrganizationsResponse> {
 // excluded, and no Organization is re-walking. A roster without X's row has
 // not shown it yet. Once the file no longer names X as the change left it,
 // a later edit replaced it.
-function rosterWatch(verb: Verb, uuid: string, daemon: Daemon): Watch<OrganizationsResponse> {
+// A ChatGPT workspace's change is shown once the Codex homes are read again
+// under it (`openaiReading`).
+function rosterWatch(verb: Verb, entry: Named, daemon: Daemon): Watch<OrganizationsResponse> {
+  const { uuid } = entry;
+  const provider = providerOf(entry);
   return {
     read: () => readRoster(daemon),
-    rewalking: (roster) => roster.organizations.some((entry) => entry.reingesting),
+    rewalking: (roster) => rosterRewalking(roster),
     shows: (roster) => {
-      const row = roster.organizations.find((entry) => entry.uuid === uuid);
+      const row = roster.organizations.find(
+        (candidate) => candidate.uuid === uuid && providerOf(candidate) === provider,
+      );
       return row !== undefined && row.tracked === (verb === "track");
     },
     holds: (settings) => {
-      const home = homeOrganizationOf(settings);
+      const home = homeMembershipOf(settings, provider)?.organizationUuid ?? null;
       const named = home === uuid || settings.trackedOrganizations.includes(uuid);
       return verb === "track" ? named : !named;
     },
@@ -137,13 +163,14 @@ async function list(json: boolean, io: Io, env: Env): Promise<number> {
 async function edit(
   verb: Verb,
   name: string,
+  provider: Provider | null,
   confirm: string | undefined,
   io: Io,
   env: Env,
   deps: OrgDeps,
 ): Promise<number> {
   const daemon = await readyDaemon(io, env);
-  const entry = resolveOrganization(name, (await readRoster(daemon)).organizations);
+  const entry = resolveOrganization(name, (await readRoster(daemon)).organizations, provider);
   // The tracked list alone is written; `scope` never is (§4). Two `org
   // track` runs at once both land, since the second decides again under the
   // lock; one can find `exclude X` refused once X became Home meanwhile.
@@ -161,11 +188,12 @@ async function edit(
                 daemon,
                 io,
                 deps,
+                provider: providerOf(entry),
               }),
           }
         : {}),
       apply: (raw, patch) => Object.assign(raw, patch),
-      watch: rosterWatch(verb, entry.uuid, daemon),
+      watch: rosterWatch(verb, entry, daemon),
     },
     io,
     env,
@@ -215,7 +243,7 @@ export async function trackOrganizations(
       settle(decision, io);
       continue;
     }
-    await waitForEdit(rosterWatch("track", entry.uuid, daemon), io, env);
+    await waitForEdit(rosterWatch("track", entry, daemon), io, env);
     io.stdout.write(`Tracked ${organizationText(entry)}\n`);
   }
 }
@@ -223,9 +251,17 @@ export async function trackOrganizations(
 // ADR-0140 §5: the Organization label, through the daemon's rename route,
 // which rides the fleet's Label directory as the Desktop's Rename does.
 // `null` removes it, back to the resolved default.
-async function label(name: string, value: string | null, io: Io, env: Env): Promise<number> {
+async function label(
+  name: string,
+  provider: Provider | null,
+  value: string | null,
+  io: Io,
+  env: Env,
+): Promise<number> {
   const daemon = await readyDaemon(io, env);
-  const entry = resolveOrganization(name, (await readRoster(daemon)).organizations);
+  // A ChatGPT workspace takes a label as an Organization does (#801,
+  // ADR-0169 §1), unique among ChatGPT's workspaces alone (§6).
+  const entry = resolveOrganization(name, (await readRoster(daemon)).organizations, provider);
   const answer = await putLabel(
     daemon,
     organizationPath(entry.uuid),
@@ -233,7 +269,10 @@ async function label(name: string, value: string | null, io: Io, env: Env): Prom
     organizationsResponseSchema,
     organizationText(entry),
   );
-  const now = answer.organizations.find((row) => row.uuid === entry.uuid) ?? entry;
+  const now =
+    answer.organizations.find(
+      (row) => row.uuid === entry.uuid && providerOf(row) === providerOf(entry),
+    ) ?? entry;
   io.stdout.write(`${labelOutcome(organizationText(entry), now.label, entry.label)}\n`);
   return EXIT.OK;
 }
@@ -250,6 +289,7 @@ export async function org(
   const confirm = parsed.values.confirm as string | undefined;
   const json = parsed.values.json === true;
   const unset = parsed.values.unset === true;
+  const token = parsed.values.provider as string | undefined;
   // Every check that needs no daemon comes first, so a bad command exits 2
   // without connecting.
   if (verb === undefined) throw usage("org needs a command: list, track, exclude or label");
@@ -257,15 +297,16 @@ export async function org(
   if (confirm !== undefined && verb !== "exclude") throw usage("--confirm is for org exclude only");
   if (json && verb !== "list") throw usage("--json is for org list only");
   if (unset && verb !== "label") throw usage("--unset is for org label only");
+  const provider = providerFlag(token, verb, "org", HELP);
   if (verb === "list") {
     if (names.length > 0) throw usage("org list takes no Organization");
     return await list(json, io, env);
   }
   if (verb === "label") {
     const args = labelArguments(names, unset, "org", "Organization", HELP);
-    return await label(args.name, args.label, io, env);
+    return await label(args.name, provider, args.label, io, env);
   }
   if (names.length === 0) throw usage(`org ${verb} needs an Organization`);
   if (names.length > 1) throw usage(`org ${verb} takes one Organization`);
-  return await edit(verb as Verb, names[0]!, confirm, io, env, deps);
+  return await edit(verb as Verb, names[0]!, provider, confirm, io, env, deps);
 }

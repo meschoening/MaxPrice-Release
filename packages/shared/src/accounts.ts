@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { editedAtSchema } from "./newest-wins";
+import { OPENAI_PROVIDER, type Provider } from "./provider";
 import {
   membershipReadabilitySchema,
   orgLimitsAnswerSchema,
@@ -48,6 +49,35 @@ export function pendingHashOf(key: string): string | null {
   return isPendingAccountKey(key) ? key.slice(PENDING_ACCOUNT_PREFIX.length) : null;
 }
 
+// ChatGPT's Pending account (#843, ADR-0150's notes): the email of a Codex
+// Gateway credential, which no pair joins to a ChatGPT user id, keyed
+// `openai-pending:<hash>`. Its own prefix, not `pending:`, so the one tracked
+// Account list, which holds both Providers' keys, tells it from a claude.ai
+// Pending account under the same address, and Claude's pair table, its
+// folds and its rosters (which read `pending:` keys alone) never take it.
+// Local only, as Claude's is: the account uuid pattern refuses its `:`.
+export const OPENAI_PENDING_ACCOUNT_PREFIX = "openai-pending:";
+
+export function openaiPendingAccountKey(emailHash: string): string {
+  return `${OPENAI_PENDING_ACCOUNT_PREFIX}${emailHash}`;
+}
+
+export function isOpenaiPendingAccountKey(key: string): boolean {
+  return key.startsWith(OPENAI_PENDING_ACCOUNT_PREFIX);
+}
+
+// The email hash a ChatGPT Pending account key names, or null for any other.
+export function openaiPendingHashOf(key: string): string | null {
+  return isOpenaiPendingAccountKey(key) ? key.slice(OPENAI_PENDING_ACCOUNT_PREFIX.length) : null;
+}
+
+// The Pending account key an email hash has at `provider`.
+export function pendingAccountKeyAt(provider: Provider, emailHash: string): string {
+  return provider === OPENAI_PROVIDER
+    ? openaiPendingAccountKey(emailHash)
+    : pendingAccountKey(emailHash);
+}
+
 // An Account as the fleet's shapes name it (ADR-0139 §6–§7): an account uuid
 // by ACCOUNT_UUID_PATTERN, the key of a Label directory account entry, a
 // published Home membership's Account and a Membership assertion's. The
@@ -55,9 +85,17 @@ export function pendingHashOf(key: string): string | null {
 // refused wherever it is the schema, and neither can reach the Hub.
 export const accountUuidSchema = z.string().regex(ACCOUNT_UUID_PATTERN);
 
+// Whether an Account key can be a claude.ai Account's: an account uuid or a
+// Pending account's key. A ChatGPT user id is neither, so a tracked list,
+// which holds both Providers' ids (#826), tells it apart by its shape (#827).
+export function isClaudeAccountKey(key: string): boolean {
+  return accountUuidSchema.safeParse(key).success || isPendingAccountKey(key);
+}
+
 // ADR-0136 §7's Account label: the user's own label, else the email as read
 // on this machine (never on the wire or the Hub), else `Account <first 8>` of
-// the key's id, which is the account uuid, or the hash of a Pending account.
+// the key's id, which is the account uuid, or the hash of a Pending account
+// (either Provider's).
 export function accountLabel(
   key: string,
   email: string | null,
@@ -65,7 +103,7 @@ export function accountLabel(
 ): string {
   if (userLabel !== null) return userLabel;
   if (email !== null && email !== "") return email;
-  const id = pendingHashOf(key) ?? key;
+  const id = pendingHashOf(key) ?? openaiPendingHashOf(key) ?? key;
   return `Account ${id.slice(0, 8)}`;
 }
 
@@ -211,8 +249,16 @@ export type AccountMembership = z.infer<typeof accountMembershipSchema>;
 // ADR-0138 §8): its key's, `disconnected` when this machine holds none (a
 // Pending account always); on a hub-connected client the Hub's connection for
 // the Account its one key heals, and `disconnected` for every other.
+// `provider` (ADR-0153 §6, #827): absent for a Claude Account, `"openai"` for
+// a ChatGPT Account, the convention of ADR-0155 §3 and §4, so a Claude-only
+// listing's bytes never move. A ChatGPT Account is listed only while ChatGPT
+// is a Tracked provider, and Claude's only while Anthropic is (§1). Its `key`
+// and `accountUuid` are its ChatGPT user id (`creator_user_id`); it is never
+// Pending and holds no session key (ADR-0152 §1), so its `email` is null and
+// its `connection` `disconnected` until its limits are read.
 export const accountEntrySchema = z.object({
   key: z.string().min(1),
+  provider: z.literal(OPENAI_PROVIDER).optional(),
   accountUuid: z.string().min(1).nullable(),
   pending: z.boolean(),
   tracked: z.boolean(),

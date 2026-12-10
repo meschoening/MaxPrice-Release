@@ -1,4 +1,4 @@
-import type { HubMachine } from "@maxprice/shared";
+import { type EventProvider, type HubMachine, type Provider, providerOf } from "@maxprice/shared";
 import { terminalText } from "@maxprice/usage-core/terminal-text";
 import type { Env } from "../paths";
 import { colorEnabled, style, type Style } from "./style";
@@ -35,6 +35,17 @@ export type Column<R> = {
   paint?: (text: string, style: Style) => string;
 };
 
+// #827: a Provider column after the first (the name), only while `entries`
+// span both Providers (ADR-0156's rule for a mixed Scope), so a one-Provider
+// listing is unchanged. It never drops. Each row carries its Provider's name.
+export function withProviderColumn<R extends { provider: string }>(
+  columns: readonly Column<R>[],
+  entries: ReadonlyArray<{ provider?: EventProvider | undefined }>,
+): readonly Column<R>[] {
+  if (new Set(entries.map(providerOf)).size < 2) return columns;
+  return [columns[0]!, { header: "Provider", text: (row) => row.provider }, ...columns.slice(1)];
+}
+
 export type Table<R> = {
   title: string;
   columns: readonly Column<R>[];
@@ -62,7 +73,18 @@ export type ReportContext = {
   // The Machine directory while the machine axis is on, which shows the
   // Machine (Machines) column; null while it is off.
   machines: HubMachine[] | null;
+  // The Providers the Scope spans (ADR-0156 §2): both show the Provider
+  // (Providers) column. Absent is Claude's alone.
+  providers?: readonly Provider[];
+  // The Provider of a model a row that names none per model reads
+  // (`ReportRequest.modelProvider`); absent, Claude's.
+  modelProvider?: (model: string) => Provider;
 };
+
+// Whether a report's Scope spans both Providers (ADR-0156 §2).
+export function spansProviders(report: Pick<ReportContext, "providers">): boolean {
+  return (report.providers?.length ?? 1) >= 2;
+}
 
 export type Output = {
   // The terminal's width, or null when stdout is not a terminal.

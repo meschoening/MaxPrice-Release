@@ -8,7 +8,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { insideTauri } from "@/lib/tauri";
 import { logClientEvent } from "@/lib/client-log";
-import { showToast } from "@/lib/toast";
+import { errorReason, showFailureToast } from "@/lib/toast";
 
 // The "Start at login" toggle's state (map #168 / M4; ADR-0077). A Tauri
 // command pair rather than a settings.json field: the OS login entry IS the
@@ -79,7 +79,7 @@ export function useSetAutostart(): UseMutationResult<AutostartState, Error, bool
     },
     onError: (e, enable) => {
       logClientEvent(`autostart ${enable ? "enable" : "disable"} failed: ${String(e)}`);
-      showToast("Couldn't change start at login");
+      showFailureToast("Couldn't change start at login", errorReason(e));
     },
   });
 }

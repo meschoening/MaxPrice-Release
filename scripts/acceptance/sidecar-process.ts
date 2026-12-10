@@ -142,6 +142,8 @@ export const SIDECAR_STARTUP_TIMEOUT_MS = 20_000;
 export const ACCEPTANCE_MACHINE_ID = "00000000-0000-4000-8000-000000000296";
 
 const CLOCK_PRELOAD = join(import.meta.dir, "clock-preload.ts");
+/** Where a harness child looks for `codex`: nowhere (#801). */
+export const HARNESS_CODEX_SEARCH = { path: [] as string[], known: [] as string[] };
 const OFFLINE_PRELOAD = join(import.meta.dir, "offline-preload.ts");
 
 /**
@@ -293,6 +295,12 @@ export function spawnPreloaded(opts: {
   const proc = Bun.spawn(
     [
       process.execPath,
+      // #801: a sidecar entry reads ChatGPT's limits through Codex's
+      // app-server, and searches for `codex` only where this define says
+      // (apps/sidecar/src/codex-search.ts): nowhere, so no harness child
+      // ever starts a real Codex. A child that names no such seam ignores it.
+      "--define",
+      `MAXPRICE_TEST_CODEX_SEARCH=${JSON.stringify(HARNESS_CODEX_SEARCH)}`,
       "--preload",
       CLOCK_PRELOAD,
       "--preload",

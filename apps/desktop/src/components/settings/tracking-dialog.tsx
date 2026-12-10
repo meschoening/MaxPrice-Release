@@ -1,29 +1,35 @@
-import { useId, useRef, useState } from "react";
-import { XIcon } from "lucide-react";
-import { excludeCopy, excludeTitle, isExcludeArmed } from "@maxprice/shared";
-import { trackCopy, trackTitle, type TrackingFacts } from "@/lib/tracking-confirm";
+import { useRef, useState } from "react";
+import { excludeCopy, PROVIDER_NAMES, type Provider } from "@maxprice/shared";
 import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  trackCopy,
+  trackProviderCopy,
+  trackProviderTitle,
+  trackTitle,
+  type TrackingFacts,
+} from "@/lib/tracking-confirm";
+import {
+  ArmButton,
+  DialogButtons,
+  DialogCard,
+  DialogCardHead,
+  DialogFailure,
+} from "@/components/ui/dialog-card";
 
-// Settings › Accounts' tracking confirmations (ADR-0098, ADR-0136 §3; #639):
-// tracking an Organization is the update gate's plain recipe
-// (components/UpdateGate.tsx); excluding an Organization or an Account is the
-// typed recipe of Storage's Forget (`ForgetConfirm`), since excluding either
-// removes this machine's history for it from the Local archive and the hub (a
-// repair, ADR-0136 §3). Tracking an Account asks nothing: it only widens what
-// counts, as Connect's own tracking does. Tracking's words come from
-// lib/tracking-confirm, and excluding's from packages/shared
-// (organization-tracking.ts), which `maxprice org exclude` prints too.
+// Settings › Accounts' tracking confirmations (ADR-0098, ADR-0136 §3; #639),
+// each one card (ADR-0166 §1). Tracking an Organization asks once; excluding
+// an Organization or an Account takes a second click on its danger button
+// (ADR-0166 §2), since excluding either removes this machine's history for it
+// from the Local archive and the hub (a repair, ADR-0136 §3). Tracking an
+// Account asks nothing: it only widens what counts, as Connect's own tracking
+// does. Tracking or excluding a Provider takes the same two forms (ADR-0168
+// §1). Tracking's words come from lib/tracking-confirm, and excluding's from
+// packages/shared (organization-tracking.ts), which `maxprice org exclude`
+// prints too; the terminal keeps its typed line, the window does not.
 //
 // While the write is pending every dismiss locks (Cancel, ×, Esc, scrim). A
-// failed write keeps the dialog open over the error line (the settings writer
-// has already logged and toasted it); a write that resolves — including one
-// with nothing left to write — closes it.
+// failed write keeps the dialog open over the failure line (the settings
+// writer has already logged and toasted it); a write that resolves —
+// including one with nothing left to write — closes it.
 
 interface ConfirmActions {
   onConfirm: () => Promise<void>;
@@ -31,8 +37,8 @@ interface ConfirmActions {
 }
 
 // The confirm button's write, shared with Unattributed usage's Excluded confirm
-// (assign-excluded-confirm.tsx) — hooks beside the dialogs they drive; a file
-// of their own would cost more than fast refresh does.
+// (assign-excluded-confirm.tsx) — a hook beside the dialogs it drives; a file
+// of its own would cost more than fast refresh does.
 // eslint-disable-next-line react-refresh/only-export-components
 export function usePendingConfirm(
   onConfirm: () => Promise<void>,
@@ -52,39 +58,8 @@ export function usePendingConfirm(
   return { pending, failed, confirm };
 }
 
-// Focus opens on `initial`, not the × Radix would pick first, and closes back
-// on whatever held it before: the switch. With no DialogTrigger, Radix's modal
-// close focuses nothing.
-// eslint-disable-next-line react-refresh/only-export-components
-export function useDialogFocus(initial: React.RefObject<HTMLElement | null>): {
-  onOpenAutoFocus: (e: Event) => void;
-  onCloseAutoFocus: (e: Event) => void;
-} {
-  const returnTo = useRef<Element | null>(null);
-  return {
-    onOpenAutoFocus: (e) => {
-      returnTo.current = document.activeElement;
-      e.preventDefault();
-      initial.current?.focus();
-    },
-    onCloseAutoFocus: (e) => {
-      e.preventDefault();
-      if (returnTo.current instanceof HTMLElement) returnTo.current.focus();
-    },
-  };
-}
-
-export function CloseX(): React.ReactElement {
-  return (
-    <DialogClose asChild>
-      <button type="button" className="gate-x" aria-label="Close">
-        <XIcon aria-hidden />
-      </button>
-    </DialogClose>
-  );
-}
-
 // `label`: the Organization as Settings shows it, collision suffix included.
+// Focus opens on Track.
 export function TrackConfirm({
   label,
   facts,
@@ -93,134 +68,114 @@ export function TrackConfirm({
 }: ConfirmActions & { label: string; facts: TrackingFacts }): React.ReactElement {
   const { pending, failed, confirm } = usePendingConfirm(onConfirm, onClose);
   const trackButton = useRef<HTMLButtonElement>(null);
-  const focus = useDialogFocus(trackButton);
   const [lead, ...rest] = trackCopy(facts);
 
   return (
-    <Dialog
-      open
-      onOpenChange={(next) => {
-        if (!next && !pending) onClose();
-      }}
-    >
-      <DialogContent
-        className="gate-dialog"
-        overlayClassName="gate-scrim"
-        showCloseButton={false}
-        {...focus}
-      >
-        {pending ? null : <CloseX />}
-        <DialogTitle asChild>
-          <h3>{trackTitle(label)}</h3>
-        </DialogTitle>
-        <DialogDescription className="gate-desc">{lead}</DialogDescription>
-        {rest.map((paragraph) => (
-          <p key={paragraph} className="gate-desc">
-            {paragraph}
-          </p>
-        ))}
-        {failed ? <p className="err">Couldn't save settings.</p> : null}
-        <div className="btns">
-          <button type="button" className="chip" disabled={pending} onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            ref={trackButton}
-            type="button"
-            className="chip active"
-            disabled={pending}
-            onClick={confirm}
-          >
-            {pending ? "Tracking…" : "Track"}
-          </button>
-        </div>
-      </DialogContent>
-    </Dialog>
+    <DialogCard pending={pending} onClose={onClose} initialFocus={trackButton}>
+      <DialogCardHead title={trackTitle(label)} description={lead} pending={pending} />
+      {rest.map((paragraph) => (
+        <p key={paragraph}>{paragraph}</p>
+      ))}
+      {failed ? <DialogFailure>Couldn&apos;t save settings.</DialogFailure> : null}
+      <DialogButtons>
+        <button type="button" className="chip" disabled={pending} onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          ref={trackButton}
+          type="button"
+          className="chip active"
+          disabled={pending}
+          onClick={confirm}
+        >
+          {pending ? "Tracking…" : "Track"}
+        </button>
+      </DialogButtons>
+    </DialogCard>
   );
 }
 
-// The typed token is the bare label (`isExcludeArmed`): an Organization's
-// unsuffixed label, or an Account's title. `shortId` is its id's first 8, which
-// the title names. Focus opens in its field, the one thing to do next, and
-// Enter there confirms once it is armed. `hub`: a Hub is configured.
-export function ExcludeConfirm({
-  bareLabel,
-  shortId,
-  hub,
+// Tracking a Provider from its Container's switch (ADR-0168 §1): asks once,
+// with `trackProviderCopy`'s words. Focus opens on Track.
+export function TrackProviderConfirm({
+  provider,
+  codexPaths,
   onConfirm,
   onClose,
-}: ConfirmActions & { bareLabel: string; shortId: string; hub: boolean }): React.ReactElement {
+}: ConfirmActions & {
+  provider: Provider;
+  codexPaths?: readonly string[] | undefined;
+}): React.ReactElement {
   const { pending, failed, confirm } = usePendingConfirm(onConfirm, onClose);
-  const [typed, setTyped] = useState("");
-  const field = useRef<HTMLInputElement>(null);
-  const focus = useDialogFocus(field);
-  const fieldId = useId();
-  const armed = isExcludeArmed(typed, bareLabel);
-  const [lead, ...rest] = excludeCopy({ hub });
+  const trackButton = useRef<HTMLButtonElement>(null);
+  const [lead, ...rest] = trackProviderCopy(provider, { codexPaths });
 
   return (
-    <Dialog
-      open
-      onOpenChange={(next) => {
-        if (!next && !pending) onClose();
-      }}
-    >
-      <DialogContent
-        className="gate-dialog st-confirm"
-        overlayClassName="gate-scrim"
-        showCloseButton={false}
-        {...focus}
-      >
-        {pending ? null : <CloseX />}
-        <DialogTitle asChild>
-          <h3>{excludeTitle(bareLabel, shortId)}</h3>
-        </DialogTitle>
-        <DialogDescription asChild>
-          <p>{lead}</p>
-        </DialogDescription>
-        {rest.map((paragraph) => (
-          <p key={paragraph}>{paragraph}</p>
-        ))}
+    <DialogCard pending={pending} onClose={onClose} initialFocus={trackButton}>
+      <DialogCardHead title={trackProviderTitle(provider)} description={lead} pending={pending} />
+      {rest.map((paragraph) => (
+        <p key={paragraph}>{paragraph}</p>
+      ))}
+      {failed ? <DialogFailure>Couldn&apos;t save settings.</DialogFailure> : null}
+      <DialogButtons>
+        <button type="button" className="chip" disabled={pending} onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          ref={trackButton}
+          type="button"
+          className="chip active"
+          disabled={pending}
+          onClick={confirm}
+        >
+          {pending ? "Tracking…" : `Track ${PROVIDER_NAMES[provider]}`}
+        </button>
+      </DialogButtons>
+    </DialogCard>
+  );
+}
 
-        <div className="confirm-field">
-          <label htmlFor={fieldId}>
-            Type <b>{bareLabel}</b> to confirm.
-          </label>
-          <input
-            ref={field}
-            className="input"
-            id={fieldId}
-            autoComplete="off"
-            spellCheck={false}
-            disabled={pending}
-            placeholder={bareLabel}
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && armed) {
-                e.preventDefault();
-                confirm();
-              }
-            }}
-          />
-        </div>
+// `title`: `excludeTitle(bareLabel, shortId)` for an Organization (its
+// unsuffixed label) or an Account (its title), the id's first 8 after it;
+// `Exclude ChatGPT?` for a Provider. `hub`: a Hub is configured. `provider`:
+// whose Agent's session files the card says are untouched (ADR-0153 §3).
+// Focus opens on Cancel, so a stray Enter never arms Exclude.
+export function ExcludeConfirm({
+  title,
+  hub,
+  provider,
+  onConfirm,
+  onClose,
+}: ConfirmActions & { title: string; hub: boolean; provider?: Provider }): React.ReactElement {
+  const { pending, failed, confirm } = usePendingConfirm(onConfirm, onClose);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const [lead, ...rest] = excludeCopy({ hub, ...(provider === undefined ? {} : { provider }) });
 
-        {failed ? <p className="err">Couldn't save settings.</p> : null}
-
-        <div className="btns">
-          <button type="button" className="chip" disabled={pending} onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="chip danger"
-            disabled={!armed || pending}
-            onClick={confirm}
-          >
-            {pending ? "Excluding…" : "Exclude"}
-          </button>
-        </div>
-      </DialogContent>
-    </Dialog>
+  return (
+    <DialogCard pending={pending} onClose={onClose} initialFocus={cancelButton}>
+      <DialogCardHead title={title} description={lead} pending={pending} />
+      {rest.map((paragraph) => (
+        <p key={paragraph}>{paragraph}</p>
+      ))}
+      {failed ? <DialogFailure>Couldn&apos;t save settings.</DialogFailure> : null}
+      <DialogButtons>
+        <button
+          ref={cancelButton}
+          type="button"
+          className="chip"
+          disabled={pending}
+          onClick={onClose}
+        >
+          Cancel
+        </button>
+        <ArmButton
+          label="Exclude"
+          armedLabel="Click again to exclude"
+          pendingLabel="Excluding…"
+          pending={pending}
+          onConfirm={confirm}
+        />
+      </DialogButtons>
+    </DialogCard>
   );
 }

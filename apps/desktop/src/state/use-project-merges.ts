@@ -1,4 +1,9 @@
-import { useMutation, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+  type UseMutationResult,
+} from "@tanstack/react-query";
 import {
   PROJECT_MERGE_PATH,
   projectMergeMutationResponseSchema,
@@ -40,14 +45,23 @@ export async function postProjectMerge(
   return projectMergeMutationResponseSchema.parse(await res.json());
 }
 
+// One merge statement, written and then the identity refetched. Undo on a
+// merge toast runs after its dialog has closed, so it writes through this
+// rather than the dialog's mutation.
+export async function writeProjectMerge(
+  queryClient: QueryClient,
+  request: ProjectMergeMutationRequest,
+): Promise<ProjectMergeMutationResponse> {
+  const response = await postProjectMerge(request);
+  await queryClient.invalidateQueries({ queryKey: projectIdentityQueryKey });
+  return response;
+}
+
 export function useProjectMerge(): UseMutationResult<
   ProjectMergeMutationResponse,
   Error,
   ProjectMergeMutationRequest
 > {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (request) => postProjectMerge(request),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: projectIdentityQueryKey }),
-  });
+  return useMutation({ mutationFn: (request) => writeProjectMerge(queryClient, request) });
 }

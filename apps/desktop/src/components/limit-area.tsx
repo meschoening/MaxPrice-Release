@@ -1,331 +1,358 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { settingsConnectPath } from "@/lib/connect-flow";
-import { usageTone } from "@maxprice/shared";
+import { ChevronDown } from "lucide-react";
+import { usageTone, type TimeDisplay } from "@maxprice/shared";
+import { SETTINGS_ACCOUNTS_ANCHOR, settingsConnectPath } from "@/lib/connect-flow";
 import {
   lastReadText,
-  mostUsedReset,
-  restPill,
+  passedWords,
+  resetPhrase,
+  resetWords,
+  restLink,
+  topWindow,
+  windowInTime,
+  type CreditLine,
   type LimitArea,
   type LimitCard,
-  type LimitRest,
   type LimitWindowView,
 } from "@/lib/limit-area";
-import { cn } from "@/lib/utils";
-import { OrganizationLabelParts } from "./membership-name";
+import { CHATGPT_UNREADABLE_WORDS, CODEX_LOGIN_COMMAND } from "@/lib/chatgpt-connection";
+import { capitalized, cn } from "@/lib/utils";
+import { MembershipNameView } from "./membership-name";
+import { ProviderMark } from "./provider-mark";
+import { StateLine } from "./state-lines";
 
-// Live's limit area (#613 §5, #610, #637 D7, ADR-0142 §2): one Membership
-// gets one card under a `Limits ·` eyebrow, two to four a card each, most
-// used first, and five or more one board, a row per Membership, the four most
-// used until Show all. Every number is one Membership's own window, never a
-// sum. The rules are `lib/limit-area.ts`.
-
-// The limit area between the Today and This week tiles.
+// Live's Limits (ADR-0165 §3): one Container. Two or more Memberships are
+// rows, most used first, each one line (the Organization, a meter of its most
+// used window, that window and its reset in words, the percent) that opens in
+// place to every window; four show, then a link opens the rest. One
+// Membership has nothing to rank, so its name sits in the head and each of its
+// windows is a row drawn as its stretch of time (ADR-0171). Every
+// number is one Membership's own window, never a sum. The percent stays in
+// the text colour; the meter alone turns amber or red (ADR-0161 §6). The
+// rules are `lib/limit-area.ts`.
+//
+// ChatGPT's Memberships rank in the same rows, each led by its Provider's
+// mark while both Providers show, and a Credits list sits under the rows (or
+// under one Membership's windows) for every shown balance (#801, ADR-0168
+// §4–§5).
 export function LimitAreaView({
   area,
   nowMs,
+  display,
+  initiallyOpen = null,
   initiallyAll = false,
 }: {
   area: LimitArea;
   nowMs: number;
+  // One Membership's windows name their start and reset as clock times
+  // (ADR-0171 §4), in the Time display and Timezone settings.
+  display: TimeDisplay;
+  // For static renders: the row open and the rest shown at mount.
+  initiallyOpen?: string | null;
   initiallyAll?: boolean;
 }): React.ReactElement {
-  if (area.kind === "single") {
-    if (area.card === undefined) return <LimitsLoadingCard />;
-    if (area.card === null) return <NoLimitsCard />;
-    return <LimitCardView card={area.card} nowMs={nowMs} single />;
-  }
-  if (area.kind === "board")
-    return <LimitBoard area={area} nowMs={nowMs} initiallyAll={initiallyAll} />;
+  const many = area.kind === "rows" && area.cards.length > 1;
+  const one = area.kind === "single" ? area.card : null;
   return (
-    <section className="limit-area" aria-label="Usage limits" data-count={area.cards.length}>
-      <div className="limit-cards" data-cols={area.cards.length}>
-        {area.cards.map((card) => (
-          <LimitCardView key={card.key} card={card} nowMs={nowMs} />
-        ))}
+    <section className="panel live-limits" aria-label="Limits">
+      <div className="live-head">
+        <h2>Limits</h2>
+        {many ? <span className="live-cap">Most used first</span> : null}
+        {one != null ? <SingleName card={one} /> : null}
       </div>
+      {area.kind === "single" ? (
+        area.card === undefined ? (
+          <LimitsLoading />
+        ) : area.card === null ? (
+          // Something to connect: its sentence, its button at the right
+          // (ADR-0166 §10).
+          <StateLine
+            reason="No Account is connected."
+            action={
+              <Link to={`/settings#${SETTINGS_ACCOUNTS_ANCHOR}`} className="chip">
+                Connect
+              </Link>
+            }
+          />
+        ) : (
+          <LimitSingle card={area.card} nowMs={nowMs} display={display} />
+        )
+      ) : (
+        <LimitRows
+          area={area}
+          nowMs={nowMs}
+          initiallyOpen={initiallyOpen}
+          initiallyAll={initiallyAll}
+        />
+      )}
+      {area.credits.length > 0 ? (
+        <CreditsList lines={area.credits} marks={area.kind === "rows" && area.marks} />
+      ) : null}
     </section>
   );
 }
 
-// Five or more: one board, a row per Membership (#610's resolution).
-function LimitBoard({
+// Credits sit apart (ADR-0168 §5): a line per Membership with a shown
+// balance, its mark, its name and the balance in whole credits. Not a limit,
+// so no meter.
+function CreditsList({
+  lines,
+  marks,
+}: {
+  lines: readonly CreditLine[];
+  marks: boolean;
+}): React.ReactElement {
+  return (
+    <div className="live-credits" role="group" aria-label="Credits">
+      <h3>Credits</h3>
+      {lines.map((line) => (
+        <div key={line.key} className="live-credit">
+          {marks ? <ProviderMark provider={line.provider} /> : null}
+          <MembershipNameView name={line.name} />
+          <b className="num">{line.balance}</b>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// While settings and the roster load: two quiet meter lines, so nothing
+// claims there is nothing to read before they answer.
+function LimitsLoading(): React.ReactElement {
+  return (
+    <div className="live-lloading" aria-busy="true" aria-label="Reading limits">
+      <span className="skel" />
+      <span className="skel" />
+    </div>
+  );
+}
+
+function LimitRows({
   area,
   nowMs,
+  initiallyOpen,
   initiallyAll,
 }: {
-  area: Extract<LimitArea, { kind: "board" }>;
+  area: Extract<LimitArea, { kind: "rows" }>;
   nowMs: number;
+  initiallyOpen: string | null;
   initiallyAll: boolean;
 }): React.ReactElement {
+  const [open, setOpen] = useState<string | null>(initiallyOpen);
   const [all, setAll] = useState(initiallyAll);
   const shown = all ? area.cards : area.cards.slice(0, area.top);
   return (
-    <section
-      className="tile panel limit-area limit-board"
-      aria-label="Usage limits"
-      data-count={area.cards.length}
-    >
-      <div className="limit-board-head">
-        <span className="eyebrow">Limits · {area.cards.length} Memberships</span>
-        <span className="limit-board-sub">most used first · each its own, never summed</span>
-      </div>
-      <table className="limit-table">
-        <tbody>
-          {shown.map((card) => (
-            <LimitBoardRow key={card.key} card={card} nowMs={nowMs} />
-          ))}
-        </tbody>
-      </table>
-      <div className="limit-board-foot">
-        {!all ? <LimitRestPills rest={area.rest} /> : null}
-        <button type="button" className="view-all" onClick={() => setAll(!all)}>
-          {all ? "Show fewer" : "Show all"}
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function LimitRestPills({ rest }: { rest: LimitRest }): React.ReactElement {
-  const pill = restPill(rest);
-  return (
     <>
-      <span className={cn("limit-note num", pill.tone)}>{pill.text}</span>
-      {rest.unreadable > 0 ? (
-        <span className="limit-note mute num">{rest.unreadable} not readable</span>
+      <div
+        className={
+          area.cards.some((c) => c.chatgpt !== null) ? "live-lrows live-lrows-wide" : "live-lrows"
+        }
+      >
+        {shown.map((card) => (
+          <LimitRow
+            key={card.key}
+            card={card}
+            nowMs={nowMs}
+            marks={area.marks}
+            open={open === card.key}
+            onToggle={() => setOpen(open === card.key ? null : card.key)}
+          />
+        ))}
+      </div>
+      {area.rest !== null ? (
+        <button type="button" className="live-more" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : restLink(area.rest)}
+        </button>
       ) : null}
     </>
   );
 }
 
-const BOARD_WINDOWS = [
-  ["fiveHour", "5h", "no 5-hour limit"],
-  ["weekly", "week", "no weekly limit"],
-] as const;
+// The words in a row's place of a percent, by state.
+const ROW_CAPTION: Partial<Record<LimitCard["state"], string>> = {
+  stale: "Key expired",
+  "not-connected": "Not connected",
+  unreadable: "Not readable right now",
+  "no-limits": "No usage limits reported",
+};
 
-function LimitBoardRow({ card, nowMs }: { card: LimitCard; nowMs: number }): React.ReactElement {
+// A ChatGPT row's words where its top window's are: no reading yet, or the
+// window's, with `Not readable now` after them for an Unreadable membership.
+function chatgptCaption(card: LimitCard, top: LimitWindowView | null, nowMs: number): string {
+  if (card.chatgpt?.noReading === true || top === null) return "No reading yet";
+  const words = resetWords(top, nowMs);
+  return card.chatgpt?.unreadable === true ? `${words} · ${CHATGPT_UNREADABLE_WORDS}` : words;
+}
+
+function LimitRow({
+  card,
+  nowMs,
+  marks,
+  open,
+  onToggle,
+}: {
+  card: LimitCard;
+  nowMs: number;
+  marks: boolean;
+  open: boolean;
+  onToggle: () => void;
+}): React.ReactElement {
   const stale = card.state === "stale";
-  const numbers = card.state === "readable" || stale;
+  const top = topWindow(card);
+  const caption =
+    card.chatgpt !== null
+      ? chatgptCaption(card, top, nowMs)
+      : (ROW_CAPTION[card.state] ?? (top !== null ? resetWords(top, nowMs) : ""));
   return (
-    <tr className={cn("limit-board-row", card.tone === "bad" && "hot")} data-state={card.state}>
-      <td className="limit-name-cell">
-        <span className="limit-board-name">
-          <b className="mname" title={card.organizationLabel}>
-            <OrganizationLabelParts label={card.organizationLabel} />
-          </b>
-          {card.accountLabel !== null ? (
-            <span className="limit-board-account" title={card.accountLabel}>
-              · {card.accountLabel}
-            </span>
-          ) : null}
-          {card.home ? (
-            <span className="limit-home" title="Home membership" aria-label="Home membership">
-              ⌂
-            </span>
-          ) : null}
-        </span>
-      </td>
-      {numbers ? (
-        <>
-          {BOARD_WINDOWS.map(([kind, short, none]) => {
-            const w = card.windows.find((x) => x.kind === kind);
-            return (
-              <td key={kind} className="limit-window-cell">
-                {w === undefined ? (
-                  <span className="limit-na">{none}</span>
-                ) : (
-                  <LimitWindowRow window={w} stale={stale} short={short} />
-                )}
-              </td>
-            );
-          })}
-          <td className="limit-reset-cell num">
-            {stale ? (
-              <LimitRowNote card={card} />
-            ) : (
-              (mostUsedReset(card, nowMs) ?? "no window open")
-            )}
-          </td>
-        </>
-      ) : (
-        <td colSpan={3} className="limit-span-cell">
-          <LimitRowNote card={card} />
-        </td>
-      )}
-    </tr>
+    <div className={cn("live-lr", open && "open")} data-state={card.state}>
+      <button type="button" className="live-lh" aria-expanded={open} onClick={onToggle}>
+        {/* Organization · Account while the rows span Accounts: two
+            Memberships of one Organization differ only there (#619). */}
+        <b className={cn("live-ln", marks && "marked")}>
+          {marks ? <ProviderMark provider={card.provider} /> : null}
+          <MembershipNameView
+            name={{ organization: card.organizationLabel, account: card.accountLabel }}
+          />
+        </b>
+        <Meter window={top} stale={stale} />
+        <span className="live-lcap">{caption}</span>
+        <b className="live-lp num">{pctText(card.state === "readable" || stale ? top : null)}</b>
+        <ChevronDown className="live-chev" aria-hidden />
+      </button>
+      {open ? (
+        <div className="live-ld">
+          <span>{accountLine(card)}</span>
+          {card.windows.map((w) => (
+            <div key={w.key} className="live-lw">
+              <span>{w.label}</span>
+              <Meter window={w} stale={stale} tick />
+              {/* An em dash for a window with nothing open (ADR-0165 §3). */}
+              <span className="num">{openedWords(w, nowMs)}</span>
+            </div>
+          ))}
+          {card.noFiveHour ? <span>This plan has no 5-hour limit.</span> : null}
+          <StateNote card={card} nowMs={nowMs} />
+        </div>
+      ) : null}
+    </div>
   );
 }
 
-// A board row's state note, with the link that mends it.
-function LimitRowNote({ card }: { card: LimitCard }): React.ReactElement | null {
+// An opened row's words for one window: its percent and reset, a passed
+// window's reset, or an em dash for one with nothing open.
+function openedWords(w: LimitWindowView, nowMs: number): string {
+  if (w.resetAgo != null) return capitalized(passedWords(w));
+  if (w.pct === null) return "—, no window open";
+  return [`${Math.round(w.pct)}% used`, resetPhrase(w, nowMs)].filter((x) => x !== null).join(", ");
+}
+
+// One Membership's name, in the head where rows say `Most used first`
+// (ADR-0171 §1): its Organization's label, then its plan word, one run of
+// text cut at its end.
+function SingleName({ card }: { card: LimitCard }): React.ReactElement {
+  return (
+    <span
+      className="live-cap live-lwho"
+      title={
+        card.plan === null ? card.organizationLabel : `${card.organizationLabel}, ${card.plan}`
+      }
+    >
+      <b>{card.organizationLabel}</b>
+      {card.plan !== null ? <span>{`, ${card.plan}`}</span> : null}
+    </span>
+  );
+}
+
+// One Membership: nothing to rank, so each window is a row drawn as its
+// stretch of time (ADR-0171 §2–§7), larger when it is the only one.
+function LimitSingle({
+  card,
+  nowMs,
+  display,
+}: {
+  card: LimitCard;
+  nowMs: number;
+  display: TimeDisplay;
+}): React.ReactElement {
+  const stale = card.state === "stale";
+  return (
+    <div className="live-lsingle" data-state={card.state}>
+      {card.windows.length > 0 ? (
+        <div className={cn("live-lt", card.windows.length === 1 && "live-lt-one")}>
+          {card.windows.map((w) => (
+            <WindowInTimeRow key={w.key} window={w} stale={stale} nowMs={nowMs} display={display} />
+          ))}
+        </div>
+      ) : null}
+      {card.noFiveHour ? <span className="live-note">This plan has no 5-hour limit.</span> : null}
+      <StateNote card={card} nowMs={nowMs} />
+    </div>
+  );
+}
+
+// A window as its stretch of time (ADR-0171 §3–§4): its title over its
+// percent, and a track from when it opened to its reset, the fill its percent
+// used, the tick the clock, marks by the hour, day or week, and both ends
+// named under it.
+function WindowInTimeRow({
+  window: w,
+  stale,
+  nowMs,
+  display,
+}: {
+  window: LimitWindowView;
+  stale: boolean;
+  nowMs: number;
+  display: TimeDisplay;
+}): React.ReactElement {
+  const time = windowInTime(w, nowMs, display);
+  return (
+    <div className="live-ltr">
+      <div className="live-ltl">
+        <span className="live-ltw">{w.label}</span>
+        <b className={cn("live-ltp num", w.pct === null && "idle")}>{pctText(w)}</b>
+      </div>
+      <div className="live-ltt">
+        <Meter window={w} stale={stale} tick>
+          {time.marks.map((at) => (
+            <s key={at} style={{ left: `${at * 100}%` }} aria-hidden />
+          ))}
+        </Meter>
+        <div className="live-lta num">
+          {time.start !== null ? <span>{time.start}</span> : null}
+          {/* A reset is the right end's, with or without a start. */}
+          <span className={w.pct !== null && w.resetAtMs !== null ? "reset" : undefined}>
+            {time.end}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// An opened row's first line: its Account and plan (ADR-0165 §3).
+function accountLine(card: LimitCard): string {
+  const parts = [card.account, card.plan].filter((x): x is string => x !== null);
+  const line = parts.join(", ");
+  if (!card.home) return line;
+  return line === "" ? "The Home membership." : `${line}. The Home membership.`;
+}
+
+// What mends a row with no fresh percent, in words, with its link.
+function StateNote({ card, nowMs }: { card: LimitCard; nowMs: number }): React.ReactElement | null {
+  if (card.chatgpt !== null) return <ChatgptNote card={card} />;
   switch (card.state) {
     case "readable":
       return null;
     case "no-limits":
-      return <span className="limit-note mute">no usage limits reported</span>;
-    case "stale":
-      return (
-        <span className="limit-row-note">
-          <span className="limit-note warn">key expired · last known</span>
-          <Link to={settingsConnectPath(card.accountKey)} className="limit-reconnect">
-            Reconnect
-          </Link>
-        </span>
-      );
-    case "not-connected":
-      return (
-        <span className="limit-row-note">
-          <span className="limit-note mute">not connected</span>
-          <Link to={settingsConnectPath(card.accountKey)} className="limit-reconnect">
-            Settings
-          </Link>
-        </span>
-      );
-    case "unreadable":
-      return <span className="limit-note mute">not readable now</span>;
-  }
-}
-
-const STATE_NOTE: Partial<Record<LimitCard["state"], string>> = {
-  "not-connected": "not connected",
-  unreadable: "not readable now",
-  stale: "key expired · last known",
-};
-
-// The one card's place while settings and the roster load: its eyebrow
-// alone, so no "nothing to read" flashes before they answer.
-function LimitsLoadingCard(): React.ReactElement {
-  return (
-    <div className="tile panel limit-card" data-state="loading">
-      <span className="eyebrow">Limits</span>
-    </div>
-  );
-}
-
-// One Membership with nothing to read: no head, or none the roster lists yet.
-function NoLimitsCard(): React.ReactElement {
-  return (
-    <div className="tile panel limit-card" data-state="none">
-      <span className="eyebrow">Limits</span>
-      <div className="inset dashed my-auto">
-        <p>
-          No limits read — connect an Account in <Link to="/settings">Settings</Link>.
-        </p>
-      </div>
-    </div>
-  );
-}
-
-export function LimitCardView({
-  card,
-  nowMs,
-  single = false,
-}: {
-  card: LimitCard;
-  nowMs: number;
-  // The Scope's one card: it wears the `Limits ·` eyebrow, since no board or
-  // sibling says what it is.
-  single?: boolean;
-}): React.ReactElement {
-  const stale = card.state === "stale";
-  const note = STATE_NOTE[card.state];
-  const sub = [card.accountLabel, card.plan].filter((x) => x !== null).join(" · ");
-  return (
-    <div
-      className={cn("tile panel limit-card", card.tone && `hot-${card.tone}`)}
-      data-state={card.state}
-    >
-      <div className="limit-card-head">
-        <span className="limit-card-name">
-          <span className="limit-card-title">
-            {single ? <span className="eyebrow limit-card-eyebrow">Limits · </span> : null}
-            <b className="mname" title={card.organizationLabel}>
-              <OrganizationLabelParts label={card.organizationLabel} />
-            </b>
-            {card.home ? (
-              <span className="limit-home" title="Home membership" aria-label="Home membership">
-                ⌂
-              </span>
-            ) : null}
-          </span>
-          {sub !== "" ? (
-            <span className="tile-sub limit-card-account" title={sub}>
-              {sub}
-            </span>
-          ) : null}
-          {note !== undefined ? (
-            <span className={cn("limit-note", stale ? "warn" : "mute")}>{note}</span>
-          ) : null}
-        </span>
-        {card.ringPct !== null ? (
-          <LimitRing pct={card.ringPct} tone={card.tone} stale={stale} />
-        ) : null}
-      </div>
-      {card.windows.map((w) => (
-        <LimitWindowRow key={w.kind} window={w} stale={stale} />
-      ))}
-      {card.noFiveHour ? (
-        <span className="limit-note mute limit-card-none">no 5-hour limit on this plan</span>
-      ) : null}
-      <LimitCardFoot card={card} nowMs={nowMs} />
-    </div>
-  );
-}
-
-function LimitWindowRow({
-  window: w,
-  stale,
-  short,
-}: {
-  window: LimitWindowView;
-  stale: boolean;
-  // The board's short label ("5h", "week"); a card spells the window out.
-  short?: string;
-}): React.ReactElement {
-  const pct = w.pct === null ? null : Math.round(w.pct);
-  return (
-    <div
-      className={cn(
-        "limit-row",
-        short === undefined ? "limit-card-row" : "limit-board-window",
-        w.pct === null && "idle",
-      )}
-    >
-      <label title={`${w.label} limit used`}>{short ?? w.label}</label>
-      <span
-        className="limit-meter"
-        role="meter"
-        aria-valuenow={pct ?? 0}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label={`${w.label} limit used`}
-        aria-valuetext={pct === null ? "no window open" : `${pct}%`}
-      >
-        {pct === null ? null : (
-          <i
-            data-tone={stale ? "stale" : (usageTone(pct) ?? undefined)}
-            style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-          />
-        )}
-      </span>
-      <b className="num">{pct === null ? "—" : `${pct}%`}</b>
-    </div>
-  );
-}
-
-function LimitCardFoot({ card, nowMs }: { card: LimitCard; nowMs: number }): React.ReactElement {
-  switch (card.state) {
-    case "readable":
-      return <span className="limit-card-foot num">{card.resets ?? "No limit window open"}</span>;
-    case "no-limits":
-      return <span className="limit-card-foot">No usage limits reported.</span>;
+      return <span className="live-note">No usage limits reported.</span>;
     case "stale": {
       const read = lastReadText(card.lastReadAtMs, nowMs);
       return (
-        <span className="limit-card-foot warn num">
-          Key expired{read !== null ? ` · ${read}` : ""} ·{" "}
-          <Link to={settingsConnectPath(card.accountKey)} className="limit-reconnect">
+        <span className="live-note">
+          Key expired.{read !== null ? ` ${read}.` : ""}{" "}
+          <Link to={settingsConnectPath(card.accountKey)} className="live-link">
             Reconnect
           </Link>
         </span>
@@ -333,56 +360,116 @@ function LimitCardFoot({ card, nowMs }: { card: LimitCard; nowMs: number }): Rea
     }
     case "not-connected":
       return (
-        <span className="limit-card-foot">
-          Connect this Account to read its limits.{" "}
-          <Link to={settingsConnectPath(card.accountKey)} className="limit-reconnect">
-            Settings
+        <span className="live-note">
+          Not connected.{" "}
+          <Link to={settingsConnectPath(card.accountKey)} className="live-link">
+            Connect
           </Link>
         </span>
       );
     case "unreadable":
-      return <span className="limit-card-foot">Its limits can’t be read right now.</span>;
+      return <span className="live-note">Not readable right now.</span>;
   }
 }
 
-// The card's ring: the most used window's percent (44px, r=17).
-const R = 17;
-const C = 2 * Math.PI * R;
-export function LimitRing({
-  pct,
-  tone,
+function pctText(w: LimitWindowView | null): string {
+  return w === null || w.pct === null ? "—" : `${Math.round(w.pct)}%`;
+}
+
+// A meter: the percent's fill, amber or red past the shared thresholds,
+// greyed when stale; `tick` marks how far through the window the clock is;
+// `children` are a track's marks (ADR-0171 §3).
+function Meter({
+  window: w,
   stale,
+  tick = false,
+  children,
 }: {
-  pct: number;
-  tone: "bad" | "warn" | null;
+  window: LimitWindowView | null;
   stale: boolean;
+  tick?: boolean;
+  children?: React.ReactNode;
 }): React.ReactElement {
-  const frac = Math.max(0, Math.min(1, pct / 100));
-  const rounded = Math.round(pct);
+  const pct = w?.pct === null || w === null ? null : Math.round(w.pct);
   return (
-    <svg
-      className="limit-ring"
-      viewBox="0 0 44 44"
-      width="44"
-      height="44"
-      role="img"
-      aria-label={`Most used limit: ${rounded}%`}
-      data-tone={stale ? "stale" : (tone ?? undefined)}
+    <span
+      className="live-meter"
+      role="meter"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct ?? 0}
+      aria-label={w !== null ? `${w.label} limit used` : "No reading"}
+      aria-valuetext={pct === null ? "no window open" : `${pct}%`}
     >
-      <circle className="limit-ring-track" cx="22" cy="22" r={R} />
-      {frac > 0 ? (
-        <circle
-          className="limit-ring-fill"
-          cx="22"
-          cy="22"
-          r={R}
-          strokeDasharray={`${(frac * C).toFixed(2)} ${C.toFixed(2)}`}
-          transform="rotate(-90 22 22)"
+      {pct === null ? null : (
+        <i
+          data-tone={stale ? "stale" : (usageTone(pct) ?? undefined)}
+          style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
         />
+      )}
+      {tick && pct !== null && w?.through != null ? (
+        <u style={{ left: `${w.through * 100}%` }} aria-hidden />
       ) : null}
-      <text x="22" y="25.5" textAnchor="middle" className="limit-ring-label">
-        {rounded}%
-      </text>
-    </svg>
+      {children}
+    </span>
   );
+}
+
+// What an opened ChatGPT row explains (ADR-0168 §4): the row never says a
+// lost login, since its figure is still a real reading, so the opened row
+// does, with Settings' link; then why a window or the workspace reads
+// nothing new.
+function ChatgptNote({ card }: { card: LimitCard }): React.ReactElement | null {
+  const info = card.chatgpt;
+  if (info === null) return null;
+  const notes: React.ReactNode[] = [];
+  const settings = (
+    <Link to={`/settings#${SETTINGS_ACCOUNTS_ANCHOR}`} className="live-link">
+      Open Settings
+    </Link>
+  );
+  const last = info.noReading ? "" : ", so these are its last readings from Codex's logs";
+  if (info.account === "signed-out") {
+    notes.push(
+      <span className="live-note" key="login">
+        Codex is signed out on this machine{last}. Run <code>{CODEX_LOGIN_COMMAND}</code> in a
+        terminal. {settings}
+      </span>,
+    );
+  } else if (info.account === "no-codex") {
+    notes.push(
+      <span className="live-note" key="login">
+        There is no Codex on this machine to read limits with{last}. {settings}
+      </span>,
+    );
+  } else if (info.account === "too-old") {
+    notes.push(
+      <span className="live-note" key="login">
+        Codex on this machine is too old to read limits{last}. {settings}
+      </span>,
+    );
+  }
+  if (info.unreadable) {
+    notes.push(
+      <span className="live-note" key="unreadable">
+        No Codex home on this machine has this workspace selected, so only Codex&apos;s logs report
+        it.
+      </span>,
+    );
+  }
+  if (info.noReading) {
+    notes.push(
+      <span className="live-note" key="none">
+        Nothing has been read of it yet. The next Codex session on any machine brings a reading.
+      </span>,
+    );
+  } else if (card.windows.length > 0 && card.windows.every((w) => w.resetAgo != null)) {
+    notes.push(
+      <span className="live-note" key="passed">
+        Nothing has been read since these windows reset. The next Codex session on any machine
+        brings a new reading.
+      </span>,
+    );
+  }
+  return notes.length === 0 ? null : <>{notes}</>;
 }

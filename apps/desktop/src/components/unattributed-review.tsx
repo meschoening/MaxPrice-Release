@@ -12,6 +12,7 @@ import {
 import { cn } from "@/lib/utils";
 import { MembershipChooser } from "./membership-chooser";
 import { SessionTag } from "./session-attribution";
+import { StateLine, StateNone, TryAgain } from "./state-lines";
 
 // Settings › Unattributed usage's markup (#620 item 4, #639; the owner-less
 // review page's, #312, moved): a bar with the selection's actions and the
@@ -80,8 +81,10 @@ export interface UnattributedReviewContentProps {
   // A write is in flight: Assign waits for it.
   pending?: boolean;
   emptyMessage?: string;
-  // The query's error: with nothing to show, the danger inset.
+  // The query's error: with nothing to show, the trouble line (ADR-0166 §10),
+  // whose Try again is `onRetry`.
   error?: Error | null;
+  onRetry?: () => void;
   onSearch: (search: string) => void;
   onOpenChange: (open: ReadonlySet<string>) => void;
   onSelectionChange: (selected: ReadonlySet<string>) => void;
@@ -106,6 +109,7 @@ export function UnattributedReviewContent({
   pending = false,
   emptyMessage,
   error,
+  onRetry,
   onSearch,
   onOpenChange,
   onSelectionChange,
@@ -164,12 +168,16 @@ export function UnattributedReviewContent({
       <div className="unattributed-list thin-scroll">
         {groups.length === 0 ? (
           error ? (
-            <div className="inset danger m-3" role="alert">
-              <p className="lead">Could not load sessions</p>
-              <p className="num break-words">{error.message}</p>
+            <div className="px-4">
+              <StateLine
+                tone="bad"
+                title="Could not load sessions"
+                reason={<span className="num break-words">{error.message}</span>}
+                action={onRetry === undefined ? undefined : <TryAgain onClick={onRetry} />}
+              />
             </div>
           ) : (
-            <p className="empty-msg">{empty}</p>
+            <StateNone>{empty}</StateNone>
           )
         ) : (
           groups.map((group) => (

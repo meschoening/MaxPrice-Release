@@ -3,12 +3,15 @@ import {
   homeFirst,
   type OrganizationEntry,
   type OrganizationsResponse,
+  PROVIDER_NAMES,
+  providerOf,
+  rosterHomeOf,
   seenOnText,
 } from "@maxprice/shared";
 import { terminalText } from "@maxprice/usage-core/terminal-text";
 import { shortId } from "../names";
 import type { Style } from "./style";
-import { type Column, NAME_MIN, type Output, renderTable } from "./table";
+import { type Column, NAME_MIN, type Output, renderTable, withProviderColumn } from "./table";
 
 // `maxprice org list` as #445's Variant A table (ADR-0122 §6), and how every
 // `org` line names an Organization. Pure: the command reads the roster.
@@ -43,6 +46,7 @@ type Tracking = "Home" | "Tracked" | "Excluded";
 
 type Row = {
   label: string;
+  provider: string;
   id: string;
   tracking: Tracking;
   currentLogin: boolean;
@@ -71,18 +75,28 @@ const COLUMNS: readonly Column<Row>[] = [
   },
 ];
 
+// Whether `entry` is its Provider's Home membership's Organization.
+export function isHomeOrganization(
+  entry: OrganizationEntry,
+  roster: OrganizationsResponse,
+): boolean {
+  return entry.uuid === rosterHomeOf(roster, providerOf(entry));
+}
+
 export function renderOrganizations(roster: OrganizationsResponse, out: Output): string {
   if (roster.organizations.length === 0) return `${EMPTY_ROSTER}\n`;
   const labels = displayOrganizationLabels(roster.organizations);
   const rows = homeFirst(roster.organizations, roster.home).map(
     (entry): Row => ({
       label: labels.get(entry.uuid) ?? entry.label,
+      provider: PROVIDER_NAMES[providerOf(entry)],
       id: shortId(entry.uuid),
-      tracking: entry.uuid === roster.home ? "Home" : entry.tracked ? "Tracked" : "Excluded",
+      tracking: isHomeOrganization(entry, roster) ? "Home" : entry.tracked ? "Tracked" : "Excluded",
       currentLogin: entry.currentLogin,
       seenOn: seenOnText(entry.seenOn),
       reingesting: entry.reingesting,
     }),
   );
-  return renderTable({ title: "Organizations", columns: COLUMNS, rows }, out);
+  const columns = withProviderColumn(COLUMNS, roster.organizations);
+  return renderTable({ title: "Organizations", columns, rows }, out);
 }

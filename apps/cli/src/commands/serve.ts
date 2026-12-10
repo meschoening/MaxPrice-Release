@@ -1,7 +1,9 @@
 import { chmodSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import {
+  PROVIDERS,
   isAccountUuid,
   type AccountsSeed,
+  type HomeMembership,
   type PendingFold,
   type Settings,
   type UsageKeyset,
@@ -16,6 +18,7 @@ import {
   WINDOW_MS,
 } from "@maxprice/usage-core/relaunch-ledger";
 import { startUpdateChecks } from "@maxprice/usage-core/update-check";
+import { CODEX_SEARCH } from "../codex-search";
 import { desktopHubUrl, doubleJoinWarning } from "../double-join";
 import { displayHubUrl } from "../hub-url";
 import { CliError, EXIT } from "../exit";
@@ -43,6 +46,7 @@ import {
   joinedHubUrl,
   saveAccountFolds,
   saveAccountsSeed,
+  saveCodexHomeSeed,
   saveHomeSeed,
 } from "../settings";
 import { PRODUCT } from "../update-channel";
@@ -182,6 +186,26 @@ function saveSeed(env: Env, uuid: string): void {
       const message = error instanceof Error ? error.message : String(error);
       console.error(
         `[serve] cannot save the Home seed: ${message}; the next boot chooses it again`,
+      );
+    },
+  );
+}
+
+// #826: ChatGPT's Home membership the sidecar picked (ADR-0153 §5), saved as
+// the Home seed is.
+function saveCodexHome(env: Env, home: HomeMembership): void {
+  const path = settingsPath(dataDir(env));
+  void saveCodexHomeSeed(env, home).then(
+    (outcome) =>
+      console.error(
+        outcome === "saved"
+          ? `[serve] saved the ChatGPT Home membership to ${path}`
+          : "[serve] settings.json already names a ChatGPT Home membership; the pick is not saved",
+      ),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(
+        `[serve] cannot save the ChatGPT Home membership: ${message}; the next boot picks it again`,
       );
     },
   );
@@ -371,9 +395,17 @@ export async function serve(env: Env = process.env, deps: ServeDeps = {}): Promi
     // in fallback and relays them through its Hub (§5).
     gateways: gatewaysOf(secrets),
     onHomeSeeded: (uuid) => saveSeed(env, uuid),
+    onCodexHomeSeeded: (home) => saveCodexHome(env, home),
     onAccountsSeeded: (seed) => saveAccounts(env, seed),
     onAccountsFolded: (folds) => saveFolds(env, folds),
     onLegacyResolved: (uuid) => moveLegacyKey(env, uuid),
+    // The Headless client can show both Providers (ADR-0155's amendment of
+    // 2026-11-29): settings.json's Tracked providers decide, ChatGPT only once
+    // the user opts in (ADR-0153 §2).
+    providers: [...PROVIDERS],
+    // #830 (ADR-0152 §5): this client reads each Codex home's ChatGPT limits
+    // through Codex's own app-server while ChatGPT is tracked.
+    codexAppServer: CODEX_SEARCH === undefined ? {} : { search: CODEX_SEARCH },
   });
 
   try {

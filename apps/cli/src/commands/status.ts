@@ -1,11 +1,15 @@
 import {
   ACCOUNTS_PATH,
+  ANTHROPIC_PROVIDER,
   accountsResponseSchema,
+  DEFAULT_SETTINGS,
+  DEFAULT_TRACKED_PROVIDERS,
   localGatewaysResponseSchema,
   ORGANIZATIONS_PATH,
   organizationsResponseSchema,
   type Settings,
   SIDECAR_GATEWAYS_PATH,
+  type TimeDisplay,
   trackedAccountSet,
   USAGE_KEYS_PATH,
   usageKeysResponseSchema,
@@ -18,7 +22,7 @@ import { CliError, EXIT } from "../exit";
 import { displayHubUrl } from "../hub-url";
 import type { Io, Parsed } from "../main";
 import { dataDir, displayPath, type Env, secretsPath, socketPath } from "../paths";
-import { type Read, renderStatus, type StatusInput } from "../render/status";
+import { type Read, renderStatus, type Roster, type StatusInput } from "../render/status";
 import { colorEnabled, style } from "../render/style";
 import { type SecretsHealth, secretsHealth, sessionKeyCount } from "../secrets";
 import { readSettings, settingsHealth } from "../settings";
@@ -99,7 +103,7 @@ function tracksSeveralAccounts(env: Env): boolean {
 // only where its lines need it, so a one-Account install with one key and no
 // Gateway asks what it asked before: the keys' connections while the file
 // holds two or more keys or the unfiled one; the Accounts, once the scan is
-// done, where two or more are tracked or keyed; the Gateways while the file
+// done, where two or more are tracked or keyed or name the ChatGPT lines; the Gateways while the file
 // holds one.
 async function readExtras(
   daemon: Daemon,
@@ -113,8 +117,11 @@ async function readExtras(
   const roster = ready
     ? await readOr(daemon, ORGANIZATIONS_PATH, organizationsResponseSchema, timeoutMs)
     : null;
+  // …or while the ChatGPT lines span two or more Accounts, each then named
+  // by the email its daemon read (#801, ADR-0169 §5).
+  const chatgptAccounts = new Set((daemon.status.chatgpt ?? []).map((m) => m.accountUuid)).size;
   const accounts =
-    ready && (keyCount >= 2 || tracksSeveralAccounts(env))
+    ready && (keyCount >= 2 || tracksSeveralAccounts(env) || chatgptAccounts >= 2)
       ? await readOr(daemon, ACCOUNTS_PATH, accountsResponseSchema, timeoutMs)
       : null;
   const keys =
@@ -128,18 +135,42 @@ async function readExtras(
   return { roster, accounts, keys, gateways };
 }
 
-// The Hub this client's settings.json names, with its URL safe to show
-// (`displayHubUrl`), as in the serve log. A file that cannot be read names
-// none here; its Settings line says why.
-function settingsHub(env: Env): StatusInput["hub"] {
-  let settings: Settings;
+// This client's settings.json, or null when it cannot be read: its Settings
+// line says why.
+function readableSettings(env: Env): Settings | null {
   try {
-    settings = readSettings(env);
+    return readSettings(env);
   } catch {
     return null;
   }
-  const url = displayHubUrl(settings.hubUrl);
-  return url === null ? null : { url, autoHeal: settings.hubAutoHeal };
+}
+
+// The Hub settings.json names, with its URL safe to show (`displayHubUrl`),
+// as in the serve log; none from a file that cannot be read.
+function settingsHub(settings: Settings | null): StatusInput["hub"] {
+  const url = settings === null ? null : displayHubUrl(settings.hubUrl);
+  return url === null ? null : { url, autoHeal: settings!.hubAutoHeal };
+}
+
+// Whether Claude is a Tracked provider (#849): the daemon's own answer, the
+// roster's `providers` (absent while Anthropic alone is tracked), once the
+// roster is read; before that, while the daemon scans or when the roster
+// cannot be read, settings.json's, which the daemon boots from. A file that
+// cannot be read tracks Claude, as the schema's default does, and its
+// Settings line says why.
+function claudeTracked(roster: Roster, settings: Settings | null): boolean {
+  const providers =
+    roster !== null && !("unavailable" in roster)
+      ? (roster.providers ?? DEFAULT_TRACKED_PROVIDERS)
+      : (settings?.trackedProviders ?? DEFAULT_TRACKED_PROVIDERS);
+  return providers.includes(ANTHROPIC_PROVIDER);
+}
+
+// How `status` words a reset (#829's ChatGPT lines): the zone and clock
+// settings.json names, or the defaults from a file that cannot be read.
+function settingsDisplay(settings: Settings | null): TimeDisplay {
+  const { timezone, timeFormat } = settings ?? DEFAULT_SETTINGS;
+  return { tz: timezone, timeFormat };
 }
 
 export async function status(
@@ -158,6 +189,7 @@ export async function status(
   const secrets = secretsHealth(env);
   const extras = await readExtras(daemon, env, secrets, rosterTimeoutMs);
   const dir = dataDir(env);
+  const settings = readableSettings(env);
   io.stdout.write(
     renderStatus({
       status: daemon.status,
@@ -165,10 +197,12 @@ export async function status(
       ...extras,
       update: readUpdateCheck(dataDir(env)),
       settings: settingsHealth(env),
-      hub: settingsHub(env),
+      hub: settingsHub(settings),
       secrets,
       secretsPath: displayPath(secretsPath(dir), env),
       desktopHubUrl: desktopHubUrl(env),
+      display: settingsDisplay(settings),
+      claudeTracked: claudeTracked(extras.roster, settings),
       now: now(),
       style: style(colorEnabled(io.stdout, env)),
     }),

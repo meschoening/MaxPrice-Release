@@ -18,9 +18,15 @@ export type ContributionEligibility = {
   barred: ReadonlySet<string>;
 };
 
-// A pair's key in `ContributionEligibility.barred`.
+// A pair's key in `ContributionEligibility.barred`, its Provider part of it
+// when it has one (ADR-0155 §13): a pending forget of a Codex thread bars no
+// Claude row, and a Claude pair's key is what it always was.
 export function barredPairKey(pair: ForgetSessionRef): string {
-  return JSON.stringify([pair.projectSlug, pair.sessionId]);
+  return JSON.stringify(
+    pair.provider === undefined
+      ? [pair.projectSlug, pair.sessionId]
+      : [pair.projectSlug, pair.sessionId, pair.provider],
+  );
 }
 
 // fleet.ts's eligibility: open once ingestion has settled and the forget

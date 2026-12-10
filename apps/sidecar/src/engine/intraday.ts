@@ -1,6 +1,7 @@
 import type { BucketRow, CostMode, IntradayResponse, Span } from "@maxprice/shared";
 import {
   computeCostBreakdownInto,
+  pricedAsOf,
   DAY_MS,
   emptyCostBreakdown,
   MAX_INTRADAY_BUCKETS,
@@ -272,7 +273,7 @@ function assembleWindows(
 
     // `computeCostBreakdownInto` runs EXACTLY once per kept event, then folds into
     // whichever windows the classifier picked — never once per (event × window/slug).
-    computeCostBreakdownInto(cost, event.model, event, mode, event.costUSD);
+    computeCostBreakdownInto(cost, event.model, event, mode, event.costUSD, pricedAsOf(event));
 
     if (currentIdx !== null) {
       const rollup = ensureRollup(current, currentIdx);

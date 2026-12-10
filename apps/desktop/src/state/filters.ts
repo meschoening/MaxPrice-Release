@@ -11,24 +11,43 @@ import { groupByAxisSchema, normalizeAxes, type GroupByAxis } from "@/lib/group-
 export type { GroupByAxis, Span };
 
 export type Metric = "cost" | "tokens";
-export type ChartStyle = "bars" | "cumulative" | "trend";
+// Cumulative is the default Chart style and Bars the alternative; Trend is gone
+// (ADR-0165 §4).
+export type ChartStyle = "cumulative" | "bars";
+// The Today tile's lower half (ADR-0165 §2): one split of the day, chosen on
+// the tile. The Providers half shows while the Scope spans both Providers
+// (#801, ADR-0168 §6).
+export type TodayHalf = "tokens" | "accounts" | "machines" | "models" | "providers";
+// The tab of Live's one list (ADR-0165 §5).
+export type ListTab = "sessions" | "projects" | "models";
 
-const dateRangePresetSchema = z.enum(["24h", "week", "30d", "90d", "all"]);
+const dateRangePresetSchema = z.enum(["today", "week", "30d", "90d", "all"]);
 const metricSchema = z.enum(["cost", "tokens"]);
-const chartStyleSchema = z.enum(["bars", "cumulative", "trend"]);
+const chartStyleSchema = z.enum(["cumulative", "bars"]);
+const todayHalfSchema = z.enum(["tokens", "accounts", "machines", "models", "providers"]);
+const listTabSchema = z.enum(["sessions", "projects", "models"]);
 
 // Mute (ADR-0042) — the chart-local, per-axis legend-visibility sets. Values
 // are the compose step's stable per-axis keys (model family / project slug or
 // the Other sentinel / target machineId / token band); stale values (a purged
 // machine, a renamed family) are inert — they simply never match a series.
+// The Provider set (#801) defaults to none, so a v17 payload saved before the
+// provider axis existed hydrates as it was.
 const mutedSchema = z.object({
   machine: z.array(z.string()),
+  provider: z.array(z.string()).default([]),
   model: z.array(z.string()),
   project: z.array(z.string()),
   tokenType: z.array(z.string()),
 });
 export type MutedState = z.infer<typeof mutedSchema>;
-export const EMPTY_MUTED: MutedState = { machine: [], model: [], project: [], tokenType: [] };
+export const EMPTY_MUTED: MutedState = {
+  machine: [],
+  provider: [],
+  model: [],
+  project: [],
+  tokenType: [],
+};
 
 // Shape that gets persisted to localStorage. Methods are intentionally excluded
 // — Zustand re-attaches them from the store factory on hydrate.
@@ -46,6 +65,10 @@ const persistedFiltersSchema = z.object({
   logScale: z.boolean(),
   // Mute — the per-axis legend-visibility sets (ADR-0042).
   muted: mutedSchema,
+  // The Today tile's lower half and the list's tab (ADR-0165 §2, §5),
+  // remembered on the machine beside the chart's controls.
+  todayHalf: todayHalfSchema,
+  listTab: listTabSchema,
 });
 
 export type FiltersState = {
@@ -60,6 +83,8 @@ export type FiltersState = {
   chartStyle: ChartStyle;
   logScale: boolean;
   muted: MutedState;
+  todayHalf: TodayHalf;
+  listTab: ListTab;
   setDateRange: (v: DateRangePreset) => void;
   setProjects: (v: string[]) => void;
   setModels: (v: string[]) => void;
@@ -71,6 +96,8 @@ export type FiltersState = {
   setChartStyle: (v: ChartStyle) => void;
   setLogScale: (v: boolean) => void;
   toggleMute: (axis: GroupByAxis, value: string) => void;
+  setTodayHalf: (v: TodayHalf) => void;
+  setListTab: (v: ListTab) => void;
 };
 
 export const useFilters = create<FiltersState>()(
@@ -84,9 +111,11 @@ export const useFilters = create<FiltersState>()(
       groupByAxes: ["model"],
       span: "week",
       ghostOverlay: true,
-      chartStyle: "bars",
+      chartStyle: "cumulative",
       logScale: false,
       muted: EMPTY_MUTED,
+      todayHalf: "tokens",
+      listTab: "sessions",
       setDateRange: (v) => set({ dateRange: v }),
       setProjects: (v) => set({ projects: v }),
       setModels: (v) => set({ models: v }),
@@ -97,6 +126,8 @@ export const useFilters = create<FiltersState>()(
       setGhostOverlay: (v) => set({ ghostOverlay: v }),
       setChartStyle: (v) => set({ chartStyle: v }),
       setLogScale: (v) => set({ logScale: v }),
+      setTodayHalf: (v) => set({ todayHalf: v }),
+      setListTab: (v) => set({ listTab: v }),
       // Mute (ADR-0042): flip one value in one axis's muted set. Sets for
       // axes outside the current group-by selection are kept as-is — muting
       // is dormant, not cleared, while its axis is off.
@@ -113,7 +144,7 @@ export const useFilters = create<FiltersState>()(
     {
       name: "maxprice.filters",
       storage: createJSONStorage(() => localStorage),
-      version: 15,
+      version: 17,
       // Merge runs on every hydration (regardless of version match), so all
       // validation lives here. Same-version corrupt payloads, unknown enum
       // values, missing fields, and migrate→undefined all reach this point.
@@ -140,17 +171,20 @@ export const useFilters = create<FiltersState>()(
       // (ADR-0083). v14 → v15 rewrites the retired `block` span to `today`,
       // the nearest frame to a 5-hour window, and keeps everything else
       // (ADR-0142 §6): left alone, `block` would fail the schema and `merge`
-      // would drop every filter with it.
+      // would drop every filter with it. v15 → v16 opens a saved `trend` on
+      // `cumulative` and adds the Today tile's half and the list's tab at
+      // their defaults (ADR-0165). v16 → v17 opens a saved `24h` Date range
+      // on `today` (ADR-0159 §6).
       migrate: (state, version) => {
-        if (version === 15) return state;
-        if (version === 12 || version === 13 || version === 14) {
+        if (version === 17) return state;
+        if (version >= 12 && version <= 16) {
           if (!state || typeof state !== "object") return undefined;
           const next = { ...(state as Record<string, unknown>) };
           // v12 → v13 (ADR-0061): worktrees fold into their project, so a
           // persisted worktree slug maps to the project that now owns it and
           // duplicates collapse. Left alone it would still filter correctly —
           // the sidecar matches it exactly — but it would select nothing the
-          // menu can show as selected, so the rail would look unfiltered while
+          // menu can show as selected, so Filters would look unfiltered while
           // the data was not.
           if (version <= 13 && Array.isArray(next.projects)) {
             next.projects = [
@@ -164,7 +198,13 @@ export const useFilters = create<FiltersState>()(
           if (next.span === "7d") next.span = "week";
           if (next.dateRange === "7d") next.dateRange = "week";
           // v14 → v15 (ADR-0142 §6): the Block span is gone.
-          if (next.span === "block") next.span = "today";
+          if (version <= 14 && next.span === "block") next.span = "today";
+          // v15 → v16 (ADR-0165 §4): Trend is gone.
+          if (next.chartStyle === "trend") next.chartStyle = "cumulative";
+          next.todayHalf ??= "tokens";
+          next.listTab ??= "sessions";
+          // v16 → v17 (ADR-0159 §6): `today` replaces `24h`.
+          if (next.dateRange === "24h") next.dateRange = "today";
           return next;
         }
         return undefined;

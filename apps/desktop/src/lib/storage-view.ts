@@ -120,13 +120,14 @@ export function placeNotePopover(
   return { left: Math.max(POP_EDGE, left), top: Math.max(POP_EDGE, top) };
 }
 
-// The typed-confirm token: THIS machine's own directory name.
+// The name Forget's confirm gives this machine: THIS machine's own directory
+// name.
 //
 // Deliberately not `machineName()` from `@maxprice/shared` — that resolves the
-// `mergedInto` alias chain, and a merged machine would offer its TARGET's name
-// as the token. The forget route scopes on `row.machineId === x-maxprice-machine`
-// byte-equal and never alias-resolves (T4/ADR-0063), so the word you type has
-// to name the id whose rows actually go. Falls back to the same
+// `mergedInto` alias chain, and a merged machine would show its TARGET's name.
+// The forget route scopes on `row.machineId === x-maxprice-machine` byte-equal
+// and never alias-resolves (T4/ADR-0063), so the name shown has to be the id
+// whose rows actually go. Falls back to the same
 // `machine-<prefix>` shape the hub registers under when the directory has no
 // entry for us yet.
 export function selfMachineLabel(selfId: string, machines: HubMachine[]): string {
@@ -158,19 +159,6 @@ export function forgetMembershipLabels(
         : (accountLabels.get(m.accountKey) ?? accountLabel(m.accountKey, null));
     return `${organization} · ${account}`;
   });
-}
-
-// Guard 4 — the LAST gate before ADR-0063's irreversible, fleet-wide delete.
-// Extracted from `ForgetConfirm` for exactly the `table-tree.ts` reason: this
-// repo has no component-test rig, so a rule living inside a dialog is a rule
-// nothing can pin. Pure, so the test file beside `selfMachineLabel` can.
-//
-// Case-sensitive (the token names an id, not a word), whitespace trimmed (a
-// name copied from the machines list carries a trailing space more often than
-// not). A `null` machine means the directory has not answered yet — nothing to
-// type against, so nothing can arm.
-export function isForgetArmed(typed: string, machine: string | null): boolean {
-  return machine !== null && typed.trim() === machine;
 }
 
 // ── The Local archive's left edge (issue #139) ────────────────────────────
@@ -344,6 +332,7 @@ export const STORAGE_COPY = {
     // (`forgetMembershipLabels`): the shared words (`ACCOUNT_NOT_KNOWN`).
     accountNotKnown: ACCOUNT_NOT_KNOWN,
     confirmCta: "Forget history",
+    confirmArmed: "Click again to forget",
     confirmCancel: "Cancel",
   },
 } as const;

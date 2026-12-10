@@ -13,10 +13,10 @@ import { useMachines } from "./use-machines";
 
 // ADR-0041 (M6) — the machine-axis gate hook, the ONE place the "replica on AND
 // hub configured" rule is evaluated for the renderer's three machine surfaces
-// (rail popover / group-by axis / list+detail attribution). Setting-gated,
-// never data-presence-gated; persisted machine state is KEPT while gated off —
-// effectiveAxes/machineParams simply drop machine from the EFFECTIVE selection
-// without ever writing the filters store.
+// (Filters' Machines list / group-by axis / list+detail attribution).
+// Setting-gated, never data-presence-gated; persisted machine state is KEPT
+// while gated off — effectiveAxes/machineParams simply drop machine from the
+// EFFECTIVE selection without ever writing the filters store.
 export type MachineAxis = {
   enabled: boolean;
   self: string | null;

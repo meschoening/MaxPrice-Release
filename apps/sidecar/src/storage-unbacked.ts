@@ -39,7 +39,7 @@ import { identityFromPath } from "./identity";
 // produced the set it is guarding, not for an unrelated earlier one.
 
 // The guard reasons, exactly as #126 locked them on the wire. Guard 4 (the
-// typed confirm) is deliberately absent: it is a UI gate fed by `unbackedRows`
+// confirm's second click) is deliberately absent: it is a UI gate fed by `unbackedRows`
 // + `sampleSessions`, never a `block`.
 export type UnbackedBlockReason = "scan-incomplete" | "roots-missing" | "ratio-tripwire";
 
@@ -116,7 +116,7 @@ export type UnbackedClassification = {
 export const UNBACKED_RATIO_LIMIT = 0.5;
 
 // How many sessions the wire carries as evidence. Enough for a human to see
-// whether the list looks like their own history; the typed confirm states the
+// whether the list looks like their own history; the confirm states the
 // full count beside it.
 export const UNBACKED_SAMPLE_LIMIT = 5;
 

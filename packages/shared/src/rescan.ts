@@ -5,7 +5,7 @@ import { z } from "zod";
 // report): it re-walks every JSONL under the watched roots into the event
 // store — a full scan, not the watcher's incremental tail-read — then reports
 // how many rows that walk changed. The renderer triggers it from
-// ⇧R / the topbar refresh pill and, on the response, invalidates every report
+// ⇧R / Connections' Refresh and, on the response, invalidates every report
 // family itself, because a manual rescan emits no SSE.
 export const RESCAN_PATH = "/api/rescan";
 

@@ -1,7 +1,14 @@
 import { mkdirSync } from "node:fs";
 import { appendFile, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
-import { usageSampleSchema, type UsageSample } from "@maxprice/shared";
+import {
+  historySampleSchema,
+  chatgptMembershipKey,
+  isChatgptSample,
+  type ChatgptUsageSample,
+  type HistorySample,
+  type UsageSample,
+} from "@maxprice/shared";
 
 // The usage history (ADR-0024): an append-only JSONL on disk loaded into a
 // sorted-by-capturedAt array in memory. The array is kept sorted UNCONDITIONALLY
@@ -74,6 +81,16 @@ import { usageSampleSchema, type UsageSample } from "@maxprice/shared";
 // only its own sample. Readers (readHistoryLine) keep the whole sample a line
 // written before this fix holds after a fragment.
 //
+// TWO PROVIDERS (ADR-0155 §6, §8): the file keeps ChatGPT lines beside
+// Claude's, each in its own shape (`historySampleSchema`). Everything above is
+// Claude's: a ChatGPT line is keyed by (Account, Organization, capturedAt),
+// both stamps required, so it is admitted by its exact key alone, never covers
+// or is covered by another line, and a stamp leaves it verbatim. Every read
+// a limit surface makes (latest(), all(), their scopes) answers Claude's
+// samples alone, so a ChatGPT line is kept and carried but never shown by
+// them. history() and historyLatest() read both: what the Hub's sample
+// endpoints, the push-up and the sample exchange carry.
+//
 // ACCEPTED UNBOUNDED GROWTH (ADR-0024 "In-memory growth is unbounded"): the
 // in-memory `samples` array and usage-history.jsonl grow append-only forever
 // (~525k samples ≈ ~80 MB per year at 1 sample/min on an always-on hub).
@@ -115,7 +132,7 @@ export type SampleStore = {
   loadHistory: () => Promise<void>;
   // Admits the sample by the identity rules above; when it changed the store,
   // its line is appended to disk through the ordered write chain.
-  append: (sample: UsageSample) => void;
+  append: (sample: HistorySample) => void;
   // Two-way-sync entry point (ADR-0035): admit externally-captured samples
   // (hub backfill / live stream) by the identity rules above — the key is
   // (accountUuid, organizationUuid, capturedAt), see GLOSSARY.md [[Usage
@@ -126,17 +143,17 @@ export type SampleStore = {
   // replacements, the ones that gave a held Account-less sample its Account
   // (the Hub's `samplesStampedAt`, ADR-0139 §8): a report only, the store
   // keeps the same either way. Callers validate at the wire boundary; the
-  // store trusts its input shape.
-  merge: (incoming: UsageSample[]) => MergeResult;
-  // Unscoped: the newest sample held, across every Organization. Scoped: the
-  // tail of all(scope).
+  // store trusts its input shape. ChatGPT samples are admitted by their exact
+  // key (TWO PROVIDERS) and count in `changed` alone.
+  merge: (incoming: readonly HistorySample[]) => MergeResult;
+  // Unscoped: the newest Claude sample held, across every Organization.
+  // Scoped: the tail of all(scope).
   latest: {
     (): UsageSample | null;
     (scope: SampleScope): UsageSample | null;
   };
-  // Unscoped: every sample held, ascending by capturedAt — the store's own
-  // array, READ-ONLY (the Hub's sample endpoints, the push-up loop and the
-  // history cursor read it). Scoped: the samples SampleScope selects, also
+  // Unscoped: every Claude sample held, ascending by capturedAt — the store's
+  // own array, READ-ONLY. Scoped: the samples SampleScope selects, also
   // ascending; all()'s own array when that is every sample held (a store of
   // unstamped lines only, or of one Organization's), otherwise a read-only
   // array valid until the store's next mutation.
@@ -163,6 +180,20 @@ export type SampleStore = {
   // When this store's own stamping last stamped a sample (LOCAL STAMP TIME
   // above); null until then, and before loadHistory() read `stampsPath`.
   localSamplesStampedAt: () => string | null;
+  // Every line held, of both Providers, ascending by capturedAt (TWO
+  // PROVIDERS): what the Hub's sample endpoints, the push-up loop and the
+  // sample exchange carry, and the history cursor reads. READ-ONLY; while no
+  // ChatGPT line is held it is all()'s own array.
+  history: () => readonly HistorySample[];
+  // The newest line held of either Provider: history()'s tail.
+  historyLatest: () => HistorySample | null;
+  // The newest ChatGPT line held, null with none.
+  latestChatgpt: () => ChatgptUsageSample | null;
+  // The newest ChatGPT line held of each Membership (#829): one per
+  // (Account, Organization), in no order. What a ChatGPT Membership shows
+  // before any reading this process made (ADR-0155 §12), and what the next
+  // line's minute is counted from.
+  latestChatgptByMembership: () => readonly ChatgptUsageSample[];
 };
 
 export type MergeResult = { changed: number; stamped: number };
@@ -196,6 +227,11 @@ type StampField = "organizationUuid" | "accountUuid";
 const DROPPED: Admission = { kind: "dropped" };
 const NONE: readonly UsageSample[] = Object.freeze([]);
 
+// A ChatGPT line's whole identity (TWO PROVIDERS): its Account, Organization
+// and instant; the Provider is the line's own kind.
+const openaiKey = (s: ChatgptUsageSample): string =>
+  `${s.accountUuid}\u0000${s.organizationUuid}\u0000${s.capturedAt}`;
+
 // The identity key less the instant. NUL separates: no stamp holds one.
 const identityKey = (s: Pick<UsageSample, "organizationUuid" | "accountUuid">): string =>
   `${s.organizationUuid ?? ""}\u0000${s.accountUuid ?? ""}`;
@@ -213,14 +249,14 @@ function covers(a: UsageSample, b: UsageSample): boolean {
 // capturedAt is fixed-width ISO-8601 UTC (producers use new Date().toISOString()),
 // so a plain string compare is chronological — no Date.parse needed. Exported
 // for the Hub's restore, which merges client histories in this order (ADR-0130 §4).
-export function byCapturedAt(a: UsageSample, b: UsageSample): number {
+export function byCapturedAt(a: HistorySample, b: HistorySample): number {
   return a.capturedAt < b.capturedAt ? -1 : a.capturedAt > b.capturedAt ? 1 : 0;
 }
 
 // Insert `sample` keeping `arr` sorted ascending by capturedAt. Fast-path the
 // common in-order case; binary-search the rare out-of-order insert (a
 // future-dated merged sample now preceding a present-dated append).
-function insertSorted(arr: UsageSample[], sample: UsageSample): void {
+function insertSorted<T extends HistorySample>(arr: T[], sample: T): void {
   const tail = arr[arr.length - 1];
   if (tail === undefined || sample.capturedAt >= tail.capturedAt) {
     arr.push(sample);
@@ -259,8 +295,8 @@ function removeAll(arr: UsageSample[], gone: ReadonlySet<UsageSample>): void {
 }
 
 // Linear merge of two ascending arrays into a new ascending one.
-function mergeSorted(a: readonly UsageSample[], b: readonly UsageSample[]): UsageSample[] {
-  const out: UsageSample[] = [];
+function mergeSorted<T extends HistorySample>(a: readonly T[], b: readonly T[]): T[] {
+  const out: T[] = [];
   let i = 0;
   let j = 0;
   while (i < a.length && j < b.length) {
@@ -278,8 +314,9 @@ function mergeSorted(a: readonly UsageSample[], b: readonly UsageSample[]): Usag
 // starting inside the fragment carries the fragment's unclosed text, so it does
 // not parse. Null for a blank line, a line that parses as JSON but is no
 // sample, and a line holding no whole sample. Exported for the Hub's restore,
-// which reads client histories by the same rule (ADR-0130 §4).
-export type HistoryLine = { sample: UsageSample; raw: Record<string, unknown>; at: number };
+// which reads client histories by the same rule (ADR-0130 §4). A line of
+// either Provider reads (TWO PROVIDERS).
+export type HistoryLine = { sample: HistorySample; raw: Record<string, unknown>; at: number };
 
 export function readHistoryLine(line: string): HistoryLine | null {
   const trimmed = line.trim();
@@ -291,7 +328,7 @@ export function readHistoryLine(line: string): HistoryLine | null {
     } catch {
       return undefined; // not JSON from here
     }
-    const parsed = usageSampleSchema.safeParse(raw);
+    const parsed = historySampleSchema.safeParse(raw);
     return parsed.success ? { sample: parsed.data, raw: raw as Record<string, unknown>, at } : null;
   };
   const whole = read(trimmed, 0);
@@ -383,6 +420,14 @@ export function createSampleStore(opts: {
   // Memoized scoped reads that had to interleave several buckets, by the
   // buckets' keys; every mutation clears them.
   const views = new Map<string, readonly UsageSample[]>();
+  // The ChatGPT lines held (TWO PROVIDERS): by exact key, and ascending.
+  const openaiByKey = new Map<string, ChatgptUsageSample>();
+  const openaiSorted: ChatgptUsageSample[] = [];
+  // The newest ChatGPT line of each Membership, by its key less the instant.
+  const openaiNewest = new Map<string, ChatgptUsageSample>();
+  // history()'s interleaving of the two, memoized like `views` and cleared
+  // with them.
+  let historyView: readonly HistorySample[] | null = null;
   // Serializes the async disk writes so append ORDER is preserved on disk
   // without blocking the serving event loop. A failed append must not reject
   // into the poller, so each append link swallows its own error.
@@ -455,6 +500,37 @@ export function createSampleStore(opts: {
       : { kind: "replaced", into, incumbents };
   }
 
+  // A ChatGPT line's admission (TWO PROVIDERS): its exact key held is a
+  // drop, anything else an add. Returns whether it was added.
+  function admitOpenai(s: ChatgptUsageSample): boolean {
+    const key = openaiKey(s);
+    if (openaiByKey.has(key)) return false;
+    openaiByKey.set(key, s);
+    const membership = chatgptMembershipKey(s);
+    const newest = openaiNewest.get(membership);
+    if (newest === undefined || s.capturedAt > newest.capturedAt) openaiNewest.set(membership, s);
+    return true;
+  }
+
+  // Queue one line on the write chain.
+  function queueLine(s: HistorySample, failure: string): void {
+    const line = `${JSON.stringify(s)}\n`;
+    writeChain = writeChain
+      .then(() => appendLine(line))
+      .catch((err) => {
+        console.warn(failure, err);
+      });
+  }
+
+  // append()/merge()'s single-sample path for a ChatGPT line.
+  function admitOneOpenai(s: ChatgptUsageSample, failure: string): boolean {
+    if (!admitOpenai(s)) return false;
+    insertSorted(openaiSorted, s);
+    historyView = null;
+    queueLine(s, failure);
+    return true;
+  }
+
   // append()/merge()'s single-sample path: admit, place in the sorted arrays,
   // and queue the line. Returns what the admission did.
   function admitOne(s: UsageSample, failure: string): Admission {
@@ -474,14 +550,14 @@ export function createSampleStore(opts: {
       insertSorted(samples, s);
     }
     insertSorted(admission.into.sorted, s);
-    views.clear();
-    const line = `${JSON.stringify(s)}\n`;
-    writeChain = writeChain
-      .then(() => appendLine(line))
-      .catch((err) => {
-        console.warn(failure, err);
-      });
+    clearViews();
+    queueLine(s, failure);
     return admission;
+  }
+
+  function clearViews(): void {
+    views.clear();
+    historyView = null;
   }
 
   // One write-chain append: a newline first when the file may end in a
@@ -526,13 +602,30 @@ export function createSampleStore(opts: {
     // samples while the read was in flight, and the identity rules dedup a
     // line the poller already holds in memory.
     const parsedLines: UsageSample[] = [];
+    const openaiLines: ChatgptUsageSample[] = [];
     for (const line of text.split("\n")) {
       // A corrupt line is skipped; a torn one yields the sample after its
       // fragment (TORN LINES).
       const read = readHistoryLine(line);
-      if (read !== null) parsedLines.push(read.sample);
+      if (read === null) continue;
+      if (isChatgptSample(read.sample)) openaiLines.push(read.sample);
+      else parsedLines.push(read.sample);
     }
     admitBulk(parsedLines);
+    admitBulkOpenai(openaiLines);
+  }
+
+  // admitBulk's ChatGPT half: admit each by its key, then one sort.
+  function admitBulkOpenai(incoming: readonly ChatgptUsageSample[]): void {
+    let grew = false;
+    for (const s of incoming) {
+      if (!admitOpenai(s)) continue;
+      openaiSorted.push(s);
+      grew = true;
+    }
+    if (!grew) return;
+    openaiSorted.sort(byCapturedAt);
+    historyView = null;
   }
 
   // Admits many samples at once: every one against the indexes, a bulk push
@@ -562,20 +655,26 @@ export function createSampleStore(opts: {
     }
     samples.sort(byCapturedAt);
     for (const bucket of grown) bucket.sorted.sort(byCapturedAt);
-    views.clear();
+    clearViews();
   }
 
-  function append(sample: UsageSample): void {
+  function append(sample: HistorySample): void {
     // The in-memory placement is synchronous, so latest()/all() observe the
     // sample immediately; the poller appends in capturedAt order, so it is the
     // fast-path push in practice.
-    admitOne(sample, "[usage-core] usage-history append failed:");
+    const failure = "[usage-core] usage-history append failed:";
+    if (isChatgptSample(sample)) admitOneOpenai(sample, failure);
+    else admitOne(sample, failure);
   }
 
-  function merge(incoming: UsageSample[]): MergeResult {
+  function merge(incoming: readonly HistorySample[]): MergeResult {
     let changed = 0;
     let stamped = 0;
     for (const s of incoming) {
+      if (isChatgptSample(s)) {
+        if (admitOneOpenai(s, "[usage-core] usage-history merge append failed:")) changed += 1;
+        continue;
+      }
       // A merged sample can land anywhere in time (future-dated remote samples,
       // out-of-order backfill); admitOne sorts it into place.
       const admission = admitOne(s, "[usage-core] usage-history merge append failed:");
@@ -685,22 +784,24 @@ export function createSampleStore(opts: {
       const line = lines[i]!;
       const eol = i < lines.length - 1 ? "\n" : ""; // keeps the trailing newline as found
       const read = readHistoryLine(line);
-      // Blank, corrupt, schema-invalid and already-stamped lines stay verbatim.
-      if (read === null || read.sample[field] !== undefined) {
+      // Blank, corrupt, schema-invalid and already-stamped lines stay
+      // verbatim, and so does every ChatGPT line (TWO PROVIDERS).
+      if (read === null || isChatgptSample(read.sample) || read.sample[field] !== undefined) {
         out.push(line + eol);
         continue;
       }
       // A torn line's fragment stays verbatim, on a line of its own (TORN LINES).
       const fragment = line.slice(0, read.at);
+      const sample = read.sample;
       // Superseded by rule (c): a stamped copy is held at this instant, so the
       // sample goes (with its newline) rather than become a second sample.
-      if (covered(read.sample)) {
+      if (covered(sample)) {
         if (fragment !== "") out.push(fragment + eol);
         continue;
       }
       const stamped = JSON.stringify({ ...read.raw, [field]: value });
       out.push((fragment === "" ? "" : `${fragment}\n`) + stamped + eol);
-      stampedIds.add(`${read.sample.capturedAt}\u0001${identityKey(read.sample)}`);
+      stampedIds.add(`${sample.capturedAt}\u0001${identityKey(sample)}`);
       count += 1;
     }
     // LOCAL STAMP TIME: durable before the history's rename, and a failure
@@ -745,6 +846,11 @@ export function createSampleStore(opts: {
     admitBulk(next);
   }
 
+  function history(): readonly HistorySample[] {
+    if (openaiSorted.length === 0) return samples;
+    return (historyView ??= mergeSorted<HistorySample>(samples, openaiSorted));
+  }
+
   // Ensure the parent dir exists once at creation, not on every append.
   try {
     mkdirSync(dirname(path), { recursive: true });
@@ -762,6 +868,17 @@ export function createSampleStore(opts: {
     stampUnstamped: (organizationUuid) => stamp("organizationUuid", organizationUuid),
     stampAccountless: (accountUuid) => stamp("accountUuid", accountUuid),
     localSamplesStampedAt: () => localStampedAt,
+    history,
+    latestChatgpt: () => openaiSorted.at(-1) ?? null,
+    latestChatgptByMembership: () => [...openaiNewest.values()],
+    // history()'s tail without building it: the later of the two tails, a
+    // ChatGPT line winning a tie as mergeSorted's order puts it last.
+    historyLatest: () => {
+      const claude = samples.at(-1) ?? null;
+      const openai = openaiSorted.at(-1) ?? null;
+      if (openai === null) return claude;
+      return claude === null || openai.capturedAt >= claude.capturedAt ? openai : claude;
+    },
     flush: () => writeChain,
   };
 }

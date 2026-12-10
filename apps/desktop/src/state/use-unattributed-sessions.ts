@@ -12,7 +12,8 @@ import { useSessions } from "./use-sessions";
 import { useSettings } from "./use-settings";
 
 // Settings › Unattributed usage's reads (#639): its own `/api/sessions`
-// query, never the rail's, and the Memberships its `Assign to…` offers.
+// query, never the one Filters narrows, and the Memberships its `Assign to…`
+// offers.
 
 // `/api/sessions` over `unattributedSessionsInput`, through the sessions
 // report's ADR-0004 hook, so the live stream's invalidation of the sessions

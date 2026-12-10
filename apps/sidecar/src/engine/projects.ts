@@ -1,4 +1,10 @@
-import type { CostMode, ProjectRow } from "@maxprice/shared";
+import {
+  ANTHROPIC_PROVIDER,
+  canonicalProviders,
+  type CostMode,
+  type ProjectRow,
+  type Provider,
+} from "@maxprice/shared";
 import { localDate } from "./local-date";
 import { inRange } from "./range";
 import { defaultTimeZone } from "./timezone";
@@ -11,6 +17,7 @@ import {
   resolveProjectPath,
   type PathCapture,
 } from "./project-path";
+import { sessionBucketKey } from "./sessions";
 import type { StoredEvent } from "./store";
 
 // Part 4.5 — E7: the projects aggregator.
@@ -163,12 +170,21 @@ export type ProjectBucket = {
   // Organizations stays ONE bucket naming both — the engine never splits a
   // project row (#262 item 5).
   organizations: Set<string>;
+  // The Providers of the in-window events (ADR-0156 §6), a Claude row's
+  // Anthropic. Flushed only when it names one other than Anthropic.
+  providers: Set<Provider>;
   // The project's real directory, recovered from its events' `cwd` (ADR-0009)
   // — the `cwd` that encodes back to the slug, falling back to the first one
   // seen. Held as a running capture rather than by retaining member events; see
   // `./project-path` for why the first `cwd` alone is not sufficient.
   cwd: PathCapture;
 };
+
+// Whether a row's in-window events are all Claude's (none is "all of none").
+function onlyClaude(providers: ReadonlySet<Provider>): boolean {
+  for (const provider of providers) if (provider !== ANTHROPIC_PROVIDER) return false;
+  return true;
+}
 
 function emptyBucket(): ProjectBucket {
   return {
@@ -179,6 +195,7 @@ function emptyBucket(): ProjectBucket {
     sessions: new Set(),
     machines: new Set(),
     organizations: new Set(),
+    providers: new Set(),
     cwd: emptyPathCapture(),
   };
 }
@@ -205,6 +222,9 @@ function flushRow(slug: string, bucket: ProjectBucket): ProjectRow {
     sessions: bucket.sessions.size,
     // The one column the window does not scope (ADR-0068).
     firstActivity: bucket.firstActivity,
+    // ABSENT while all of the row is Claude's (ADR-0156 §6), so a Claude-only
+    // row is byte-identical to what it was.
+    ...(onlyClaude(bucket.providers) ? {} : { providers: canonicalProviders(bucket.providers) }),
   };
 }
 
@@ -277,7 +297,10 @@ export function foldProjectEvent(
     priceAndFold(bucket.range, event, mode);
     // Range-scoped since ADR-0068, parallel to `machines` below and to the
     // range rollup's `modelsUsed`.
-    bucket.sessions.add(event.sessionId);
+    // A Codex session is keyed with its Provider (ADR-0158 §2), as the
+    // sessions report keys it; a Claude session by its id, as it was.
+    bucket.sessions.add(sessionBucketKey(event));
+    bucket.providers.add(event.provider ?? ANTHROPIC_PROVIDER);
     // ADR-0041: `machines` is range-scoped — only in-window events contribute,
     // parallel to the range rollup's `modelsUsed`.
     bucket.machines.add(event.machineId);

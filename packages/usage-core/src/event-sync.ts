@@ -13,8 +13,8 @@ import {
   type FleetDeletion,
   type FleetEvent,
   type StoredEventWire,
+  fleetRowKey,
 } from "@maxprice/shared";
-import { fleetEventKey } from "./fleet-sync-store";
 import { FleetRecoveryRequired, type FleetReplicaStore } from "./fleet-sync-store";
 
 export type EventSyncConnection = {
@@ -54,7 +54,7 @@ export type StampableRow = {
 export const PUSH_CHANGED_KEYS_MAX = 10_000;
 
 export type LocalChanges<Row extends StampableRow> = {
-  // The dedup keys (`fleetEventKey`) whose eligible contribution may have
+  // The dedup keys (`fleetRowKey`) whose eligible contribution may have
   // changed since the previous take, or `null` when the source changed in a
   // way no key list names (a removal, a wholesale replacement, a swapped
   // store, an eligibility change): the next pass must read `localEvents`.
@@ -72,7 +72,7 @@ export type EventSyncDeps<Row extends StampableRow = StoredEventWire> = {
   localChanges?: LocalChanges<Row>;
   toWire: (row: Row) => StoredEventWire; // project a surviving row onto the push wire shape
   applyFleetDeletes?: (rows: FleetDeletion[], mayApply: () => boolean) => void | Promise<void>;
-  // The dedup keys (`fleetEventKey`) a push pass is about to send, as soon as
+  // The dedup keys (`fleetRowKey`) a push pass is about to send, as soon as
   // it has chosen them and before its first request (#777): from here on the
   // Hub may hold them. A pass sends a row it chose even if the row's source
   // changes meanwhile, and one cut short may never send some of them; both
@@ -345,8 +345,7 @@ export function createEventSync<Row extends StampableRow = StoredEventWire>(
       for (const change of applied) {
         if (change.deletes.length > 0) {
           await feedCommitted(() => deps.applyFleetDeletes?.(change.deletes, mayApply));
-          for (const row of change.deletes)
-            acked.delete(fleetEventKey(row.messageId, row.requestId));
+          for (const row of change.deletes) acked.delete(fleetRowKey(row));
         }
         const changed = await feedCommitted(() => deps.applyFleetRows(change.upserts, mayApply));
         if (!mayApply()) return false;
@@ -461,7 +460,7 @@ export function createEventSync<Row extends StampableRow = StoredEventWire>(
       if (full) {
         const rows = deps.localEvents();
         // Each row's key, built once and read twice below (#361).
-        const rowKeys = rows.map((row) => fleetEventKey(row.messageId, row.requestId));
+        const rowKeys = rows.map((row) => fleetRowKey(row));
         // An acknowledgement of a key that left the view must never suppress
         // its Re-contribution (ADR-0100).
         acked.keepOnly(new Set(rowKeys));
@@ -484,8 +483,7 @@ export function createEventSync<Row extends StampableRow = StoredEventWire>(
           a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0,
         );
       }
-      if (unstamped.length > 0)
-        deps.onSending?.(unstamped.map((row) => fleetEventKey(row.messageId, row.requestId)));
+      if (unstamped.length > 0) deps.onSending?.(unstamped.map((row) => fleetRowKey(row)));
       const size = deps.pushBatchSize ?? EVENT_PUSH_BATCH_MAX;
       for (let i = 0; i < unstamped.length; i += size) {
         if (!current(g) || !shareEnabled) return;
@@ -512,7 +510,7 @@ export function createEventSync<Row extends StampableRow = StoredEventWire>(
           receipt.deletionGeneration !== fence.deletionGeneration
         )
           throw new FleetRecoveryRequired("Contribution receipt fence changed");
-        for (const row of batch) acked.record(fleetEventKey(row.messageId, row.requestId), row);
+        for (const row of batch) acked.record(fleetRowKey(row), row);
         done = i + batch.length;
       }
     } finally {
@@ -525,9 +523,7 @@ export function createEventSync<Row extends StampableRow = StoredEventWire>(
       if (unstamped === null || done < unstamped.length) {
         if (full) fullPass = true;
         else if (unstamped === null) for (const key of changedKeys) dirty.add(key);
-        else
-          for (const row of unstamped.slice(done))
-            dirty.add(fleetEventKey(row.messageId, row.requestId));
+        else for (const row of unstamped.slice(done)) dirty.add(fleetRowKey(row));
       }
     }
   }

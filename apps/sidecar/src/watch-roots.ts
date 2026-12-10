@@ -31,7 +31,7 @@ export type ResolveWatchRootsParams = {
 // the `projects` suffix, so the fallback skips the per-dir append the env-var
 // branch still does). Mirrors how Claude Code itself lays out the data. Non-existent
 // candidates are dropped, so the watcher only ever sees real directories and
-// the status bar reflects what's actually live.
+// the status's `watchedPaths` reflects what's actually live.
 export async function resolveWatchRoots(params: ResolveWatchRootsParams): Promise<string[]> {
   const { configDir, homedir, dirExists } = params;
 

@@ -1,4 +1,4 @@
-import type { CostMode, SessionRow, SessionsResponse } from "@maxprice/shared";
+import type { CostMode, EventProvider, SessionRow, SessionsResponse } from "@maxprice/shared";
 import { localDate } from "./local-date";
 import { inRange } from "./range";
 import { defaultTimeZone } from "./timezone";
@@ -118,6 +118,11 @@ import { hasOwnEvidence } from "./types";
 // refreshes; the fields are internal to this module's fold/flush pair, so
 // treat it as opaque.
 export type SessionBucket = ModelRollup & {
+  // The session's id and Provider (ADR-0158 §2): a Codex session is keyed by
+  // (Provider, root thread id), so the map key (`sessionBucketKey`) is not
+  // the id alone.
+  sessionId: string;
+  provider: EventProvider | undefined;
   projectSlug: string;
   // The latest local-date (`YYYY-MM-DD`) seen across the session's events.
   lastActivity: string;
@@ -166,10 +171,21 @@ export type SessionBucket = ModelRollup & {
 // that kind, and the Organization that event resolved to.
 type OrganizationAtTimestamp = { ts: string; org: string };
 
-function emptyBucket(projectSlug: string): SessionBucket {
+// A session's bucket key: its id for a Claude session, and its Provider with
+// its id for any other (ADR-0158 §2), so a Codex session never shares a
+// bucket with a Claude one whatever their ids. Claude's key is unchanged.
+export function sessionBucketKey(event: Pick<StoredEvent, "sessionId" | "provider">): string {
+  return event.provider === undefined
+    ? event.sessionId
+    : `${event.provider}\u0000${event.sessionId}`;
+}
+
+function emptyBucket(event: StoredEvent): SessionBucket {
   return {
     ...emptyModelRollup(),
-    projectSlug,
+    sessionId: event.sessionId,
+    provider: event.provider,
+    projectSlug: event.projectSlug,
     lastActivity: "",
     machineId: "",
     latestTimestamp: "",
@@ -263,9 +279,9 @@ function foldEvent(
 // of all four token counts. `modelsUsed` / `modelBreakdowns` follow the
 // bucket's first-seen insertion order; `path` is resolved from the session's
 // captured first `cwd` (ADR-0009); `projectPath` is the slug.
-function flushRow(sessionId: string, bucket: SessionBucket): SessionRow {
+function flushRow(bucket: SessionBucket): SessionRow {
   return {
-    sessionId,
+    sessionId: bucket.sessionId,
     inputTokens: bucket.inputTokens,
     outputTokens: bucket.outputTokens,
     cacheCreationTokens: bucket.cacheCreationTokens,
@@ -303,9 +319,12 @@ function flushRow(sessionId: string, bucket: SessionBucket): SessionRow {
     // ADR-0141 §4: present only for a session that looks Gateway-served (no
     // line with a `requestId`, none with transcript evidence); omitted
     // otherwise, so no other session's row changes.
-    ...(!bucket.anyRequestId && !bucket.anyTranscriptEvidence
+    // A Codex session never carries the signature: its lines have no
+    // `requestId` at all, and the Codex Gateway is its own slice (ADR-0150).
+    ...(bucket.provider === undefined && !bucket.anyRequestId && !bucket.anyTranscriptEvidence
       ? { gatewaySignature: true as const }
       : {}),
+    ...(bucket.provider !== undefined ? { provider: bucket.provider } : {}),
   };
 }
 
@@ -356,10 +375,11 @@ export function foldSessionEvent(
   // An unparseable timestamp is dropped — the established invariant (see
   // `daily.ts::rowsByDate`). It can never contribute a `lastActivity`.
   if (date === null) return;
-  let bucket = buckets.get(event.sessionId);
+  const key = sessionBucketKey(event);
+  let bucket = buckets.get(key);
   if (!bucket) {
-    bucket = emptyBucket(event.projectSlug);
-    buckets.set(event.sessionId, bucket);
+    bucket = emptyBucket(event);
+    buckets.set(key, bucket);
   }
   foldEvent(bucket, event, mode, date.dashed, presumption);
 }
@@ -380,7 +400,7 @@ export function assembleSessions(
   // last event's raw timestamp, which the wire row does not carry.
   const windowed = Array.from(buckets.entries())
     .filter(([, bucket]) => applyWindow(bucket, since, until))
-    .map(([sessionId, bucket]) => flushRow(sessionId, bucket))
+    .map(([, bucket]) => flushRow(bucket))
     .sort(
       (a, b) =>
         a.projectPath.localeCompare(b.projectPath) || a.sessionId.localeCompare(b.sessionId),

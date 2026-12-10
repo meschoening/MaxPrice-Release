@@ -1,4 +1,5 @@
-// Model-key resolver — raw JSONL model string → pricing snapshot key.
+// Model-key resolver — raw JSONL model string → pricing snapshot key, within
+// one Provider's part of the snapshot (ADR-0151 §2).
 //
 // Distinct from `normalizeModelName` (raw → display family). This maps a raw
 // model identity to the exact key under which its prices live in the LiteLLM
@@ -6,8 +7,10 @@
 // `claude-sonnet-4-5`) the exact key hits directly; the alias steps exist for
 // provider-prefixed and dated-suffix variants the oracle also tolerates.
 //
-// An unresolved model returns `null` — `computeCost` turns that into a `0`
-// cost.
+// A model resolves only within the part of the Provider its event belongs to,
+// so a Claude event never takes an OpenAI price, nor a Codex event a Claude
+// one, whatever its model string says. An unresolved model returns `null` —
+// `computeCost` turns that into a `0` cost.
 //
 // This module also owns the *active* pricing snapshot. The active snapshot
 // defaults to the vendored `snapshot.json`, but E11's startup pricing-refresh
@@ -16,7 +19,7 @@
 // snapshot, so a swap is reflected everywhere at once.
 
 import snapshotJson from "./snapshot.json";
-import type { PricingSnapshot } from "./snapshot";
+import type { PricingProvider, PricingSnapshot } from "./snapshot";
 import { withPricingOverrides } from "./overrides";
 import { carryForwardPricing } from "./carry-forward";
 
@@ -34,18 +37,36 @@ export const pricingSnapshot = withPricingOverrides(bundledSnapshot);
 // (E11) swaps in a fresher fetch; everything else only reads it.
 let activeSnapshot: PricingSnapshot = pricingSnapshot;
 
-// The resolver's key set, derived from `activeSnapshot`. Cached (not rebuilt
-// per `resolveModelKey` call) — but it MUST be rebuilt whenever the active
-// snapshot is swapped, or the resolver would match against stale keys.
-let snapshotKeys = new Set(Object.keys(activeSnapshot.models));
+// One Provider's part of a snapshot: the model → pricing map its events are
+// priced from.
+function pricingPart(snapshot: PricingSnapshot, provider: PricingProvider): Record<string, object> {
+  return provider === "anthropic" ? snapshot.models : snapshot.openaiModels;
+}
+
+// The resolver's key sets, one per Provider, derived from `activeSnapshot`.
+// Cached (not rebuilt per `resolveModelKey` call) — but they MUST be rebuilt
+// whenever the active snapshot is swapped, or the resolver would match against
+// stale keys.
+let snapshotKeys = keySets(activeSnapshot);
+
+function keySets(snapshot: PricingSnapshot): Record<PricingProvider, Set<string>> {
+  return {
+    anthropic: new Set(Object.keys(snapshot.models)),
+    openai: new Set(Object.keys(snapshot.openaiModels)),
+  };
+}
 
 // Memoize raw-model → resolved-key. `resolveModelKey` runs once per event on
 // the auto/calculate cost path, almost always over the same handful of distinct
 // raw model strings, so the common-case exact match collapses to a single Map
-// hit with no allocation. Key space is tiny → no leak. MUST be cleared whenever
-// the active snapshot is swapped (the key set changes), so a stale resolution
-// can't outlive its snapshot — see `setActivePricingSnapshot`.
-const resolveCache = new Map<string, string | null>();
+// hit with no allocation. Key space is tiny → no leak. One memo per Provider,
+// since the same string resolves in one part and not the other. MUST be
+// cleared whenever the active snapshot is swapped (the key sets change), so a
+// stale resolution can't outlive its snapshot — see `setActivePricingSnapshot`.
+const resolveCache: Record<PricingProvider, Map<string, string | null>> = {
+  anthropic: new Map(),
+  openai: new Map(),
+};
 
 // Swap the active pricing snapshot. Used by the sidecar's startup
 // pricing-refresh (E11) and pricing-cache load (ADR-0096) to install a fresher
@@ -58,8 +79,9 @@ const resolveCache = new Map<string, string | null>();
 // override only survives until a snapshot prices the model.
 export function setActivePricingSnapshot(snapshot: PricingSnapshot): void {
   activeSnapshot = withPricingOverrides(carryForwardPricing(bundledSnapshot, snapshot));
-  snapshotKeys = new Set(Object.keys(activeSnapshot.models));
-  resolveCache.clear();
+  snapshotKeys = keySets(activeSnapshot);
+  resolveCache.anthropic.clear();
+  resolveCache.openai.clear();
 }
 
 // The currently-active snapshot — `computeCost` reads its prices, and the
@@ -77,8 +99,8 @@ export function activePricingSnapshot(): PricingSnapshot {
 // the resolver tries both forms.
 const DATED_SUFFIX = /-\d{8}$/;
 
-// Resolve a raw model string to its key in the active pricing snapshot.
-// Resolution order, first hit wins:
+// Resolve a raw model string to its key in `provider`'s part of the active
+// pricing snapshot. Resolution order, first hit wins:
 //   1. exact match against a snapshot key
 //   2. strip a provider prefix (`anthropic/claude-…` → `claude-…`)
 //   3. drop a trailing dated suffix (`claude-opus-4-5-20251101` → `claude-opus-4-5`)
@@ -89,20 +111,26 @@ const DATED_SUFFIX = /-\d{8}$/;
 // Returns the resolved snapshot key, or `null` if nothing matches. An explicit
 // snapshot supports release coverage checks without changing active prices or
 // consulting/populating their resolution cache.
-export function resolveModelKey(rawModel: string, snapshot?: PricingSnapshot): string | null {
+export function resolveModelKey(
+  rawModel: string,
+  provider: PricingProvider,
+  snapshot?: PricingSnapshot,
+): string | null {
   if (typeof rawModel !== "string" || rawModel.length === 0) return null;
 
   // `Map.get` returns `undefined` for an absent key but the stored value `null`
   // for a previously-resolved unresolvable model, so `!== undefined` reads a
   // cached `null` as a hit rather than recomputing it.
-  const cached = snapshot === undefined ? resolveCache.get(rawModel) : undefined;
+  const cache = resolveCache[provider];
+  const cached = snapshot === undefined ? cache.get(rawModel) : undefined;
   if (cached !== undefined) return cached;
 
   // The ordered candidate list: each transform is additive over the previous.
   const candidates: string[] = [rawModel];
 
-  // Provider prefix — `anthropic/claude-opus-4-7`, `bedrock/claude-…`. Only the
-  // segment after the last slash carries the model identity.
+  // Provider prefix — `anthropic/claude-opus-4-7`, `bedrock/claude-…`,
+  // `openai/gpt-6-sol`. Only the segment after the last slash carries the
+  // model identity.
   const slash = rawModel.lastIndexOf("/");
   if (slash !== -1) candidates.push(rawModel.slice(slash + 1));
 
@@ -113,22 +141,21 @@ export function resolveModelKey(rawModel: string, snapshot?: PricingSnapshot): s
     }
   }
 
+  const keys = snapshotKeys[provider];
+  const part = snapshot === undefined ? undefined : pricingPart(snapshot, provider);
   let resolved: string | null = null;
   for (const candidate of candidates) {
-    if (
-      snapshot === undefined
-        ? snapshotKeys.has(candidate)
-        : Object.hasOwn(snapshot.models, candidate)
-    ) {
+    if (part === undefined ? keys.has(candidate) : Object.hasOwn(part, candidate)) {
       resolved = candidate;
       break;
     }
   }
-  if (snapshot === undefined) resolveCache.set(rawModel, resolved);
+  if (snapshot === undefined) cache.set(rawModel, resolved);
   return resolved;
 }
 
-// The subset of `rawModels` the ACTIVE snapshot cannot price — every raw
+// The subset of `rawModels`, all of one Provider's events, that the ACTIVE
+// snapshot's part for that Provider cannot price — every raw
 // string `resolveModelKey` maps to `null`, deduped and sorted so two callers
 // over the same set produce byte-identical lists (the status wire compares
 // them to decide whether to re-broadcast). Pure: this is the whole reason the
@@ -140,12 +167,13 @@ export function resolveModelKey(rawModel: string, snapshot?: PricingSnapshot): s
 // instead have a newer fetched snapshot.
 export function unresolvedModels(
   rawModels: Iterable<string>,
+  provider: PricingProvider,
   snapshot?: PricingSnapshot,
 ): string[] {
   const out = new Set<string>();
   for (const raw of rawModels) {
     if (typeof raw !== "string" || raw.length === 0) continue;
-    if (resolveModelKey(raw, snapshot) === null) out.add(raw);
+    if (resolveModelKey(raw, provider, snapshot) === null) out.add(raw);
   }
   return Array.from(out).sort();
 }

@@ -10,7 +10,10 @@
 // links it.
 import { posix } from "node:path";
 
-/** The sidebar's groups, in order (ADR-0133 §1). The Landing page has none. */
+/**
+ * The guide's sections, in order (ADR-0133 §1): the top bar's links, each one's
+ * index and the Menu's groups (ADR-0170 §1). The Landing page is in none.
+ */
 export const SECTIONS = [
   "Desktop client",
   "Hub tray app",

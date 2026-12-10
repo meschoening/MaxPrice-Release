@@ -21,6 +21,7 @@ export * from "./usage-client";
 export type { ListedOrg } from "@maxprice/shared";
 export * from "./poller";
 export * from "./sample-store";
+export * from "./chatgpt-readings";
 // The merge rule's fullness predicate (ADR-0103), beside the key and total
 // (`fleetEventKey`, `fleetTokenTotal`, from ./fleet-sync-store).
 export {

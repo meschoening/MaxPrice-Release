@@ -153,7 +153,7 @@ export function indented(writer: Writer): Writer {
   };
 }
 
-// How clients join (§5): the host the hub Popout's Listening row shows,
+// How clients join (§5): the host the hub console's Address row shows,
 // clientFacingHost's one rule for both, on the daemon's port, an IPv6 one
 // bracketed; with none, the Hub is local only, and the line names the key
 // that changes it. `--password` only when a Hub password is set.

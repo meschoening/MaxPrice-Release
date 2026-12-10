@@ -37,7 +37,8 @@ import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
 import { showToast } from "@/lib/toast";
 import { AssignExcludedConfirm } from "@/components/assign-excluded-confirm";
 import { UnattributedReviewContent } from "@/components/unattributed-review";
-import { Section } from "./settings-section";
+import { StateLine } from "@/components/state-lines";
+import { SettingsBox } from "./settings-rows";
 
 // Settings › Unattributed usage (#620 item 4, #639): the sessions whose usage
 // has no Attribution evidence and no Membership assertion over the last 30
@@ -45,7 +46,7 @@ import { Section } from "./settings-section";
 // assertion (ADR-0137 §5) moving each selected session's evidence-less rows
 // to that Membership on every machine. A written session reads `assigned`,
 // so it leaves the list once the sidecar's usage:new round refreshes the
-// sessions query. It reads its own query, never the rail's.
+// sessions query. It reads its own query, never the one Filters narrows.
 //
 // It renders only while it lists a session (`unattributedShown`, #672), with
 // one Membership to assign to or several. Selection, search and the open
@@ -141,7 +142,7 @@ export function UnattributedUsage({
   return (
     <>
       {shown ? (
-        <Section
+        <SettingsBox
           title={SETTINGS_SECTIONS.unattributedUsage}
           badge={
             <span className={rows.length > 0 ? "pill warn-p" : "pill"}>
@@ -153,12 +154,16 @@ export function UnattributedUsage({
           )}
         >
           {showsGatewayHint(rows) ? (
-            <div className="inset unattributed-gateway" role="note">
-              <p className="lead">These sessions look like they ran through a Gateway</p>
-              <button type="button" className="chip" onClick={connectGateway}>
-                Connect a Gateway
-              </button>
-            </div>
+            // Something to connect: its sentence, its button at the right.
+            <StateLine
+              className="unattributed-gateway"
+              reason="These sessions look like they ran through a Gateway"
+              action={
+                <button type="button" className="chip" onClick={connectGateway}>
+                  Connect a Gateway
+                </button>
+              }
+            />
           ) : null}
           <UnattributedReviewContent
             groups={groups}
@@ -171,12 +176,13 @@ export function UnattributedUsage({
             options={assignableOptions(options)}
             pending={pending}
             error={query.error}
+            onRetry={() => void query.refetch()}
             onSearch={setSearch}
             onOpenChange={setOpen}
             onSelectionChange={setSelection}
             onAssign={assign}
           />
-        </Section>
+        </SettingsBox>
       ) : null}
       {/* Outside the section: assigning its last sessions hides it, and the
           confirm stays until its write resolves. */}

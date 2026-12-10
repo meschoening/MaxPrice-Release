@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { accountUuidSchema } from "./accounts";
 import { organizationUuidKeySchema, sessionIdKeySchema } from "./organizations";
+import { OPENAI_PROVIDER } from "./provider";
 import { sha256Hex } from "./sha256";
 
-// Gateways (ADR-0141): a service that serves Claude Code's requests on
-// credentials it holds itself, and the Gateway records it keeps of each
-// upstream attempt. Everything named here is Gateway-generic; the one adapter,
-// CLIProxyAPI's, lives in usage-core (`gateway/cliproxyapi.ts`).
+// Gateways (ADR-0141, ADR-0150): a service that serves Claude Code's and
+// Codex's requests on credentials it holds itself, and the Gateway records it
+// keeps of each upstream attempt. Everything named here is Gateway-generic;
+// the one adapter, CLIProxyAPI's, lives in usage-core (`gateway/cliproxyapi.ts`).
 
 // ── A Gateway's identity ─────────────────────────────────────────────────────
 
@@ -84,6 +85,17 @@ export const gatewayManagementKeySchema = z.string().regex(/^[\x21-\x7e]{1,512}$
 //   resolved its email (the Hub through its own keys, a client through its
 //   pair table).
 //
+// A Codex record (ADR-0150, ADR-0155 §13) carries `provider: "openai"`,
+// part of its identity, and a fifth count, `reasoningTokens`; a Claude record
+// carries neither, so its bytes are as they were. Its session pair is
+// CLIProxyAPI's reading of Codex's thread headers, from which the client
+// whose rollouts hold the thread resolves the thread tree's root (§4); its
+// four counts are the response's (`inputTokens` the whole input, cached
+// included); its `organizationUuid` is the serving credential's workspace
+// (§3); and it names no `accountUuid`, since no pair joins a ChatGPT
+// credential's email to a ChatGPT user (its Account travels as nothing, and
+// the draining client keeps the email's hash beside it, as for Claude).
+//
 // A failed attempt is never reduced (§2 skips it). Strict: no email and no
 // email hash ever rides here (ADR-0137 §1), and a field this schema does not
 // name is refused rather than carried.
@@ -91,7 +103,8 @@ const GATEWAY_ID_FIELD_MAX = 256;
 const gatewayIdFieldSchema = z.string().min(1).max(GATEWAY_ID_FIELD_MAX);
 // Far above any one request's tokens; bounds a hostile push.
 export const GATEWAY_TOKEN_COUNT_MAX = 1_000_000_000;
-const tokenCountSchema = z.number().int().nonnegative().max(GATEWAY_TOKEN_COUNT_MAX);
+export const gatewayTokenCountSchema = z.number().int().nonnegative().max(GATEWAY_TOKEN_COUNT_MAX);
+export const gatewayModelSchema = z.string().min(1).max(200);
 export const reducedGatewayRecordSchema = z
   .object({
     executionId: gatewayIdFieldSchema,
@@ -99,16 +112,27 @@ export const reducedGatewayRecordSchema = z
     upstreamRequestId: gatewayIdFieldSchema.optional(),
     sessionId: sessionIdKeySchema.optional(),
     parentSessionId: sessionIdKeySchema.optional(),
-    inputTokens: tokenCountSchema,
-    outputTokens: tokenCountSchema,
-    cacheReadTokens: tokenCountSchema,
-    cacheCreationTokens: tokenCountSchema,
-    model: z.string().min(1).max(200),
+    provider: z.literal(OPENAI_PROVIDER).optional(),
+    inputTokens: gatewayTokenCountSchema,
+    outputTokens: gatewayTokenCountSchema,
+    cacheReadTokens: gatewayTokenCountSchema,
+    cacheCreationTokens: gatewayTokenCountSchema,
+    reasoningTokens: gatewayTokenCountSchema.optional(),
+    model: gatewayModelSchema,
     timestamp: z.string().datetime(),
     organizationUuid: organizationUuidKeySchema.optional(),
     accountUuid: accountUuidSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (r) =>
+      r.provider === OPENAI_PROVIDER
+        ? r.reasoningTokens !== undefined && r.accountUuid === undefined
+        : r.reasoningTokens === undefined,
+    {
+      message: "a Codex record carries reasoningTokens and no accountUuid; a Claude record neither",
+    },
+  );
 export type ReducedGatewayRecord = z.infer<typeof reducedGatewayRecordSchema>;
 
 // ── The Hub's Gateways (ADR-0141 §9) ─────────────────────────────────────────

@@ -188,7 +188,7 @@ export function machineUiEnabled(opts: {
 // retired SUBTITLE record whenever the fleet gate is off. The `week` entry is
 // the one deliberate divergence (ADR-0083, below).
 const RANGE_TEXT: Record<DateRangePreset, string> = {
-  "24h": "Last 24 hours",
+  today: "Today",
   // "This week", not "Last 7 days" — the week follows the Week setting
   // (ADR-0083) and an anchored one is not seven days back from today.
   week: "This week",

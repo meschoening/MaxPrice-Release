@@ -1,3 +1,5 @@
+import type { EventProvider } from "./provider";
+
 // The ONE fleet merge rule (ADR-0041, ADR-0103), defined ONCE for the stores
 // that MUST agree byte-for-byte: the engine's event store
 // (apps/sidecar/src/engine/store.ts); and the Hub, the client replica and the
@@ -21,8 +23,33 @@
 // absent requestId (`undefined`) and an empty-string requestId as DISTINCT keys
 // (`["id",null]` vs `["id",""]`), as required — `requestId` is `string |
 // undefined` on older records.
-export function fleetDedupKey(messageId: string, requestId: string | undefined): string {
-  return JSON.stringify([messageId, requestId ?? null]);
+//
+// The Provider is part of the key (ADR-0155 §4): a row of another Provider
+// than Anthropic's appends it as a third element (`["id","req","openai"]`),
+// so two Providers' rows with the same ids are two rows, and a copy carrying a
+// `provider` never supersedes one without. A Claude row carries none, and its
+// key is the two-element tuple exactly as before: the Hub, the replica and the
+// Local archive persist this string as their SQLite key, so it never moves.
+export function fleetDedupKey(
+  messageId: string,
+  requestId: string | undefined,
+  provider?: EventProvider,
+): string {
+  return provider === undefined
+    ? JSON.stringify([messageId, requestId ?? null])
+    : JSON.stringify([messageId, requestId ?? null, provider]);
+}
+
+// A row's dedup key, read off the row itself: a caller holding a row (a stored
+// event, a wire row, a stamp, a deletion) keys it here, so its Provider is
+// never left out of its identity. A forget's row ref is keyed the same way:
+// it carries its row's Provider (ADR-0155 §13), absent for a Claude row.
+export function fleetRowKey(row: {
+  messageId: string;
+  requestId?: string | undefined;
+  provider?: EventProvider | undefined;
+}): string {
+  return fleetDedupKey(row.messageId, row.requestId, row.provider);
 }
 
 // The four token counts every copy of a key carries. The structural type is

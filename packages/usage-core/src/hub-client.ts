@@ -3,6 +3,9 @@ import {
   HUB_SSE_EVENT,
   HUB_CREDENTIALS_PATH,
   hubAccountsConnection,
+  hubAnthropicAccounts,
+  hubOpenaiAccounts,
+  HUB_CHATGPT_REPORT_PATH,
   hubEventsPokeSchema,
   hubKeyless,
   hubMembershipProjection,
@@ -11,9 +14,14 @@ import {
   hubStatusSchema,
   hubWantsKey,
   splitSseFrames,
-  usageSampleSchema,
+  historySampleSchema,
+  isChatgptSample,
+  chatgptMembershipKey,
+  type ChatgptUsageSample,
   type HubAccount,
+  type HubChatgptReport,
   type HubGateway,
+  type HubOpenaiAccount,
   type HubConnection,
   type HubSamplesPushRequest,
   type SseFrame,
@@ -137,6 +145,23 @@ export type HubClientDeps = {
   // The Home membership's Account (null: none known), which the Hub's
   // per-Organization projection prefers (`hubMembershipProjection`).
   homeAccount?: () => string | null;
+  // Whether this client shows Claude's limits (#827, ADR-0153 §1): false
+  // while Anthropic is an Excluded provider, when the Hub's Claude
+  // Memberships project to nothing, and a Hub with no working claude.ai key
+  // is no reason to fall back (#831): its local poller reads nothing either.
+  // True when absent. Read at each frame, and again by `homeAccountChanged`
+  // when it flips.
+  claudeLimitsShown?: () => boolean;
+  // This machine's ChatGPT report (ADR-0155 §5, #831), read when one is
+  // sent; null while it has none to send (ChatGPT never tracked in this
+  // process), so a Claude-only client sends nothing. Absent: none ever.
+  chatgptReport?: () => HubChatgptReport | null;
+  // The least time between two reports a reading prompts (default 10 s); the
+  // report sent as a connect settles waits for none.
+  chatgptReportIntervalMs?: number;
+  // The Hub's ChatGPT Accounts as this client last read them moved
+  // (`hubOpenaiAccounts`).
+  onHubOpenaiAccounts?: () => void;
   // The Hub's Accounts as this client last read them moved (`hubAccounts`).
   onHubAccounts?: () => void;
   // `hubOwnsLiveState()` flipped (#685): whatever reads the Hub's Accounts
@@ -219,10 +244,19 @@ const EXCHANGE_FETCH_TIMEOUT_MS = 120_000;
 export type HubClientHandle = {
   configure: (config: HubClientConfig | null) => void;
   getState: () => HubConnection;
-  // The Accounts the configured Hub's last status listed (ADR-0139 §1), from
-  // its connect or its stream; null before any, and after configure() names
-  // another Hub or none.
+  // The Anthropic Accounts the configured Hub's last status listed (ADR-0139
+  // §1), from its connect or its stream; null before any, and after
+  // configure() names another Hub or none. A status's `openai` entries
+  // (ADR-0155 §9) are never among them: every surface that reads these is
+  // Claude's.
   hubAccounts: () => readonly HubAccount[] | null;
+  // The same status's `openai` entries (ADR-0155 §9, #831), which a client
+  // tracking ChatGPT shows while the Hub owns live state; null as
+  // `hubAccounts` is.
+  hubOpenaiAccounts: () => readonly HubOpenaiAccount[] | null;
+  // This machine's ChatGPT readings moved (either reader read): send the
+  // report, within `chatgptReportIntervalMs` of the last, if connected.
+  chatgptReadingsChanged: () => void;
   // Whether the Hub owns live state (ADR-0139 §1): connected, or reconnecting
   // from connected, when the local poller is still paused under the Hub's
   // remote state (a configure() to the same Hub, #685). False from any other
@@ -308,7 +342,35 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
   // The configured Hub's last parsed status (`hubAccounts`, re-projection on a
   // Home change). Cleared when configure() names another Hub or none.
   let lastStatus: HubStatus | null = null;
+  // Its Anthropic Accounts (`hubAccounts`), read once per status.
+  let lastAccounts: HubAccount[] | null = null;
   let lastAccountsJson = "null";
+  // …and its OpenAI ones (`hubOpenaiAccounts`).
+  let lastOpenai: HubOpenaiAccount[] | null = null;
+  let lastOpenaiJson = "null";
+  // The ChatGPT report (ADR-0155 §5, #831): one in flight at a time, the
+  // next waiting out the interval; the last one the Hub took on this stay in
+  // "connected", so an unchanged report is not sent twice, and every connect
+  // sends one.
+  const reportIntervalMs = deps.chatgptReportIntervalMs ?? 10_000;
+  let reportTimer: ReturnType<typeof setTimeout> | null = null;
+  let reporting: Promise<void> | null = null;
+  let reportAgain = false;
+  let reportSentAt = Number.NEGATIVE_INFINITY;
+  let reportTaken: string | null = null;
+  // Whether this stay's stream has delivered its first frame, so the Hub
+  // has this machine in its roster: no report goes before, or a report
+  // landing between a lingering old stream's close and the new stream's open
+  // would have its homes forgotten at once.
+  let subscribed = false;
+  // Each ChatGPT Membership's newest line the Hub has taken on this stay
+  // (ADR-0155 §6, §12): each report sends the lines written since, so a
+  // restarted Hub's history holds them. By Membership, since a Membership's
+  // own lines only ever move forward (a line a minute after its newest) while
+  // two Memberships' interleave. The lines held when the stay began went by
+  // its push-up and exchange.
+  const chatgptLinesThrough = new Map<string, string>();
+  let reportAbort: AbortController | null = null;
   // fail()'s "transition INTO fallback/mismatch" check must see through the
   // "connecting" state: connect() flips state to "connecting" at the top of
   // EVERY attempt — including the retry-timer attempts fired FROM fallback —
@@ -513,20 +575,127 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
       });
   }
 
-  // The Hub's Accounts as last read; announced when they move.
+  // The Hub's Anthropic Accounts as last read; announced when they move, so a
+  // change of its ChatGPT entries alone announces nothing (ADR-0155 §7).
   function recordStatus(status: HubStatus | null): void {
     lastStatus = status;
-    const json = JSON.stringify(status?.accounts ?? null);
+    lastAccounts = status === null ? null : hubAnthropicAccounts(status.accounts);
+    lastOpenai = status === null ? null : hubOpenaiAccounts(status.accounts);
+    const openaiJson = JSON.stringify(lastOpenai);
+    if (openaiJson !== lastOpenaiJson) {
+      lastOpenaiJson = openaiJson;
+      deps.onHubOpenaiAccounts?.();
+    }
+    const json = JSON.stringify(lastAccounts);
     if (json === lastAccountsJson) return;
     lastAccountsJson = json;
     deps.onHubAccounts?.();
   }
 
+  // Whether a status leaves this client with no working claude.ai key to
+  // stay for (`hubKeyless`), counted only while it shows Claude's limits.
+  function keylessFor(status: HubStatus): boolean {
+    return (deps.claudeLimitsShown?.() ?? true) && hubKeyless(status);
+  }
+
+  // Sends the report now, or once the interval since the last has passed;
+  // `settling` (a connect just settled) waits for nothing. One at a time: a
+  // request while one is in flight is taken up when it ends.
+  function requestReport(settling = false): void {
+    if (deps.chatgptReport === undefined || state !== "connected" || config === null) return;
+    if (!subscribed) return;
+    if (reporting !== null) {
+      reportAgain = true;
+      return;
+    }
+    if (reportTimer !== null) {
+      if (!settling) return;
+      clearTimeoutImpl(reportTimer);
+      reportTimer = null;
+    }
+    const wait = settling ? 0 : reportSentAt + reportIntervalMs - Date.now();
+    if (wait <= 0) return sendReport(config);
+    reportTimer = setTimeoutImpl(() => {
+      reportTimer = null;
+      // The interval has passed: send, unless this stay has ended.
+      if (state === "connected" && config !== null) sendReport(config);
+    }, wait);
+  }
+
+  function sendReport(c: HubClientConfig): void {
+    const report = deps.chatgptReport?.() ?? null;
+    if (report === null) return;
+    const body = JSON.stringify(report);
+    const lines = deps.store
+      .history()
+      .filter(
+        (s): s is ChatgptUsageSample =>
+          isChatgptSample(s) &&
+          s.capturedAt > (chatgptLinesThrough.get(chatgptMembershipKey(s)) ?? ""),
+      )
+      .slice(0, PUSH_UP_BATCH_SIZE);
+    if (body === reportTaken && lines.length === 0) return;
+    const mine = connection;
+    const abort = new AbortController();
+    reportAbort = abort;
+    reportSentAt = Date.now();
+    reporting = (async () => {
+      try {
+        // A failed push leaves the lines for the next report, and the report
+        // still goes.
+        if (lines.length > 0) {
+          try {
+            const pushed = await fetchImpl(`${c.url}/api/samples`, {
+              method: "POST",
+              headers: { ...headers(c), "content-type": "application/json" },
+              body: JSON.stringify({ samples: lines } satisfies HubSamplesPushRequest),
+              signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
+            });
+            if (mine !== connection) return;
+            if (pushed.ok) {
+              for (const line of lines)
+                chatgptLinesThrough.set(chatgptMembershipKey(line), line.capturedAt);
+            } else {
+              console.warn(`[usage-core] hub ChatGPT lines rejected (${pushed.status})`);
+            }
+          } catch (err) {
+            if (mine !== connection) return;
+            console.warn("[usage-core] hub ChatGPT lines failed:", err);
+          }
+        }
+        if (body === reportTaken) return;
+        const res = await fetchImpl(`${c.url}${HUB_CHATGPT_REPORT_PATH}`, {
+          method: "POST",
+          headers: { ...headers(c), "content-type": "application/json" },
+          body,
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
+        });
+        if (mine !== connection) return;
+        if (res.ok) reportTaken = body;
+        else console.warn(`[usage-core] hub ChatGPT report rejected (${res.status})`);
+      } catch (err) {
+        if (mine !== connection) return;
+        console.warn("[usage-core] hub ChatGPT report failed:", err);
+      }
+    })().finally(() => {
+      if (reportAbort === abort) reportAbort = null;
+      reporting = null;
+      if (reportAgain) {
+        reportAgain = false;
+        requestReport();
+      }
+    });
+  }
+
   // The per-Organization state the local poller shows while the Hub owns
   // polling, from the Hub's Memberships (ADR-0139 §10), the Home membership's
-  // Account preferred.
+  // Account preferred. None while Claude's limits are not shown (#827).
   function remoteStateOf(status: HubStatus) {
-    return hubMembershipProjection(status.accounts, deps.homeAccount?.() ?? null, Date.now());
+    return hubMembershipProjection(
+      (deps.claudeLimitsShown?.() ?? true) ? hubAnthropicAccounts(status.accounts) : [],
+      deps.homeAccount?.() ?? null,
+      Date.now(),
+    );
   }
 
   // healBudget: one heal per connect attempt — a successful heal POST recurses
@@ -572,6 +741,9 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
     // where onConnected fires — the ADR-0041 seam ([[HubFleetHooks]]). null ⇒ a
     // pre-event-sync hub (no `events` on its status).
     let hubEvents: { epoch: string; seq: number; deletionGeneration: number } | null = null;
+    // Each ChatGPT Membership's newest line the push-up below confirmed on the
+    // Hub, the stay's starting line cursors (`chatgptLinesThrough`, #831).
+    const chatgptSeed = new Map<string, string>();
     try {
       const statusRes = await fetchImpl(`${c.url}/api/status`, {
         headers: headers(c),
@@ -632,22 +804,26 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
       // Checked BEFORE the backfill: a keyless hub's history syncs once it is
       // re-keyed and the retry reconnects. A held key pending its first read,
       // or one reading `error`, keeps the client on the Hub (`hubKeyless`).
-      if (hubKeyless(hubStatus)) {
+      // So does a client that shows no Claude limit (Anthropic excluded,
+      // #831): its local poller reads nothing, and a Codex-only fleet's Hub
+      // holds no claude.ai key at all (`keylessFor`).
+      if (keylessFor(hubStatus)) {
         // The key-dead value is also this client's derived value — no working
         // key reads the same for every Organization. Every other display is
         // getCurrent().connection: the view Organization's state from the
         // Hub's Memberships (#267 item 2) — the sidecar's Quota organization.
-        deps.liveHub.patchStatus({ usageConnection: hubAccountsConnection(hubStatus.accounts) });
+        const keyAccounts = hubAnthropicAccounts(hubStatus.accounts);
+        deps.liveHub.patchStatus({ usageConnection: hubAccountsConnection(keyAccounts) });
         console.warn(
           "[usage-core] hub has no usable credential (" +
-            hubAccountsConnection(hubStatus.accounts) +
+            hubAccountsConnection(keyAccounts) +
             ") — falling back to local polling",
         );
         return fail(myEpoch, "keyless");
       }
 
-      // Backfill everything captured since our latest local sample.
-      const since = deps.store.latest()?.capturedAt;
+      // Backfill everything captured since our latest local line.
+      const since = backfillSince();
       const samplesUrl = `${c.url}/api/samples${since === undefined ? "" : `?since=${encodeURIComponent(since)}`}`;
       const samplesRes = await fetchImpl(samplesUrl, {
         headers: headers(c),
@@ -683,9 +859,15 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
           : pushUpFloor === null || hubLatest < pushUpFloor
             ? hubLatest
             : pushUpFloor;
-      const toPush = deps.store.all().filter((s) => s.capturedAt > cutoff);
+      // The ChatGPT lines held as the push is taken, by Membership: a line
+      // written after it is newer than its Membership's, so the stay's reports
+      // carry it.
+      const chatgptAtPush = deps.store.latestChatgptByMembership();
+      const toPush = deps.store.history().filter((s) => s.capturedAt > cutoff);
+      // How many of `toPush` the Hub acked, oldest first.
+      let acked = 0;
       if (toPush.length > 0) {
-        // Chunk into oldest-first batches (F27): store.all() is capturedAt-
+        // Chunk into oldest-first batches (F27): store.history() is capturedAt-
         // ascending, so slicing forward keeps each batch's tip monotonic. After
         // each acked batch advance pushUpFloor to that batch's last capturedAt
         // (everything ≤ it is now on the hub); a rejected/failed batch KEEPS the
@@ -707,6 +889,7 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
             if (epoch !== myEpoch) return;
             if (pushRes.ok) {
               pushUpFloor = batch[batch.length - 1]!.capturedAt;
+              acked += batch.length;
             } else {
               console.warn(
                 `[usage-core] hub push-up rejected (${pushRes.status}) — retrying on next reconnect`,
@@ -721,6 +904,30 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
         }
         // Every batch acked ⇒ nothing pending; clear the floor (as before).
         if (pushOk) pushUpFloor = null;
+      }
+      // Each Membership's cursor stops just before its first line the push
+      // did not land: its own lines are a minute apart at least, so its line
+      // before that one is the cursor, whatever other lines share a time.
+      const unlanded = new Map<string, string>();
+      for (const line of toPush.slice(acked)) {
+        if (!isChatgptSample(line)) continue;
+        const key = chatgptMembershipKey(line);
+        if (!unlanded.has(key)) unlanded.set(key, line.capturedAt);
+      }
+      for (const line of chatgptAtPush) {
+        const key = chatgptMembershipKey(line);
+        const first = unlanded.get(key);
+        if (first === undefined) {
+          chatgptSeed.set(key, line.capturedAt);
+          continue;
+        }
+        const before = deps.store
+          .history()
+          .filter(
+            (s) => isChatgptSample(s) && chatgptMembershipKey(s) === key && s.capturedAt < first,
+          )
+          .at(-1);
+        if (before !== undefined) chatgptSeed.set(key, before.capturedAt);
       }
     } catch (err) {
       if (epoch !== myEpoch) return;
@@ -747,15 +954,41 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
     // ADR-0041 seam: hand the event-sync engine the connection context AFTER
     // backfill settled and BEFORE the stream opens — it never opens its own.
     deps.fleet?.onConnected({ url: c.url, headers: headers(c), events: hubEvents });
+    chatgptLinesThrough.clear();
+    for (const [key, at] of chatgptSeed) chatgptLinesThrough.set(key, at);
     void openStream(c, myEpoch);
     requestExchange();
   }
 
-  // The current stay in "connected" ends: its exchange stops applying.
+  // The backfill's cursor (ADR-0155 §6): Claude's newest line held, as
+  // before, and never later than the newest ChatGPT line, so a ChatGPT line
+  // never hides a Claude sample from the Hub. With no Claude line there is no
+  // cursor: the whole history. A ChatGPT line the Hub holds older than both
+  // reaches this client only by the whole-history exchange; no live state
+  // waits on it, since each Membership's live reading rides the clients'
+  // reports and the Hub's status (#831).
+  function backfillSince(): string | undefined {
+    const claude = deps.store.latest()?.capturedAt;
+    const chatgpt = deps.store.latestChatgpt()?.capturedAt;
+    if (claude === undefined || chatgpt === undefined) return claude;
+    return claude < chatgpt ? claude : chatgpt;
+  }
+
+  // The current stay in "connected" ends: its exchange and its report stop
+  // applying, and the next connect sends the report again.
   function leaveConnection(): void {
     connection += 1;
     exchangeAbort?.abort();
     exchangeAbort = null;
+    reportAbort?.abort();
+    reportAbort = null;
+    if (reportTimer !== null) {
+      clearTimeoutImpl(reportTimer);
+      reportTimer = null;
+    }
+    reportAgain = false;
+    reportTaken = null;
+    subscribed = false;
   }
 
   // Whether the marker differs from now (header).
@@ -831,8 +1064,9 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
       if (deps.store.merge(pulled.data.samples).changed > 0) {
         deps.liveHub.patchStatus({ usageLastSampleAt: deps.store.latest()?.capturedAt ?? null });
       }
-      // The whole history, oldest first, batched as the push-up is.
-      const all = deps.store.all().slice();
+      // The whole history, both Providers' lines, oldest first, batched as the
+      // push-up is.
+      const all = deps.store.history().slice();
       for (let i = 0; i < all.length; i += PUSH_UP_BATCH_SIZE) {
         const batch = all.slice(i, i + PUSH_UP_BATCH_SIZE);
         const pushRes = await fetchImpl(`${c.url}/api/samples`, {
@@ -891,7 +1125,7 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
     let supplementalDone = false;
     const supplementalBackfill = async (): Promise<void> => {
       try {
-        const since = deps.store.latest()?.capturedAt;
+        const since = backfillSince();
         const url = `${c.url}/api/samples${since === undefined ? "" : `?since=${encodeURIComponent(since)}`}`;
         const res = await fetchImpl(url, {
           headers: headers(c),
@@ -958,6 +1192,10 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
           if (!supplementalDone) {
             supplementalDone = true;
             void supplementalBackfill();
+            // …and the Hub has this machine in its roster: every connect
+            // resends the report (ADR-0155 §12).
+            subscribed = true;
+            requestReport(true);
           }
         }
         // After consuming every complete frame, a `remainder` still over the cap
@@ -993,12 +1231,14 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
     if (data === "") return;
     try {
       if (event === HUB_SSE_EVENT.sample) {
-        const parsed = usageSampleSchema.safeParse(JSON.parse(data));
+        const parsed = historySampleSchema.safeParse(JSON.parse(data));
         if (!parsed.success) return;
         // Carried as it is, its Account stamp included (ADR-0139 §8).
         const { changed } = deps.store.merge([parsed.data]);
-        // hub:sample replicates ALL history. Live state rides hub:status.
-        if (changed > 0) {
+        // hub:sample replicates ALL history, both Providers' lines. Live state
+        // rides hub:status. The status's sample time is Claude's (`latest()`),
+        // so a ChatGPT line moves nothing a surface shows (ADR-0155 §7).
+        if (changed > 0 && !isChatgptSample(parsed.data)) {
           deps.liveHub.patchStatus({ usageLastSampleAt: deps.store.latest()?.capturedAt ?? null });
         }
       } else if (event === HUB_SSE_EVENT.status) {
@@ -1016,7 +1256,7 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
         // rides the retry. fail() aborts OUR stream from inside its own read
         // loop; the loop's abort.signal.aborted guards unwind it cleanly
         // without double-failing. A partial gap heals in the background.
-        if (hubKeyless(parsed.data)) {
+        if (keylessFor(parsed.data)) {
           fail(myEpoch, "keyless");
         } else if (config !== null) {
           healFromFrame(config, myEpoch, parsed.data, signal);
@@ -1089,11 +1329,16 @@ export function createHubClient(deps: HubClientDeps): HubClientHandle {
       });
     },
     getState: () => state,
-    hubAccounts: () => lastStatus?.accounts ?? null,
+    hubAccounts: () => lastAccounts,
+    hubOpenaiAccounts: () => lastOpenai,
+    chatgptReadingsChanged: () => requestReport(),
     hubOwnsLiveState: ownsLiveState,
     hubGateways: () => (lastStatus === null ? null : (lastStatus.gateways ?? [])),
     homeAccountChanged: () => {
       if (state !== "connected" || lastStatus === null) return;
+      // Claude's limits shown again on a Hub with no working key: the local
+      // poller takes over now, not at the next status frame (#831).
+      if (keylessFor(lastStatus)) return fail(epoch, "keyless");
       deps.localPoller.setRemoteState(remoteStateOf(lastStatus));
       emitCurrent();
       deps.liveHub.patchStatus({ usageConnection: deps.localPoller.getCurrent().connection });

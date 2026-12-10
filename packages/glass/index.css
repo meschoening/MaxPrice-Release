@@ -1,74 +1,97 @@
 /* ============================================================
-   @maxprice/glass — the Glass design system (ADR-0043).
+   @maxprice/glass — the Glass design system (ADR-0043, as ADR-0161 rebuilt
+   it for Map 11).
 
-   One source of truth for both apps: tokens (both color modes), the
-   ambient wash, the material recipes, and the T1 form primitives.
-   This file IS the design system's source of truth: the Glass mocks
-   and the NOTES.md that once served as the visual contract are
-   retired to history (ADR-0088). Page-level layout stays per-app —
-   this file is the system, not the pages.
+   One source of truth for every app: the tokens of the three Themes, the
+   Wash, the surface recipes, and the shared controls. Page-level layout stays
+   per app — this file is the system, not the pages. "Glass" is a name now,
+   not a material (ADR-0161 §12): no surface is translucent or blurred in any
+   Theme, and nothing here spends `backdrop-filter` (ADR-0161 §1).
 
-   Theming: each app's public/theme-boot.js stamps a RESOLVED
-   `data-theme="light"|"dark"` on <html> before first paint and
-   re-stamps on OS flips while the preference is "system". Because
-   the attribute is always present and always resolved, the dark
-   tokens live in ONE attribute-scoped block — no media-query
-   fallback, no duplication.
+   Theming (ADR-0160): each app's public/theme-boot.js stamps a RESOLVED
+   `data-theme="light"|"black"|"classic"` on <html> before first paint and
+   re-stamps on OS flips while the Theme preference is Match the system. The
+   attribute is always present, so Light's tokens sit in the bare `:root`
+   block and each dark Theme overrides them in one attribute-scoped block —
+   no media-query fallback, no duplication.
+
+   Surfaces (ADR-0161 §1):
+   - the page is the Wash in Light and Classic, and plain `#000` in Black;
+   - a Container (`.panel`) is an opaque `--panel` fill with a 1px border and,
+     in Light and Classic, one soft shadow;
+   - a floating surface (menu, popover, dialog, the finder, tooltip, toast)
+     is the opaque `--raised` fill with a 1px border and, in Light and
+     Classic, the larger `--raised-shadow`;
+   - a control is a flat `--control` fill: no inner highlight, no shadow.
+
+   Radii (ADR-0161 §2): 16px Containers and floating surfaces, 10px controls,
+   rows, inputs and tooltips, 6px tags and marks, 3px meters, thin bars and
+   swatches, round for dots and the toggle. A track that holds controls takes
+   the control's radius plus its padding. No control is a pill.
+
+   Selected (ADR-0162 §7): a selected or pressed segment, tab or navigation
+   item is its `--selected` fill, with its label in the text colour at
+   weight 650; a selected row or option is its `--selected-row` fill. No
+   accent bar is drawn, under a label or at a row's edge. Keyboard focus stays the 2px
+   accent outline, 2px off the element: the only accent line on a control.
    ============================================================ */
 
 @import "@fontsource-variable/manrope";
 
-/* ================= tokens ================= */
+/* ================= tokens: Light, and every Theme's shared values ========= */
 :root {
   color-scheme: light;
 
-  /* the glass material. --panel-opaque is the translucent panel composited
-     over the wash base — always defined, in both modes, so surfaces that must
-     be opaque UNCONDITIONALLY (the hub's tray popout, which floats over the
-     desktop that backdrop-filter cannot blur through) share one value with the
-     T4 reduce-transparency fallback below instead of restating it. */
-  --panel: oklch(100% 0 0 / 0.55);
-  --panel-opaque: oklch(98% 0.005 275);
-  --panel-border: oklch(100% 0 0 / 0.7);
-  --panel-inner: inset 0 1px 0 oklch(100% 0 0 / 0.8);
-  --panel-shadow: 0 8px 32px oklch(30% 0.05 280 / 0.12);
-  --chip-shadow: 0 2px 10px oklch(30% 0.05 280 / 0.1);
+  /* radii (ADR-0161 §2) */
+  --radius-container: 16px;
+  --radius-control: 10px;
+  --radius-tag: 6px;
+  --radius-meter: 3px;
 
-  /* frost radii per tier — collapsed to none by the reduce-transparency
-     fallback below (mode-independent, so :root only). Opt-in per surface
-     (ADR-0075): only content-overlap surfaces spend them — floating leaves
-     (menu/kmenu/toast + per-app leaves and dialogs), sticky heads, and the
-     sidebar flyout. The base .panel/.chip/.seg recipes carry NO frost. */
-  --frost-panel: blur(24px);
-  --frost-chip: blur(12px);
-  --frost-toast: blur(16px);
-  /* the lists' sticky column head — deliberately above every tier above:
-     this is the system's one frost whose backdrop is TEXT rather than the
-     wash, and 13px row type has to dissolve outright for a 10.5px uppercase
-     label to read over it (the chip's 12px only softens letterforms that then
-     still parse). Radius is free (the blur budget's radius sweep: 8→40
-     measured flat on both engines), so it gets spent where legibility needs
-     it. */
-  --frost-head: blur(30px);
+  /* surfaces. --panel is a Container's fill (the colour the tray popout has
+     always worn), --raised a floating surface's, --control a control's flat
+     fill. --selected is the fill under a selected or pressed segment, tab or
+     navigation item, as strong as a text-colour label on it allows at Lc 75
+     with the focus ring at 3:1. --selected-row is a selected row's or
+     option's, which also carries soft text and series colours, so it is as
+     strong as they allow: soft at 4.5:1 (Lc 60 on Black), every series at
+     3:1 (ADR-0161 §8). The measurements are in ADR-0162's Status. */
+  --panel: oklch(98% 0.005 275);
+  --panel-border: oklch(99.5% 0 0);
+  --panel-shadow: 0 8px 32px oklch(30% 0.05 280 / 0.1);
+  --raised: oklch(99% 0.004 275);
+  --raised-border: oklch(30% 0.03 280 / 0.12);
+  --raised-shadow: 0 18px 50px oklch(30% 0.05 280 / 0.2);
+  --control: oklch(30% 0.03 280 / 0.06);
+  --control-hover: oklch(30% 0.03 280 / 0.1);
+  --control-border: oklch(30% 0.03 280 / 0.1);
+  --selected: oklch(51% 0.14 250 / 0.22);
+  --selected-row: oklch(51% 0.14 250 / 0.14);
 
-  /* ink */
+  /* ink. Faint never carries information (ADR-0161 §5): it is for
+     placeholders, disabled rows, chevrons, the comparison line and the cursor
+     rule. Axis values, labels, table heads and hints are --soft. */
   --text: oklch(22% 0.03 280);
   --soft: oklch(46% 0.03 278);
-  --accent: oklch(56% 0.19 250);
+  --faint: oklch(62% 0.02 278);
+  --accent: oklch(51% 0.14 250);
   --hairline: oklch(30% 0.03 280 / 0.12);
   --halo: oklch(100% 0 0 / 0.8); /* peak-label paint-order halo */
 
   /* status: --live is the streaming green; --up the spend-up delta amber
-     (a different role from --warn, deliberately); the T1 triad backs the
-     hub console and every status dot — --good aliases --live (one green). */
-  --live: oklch(56% 0.15 155);
+     (a different role from --warn, deliberately); --good aliases --live (one
+     green). Red is a mark, never small text (ADR-0161 §6): --bad draws
+     meters, dots, icons and large figures, and --bad-text is the one label
+     set in red: a danger button's, and a menu's destructive action
+     (`.opt.danger`, ADR-0166 §4), held to 4.5:1 on their own fills. */
+  --live: oklch(50% 0.12 155);
   --up: oklch(48% 0.12 65);
   --good: var(--live);
-  --warn: oklch(58% 0.14 75);
+  --warn: oklch(52% 0.11 75);
   --bad: oklch(55% 0.2 25);
+  --bad-text: oklch(51% 0.19 25); /* 5:1 on a hovered control in a Container */
 
-  /* T7: the modal scrim — a FLAT tint, never frosted (a full-viewport
-     backdrop-filter is the one forbidden move in the blur budget). */
+  /* the modal scrim — a flat tint */
   --scrim: oklch(20% 0.02 280 / 0.4);
 
   /* chart chrome */
@@ -76,48 +99,77 @@
   --grid: oklch(30% 0.03 280 / 0.14);
   --ring-track: oklch(30% 0.03 280 / 0.14);
 
-  /* Aurora's pair — the live window's trackers only (ring + limit meter):
-     the one true glow in the glass system, earned by liveness. */
-  --accent-a: oklch(58% 0.15 220);
+  /* the live window's trackers only (ring + limit meter): the meter's start,
+     its end, and the one glow in the system, earned by liveness. */
+  --accent-a: oklch(56% 0.1 220);
   --accent-b: oklch(52% 0.22 300);
   --accent-glow: oklch(50% 0.12 265 / 0.3);
 
-  /* data-series palettes. CSS is canonical for color (T3 §3): the TS
-     palettes in packages/shared (MODEL_COLORS / PROJECT_PALETTE /
-     MACHINE_PALETTE / TOKEN_COLORS) are var() refs onto these tokens —
-     the mode-specific values live here only. */
-  --fable: oklch(68% 0.13 85);
-  --opus: oklch(54% 0.19 295);
+  /* the lens orb's gradient (`.logo`). Its own pair, not --accent and --opus:
+     the app icons are baked from these Light values (ADR-0045,
+     scripts/gen-icon-sources.ts), and the icons are not this design
+     system's to change. */
+  --logo-a: oklch(56% 0.19 250);
+  --logo-b: oklch(54% 0.19 295);
+
+  /* data-series palettes. CSS is canonical for colour: the TS palettes in
+     packages/shared (MODEL_COLORS / PROJECT_PALETTE / MACHINE_PALETTE /
+     TOKEN_COLORS) are var() refs onto these tokens. Light's series are
+     re-stepped by ADR-0161 §9's rule, measured on the opaque Container: each
+     holds hue (chroma only fitted to sRGB), every adjacent pair is ΔE 8+
+     under colour-vision deficiency and ΔE 15+ with normal vision, and each
+     holds 3:1 on a Container and on a selected row. */
+  --fable: oklch(60% 0.12 85);
+  --opus: oklch(43% 0.19 295);
   --sonnet: oklch(54% 0.17 260);
-  --haiku: oklch(60% 0.12 175);
+  --haiku: oklch(59% 0.11 175);
+  /* ChatGPT's families (#801): measured as ADR-0161 §8 measures Claude's,
+     each 3:1 on a Container and on a selected row, every pair of all eight
+     ΔE00 20+ with normal vision and each neighbour in the legend order
+     ΔE00 8+ under colour-vision deficiency. */
+  --astra: oklch(52% 0.15 350);
+  --sol: oklch(44% 0.135 145);
+  --terra: oklch(58% 0.12 40);
+  --luna: oklch(40% 0.07 215);
   --model-unknown: oklch(55% 0.01 280);
-  --proj-1: oklch(58% 0.14 25);
+  --proj-1: oklch(46% 0.14 25);
   --proj-2: oklch(55% 0.13 145);
   --proj-3: oklch(54% 0.15 260);
-  --proj-4: oklch(55% 0.16 320);
-  --proj-5: oklch(56% 0.12 200);
+  --proj-4: oklch(48% 0.16 320);
+  --proj-5: oklch(59% 0.1 200);
   --proj-6: oklch(57% 0.13 60);
   --proj-other: oklch(55% 0.02 280);
-  --mach-1: oklch(56% 0.15 220);
-  --mach-2: oklch(55% 0.17 300);
-  --mach-3: oklch(56% 0.13 155);
-  --mach-4: oklch(60% 0.13 60);
-  --mach-5: oklch(58% 0.15 340);
-  --mach-6: oklch(56% 0.16 25);
+  --mach-1: oklch(56% 0.1 220);
+  --mach-2: oklch(54% 0.17 300);
+  --mach-3: oklch(58% 0.13 155);
+  --mach-4: oklch(52% 0.12 60);
+  --mach-5: oklch(60% 0.15 340);
+  --mach-6: oklch(51% 0.16 25);
   --mach-other: oklch(55% 0.02 280);
-  --tt-output: oklch(56% 0.19 250);
-  --tt-input: oklch(58% 0.13 180);
-  --tt-create: oklch(64% 0.13 85);
+  --tt-output: oklch(56% 0.16 250);
+  --tt-input: oklch(58% 0.1 180);
+  --tt-create: oklch(60% 0.12 85);
   --tt-read: oklch(60% 0.14 340);
 
-  /* the ambient wash: three layered radial fields on a base color. Fields
-     only — the dot lattice the mocks layered over them was dropped, so
-     nothing here should reintroduce a repeating overlay pattern. */
+  /* the Wash: three layered radial fields on a base colour, the page in
+     Light and Classic. Fields only — nothing here should reintroduce a
+     repeating overlay pattern. It shows around Containers, never through
+     one. */
   --wash-base: oklch(96% 0.01 270);
+  /* The Provider marks (ADR-0162 §3): an orange C for Claude, and for ChatGPT
+     a G in the text colour with the page colour as its letter. */
+  --mark-claude: oklch(58% 0.16 45);
+  --mark-claude-ink: #fff;
   --wash:
     radial-gradient(1400px 1000px at 14% -4%, oklch(90% 0.06 280 / 0.6), transparent 68%),
     radial-gradient(1350px 950px at 92% 108%, oklch(92% 0.05 60 / 0.5), transparent 65%),
     radial-gradient(1150px 820px at 102% 40%, oklch(91% 0.05 200 / 0.5), transparent 62%);
+
+  /* the Provider marks (ADR-0162 §3): Claude's orange box with its letter
+     in the page's ink; ChatGPT's G is drawn in the text colour with the page
+     colour as its letter, so it takes no token of its own. */
+  --mark-claude: oklch(58% 0.16 45);
+  --mark-claude-ink: #fff;
 
   /* type + motion */
   --font-sans: "Manrope Variable", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
@@ -125,18 +177,114 @@
   --ease-glass: cubic-bezier(0.22, 0.8, 0.36, 1); /* the 450ms morph curve */
 }
 
-:root[data-theme="dark"] {
+/* ================= Black: true black, no Wash, no shadow (ADR-0161 §1, §8) */
+/* The old dark's colours except where the contrast measurements (#783)
+   failed them. Text is held to APCA as well as WCAG on true black. */
+:root[data-theme="black"] {
   color-scheme: dark;
 
-  --panel: oklch(26% 0.03 285 / 0.45);
-  --panel-opaque: oklch(21% 0.025 285);
-  --panel-border: oklch(80% 0.04 280 / 0.28);
-  --panel-inner: inset 0 1px 0 oklch(95% 0.02 280 / 0.14);
+  --panel: #0e0e0e;
+  --panel-border: oklch(100% 0 0 / 0.1);
+  /* No shadow, spelled as an empty one: `none` would void every box-shadow
+     list that leads with the token (a hot limit card's ring). */
+  --panel-shadow: 0 0 0 transparent;
+  --raised: oklch(21% 0 0);
+  --raised-border: oklch(100% 0 0 / 0.12);
+  --raised-shadow: 0 0 0 transparent;
+  --control: oklch(100% 0 0 / 0.07);
+  --control-hover: oklch(100% 0 0 / 0.11);
+  --control-border: transparent;
+  --selected: oklch(100% 0 0 / 0.2);
+  --selected-row: oklch(100% 0 0 / 0.13);
+
+  --text: oklch(95% 0 0);
+  --soft: oklch(80% 0 0);
+  --faint: oklch(61% 0 0);
+  --accent: oklch(78% 0.116 250);
+  --hairline: oklch(100% 0 0 / 0.1);
+  --halo: oklch(14% 0 0 / 0.8);
+
+  --live: oklch(78% 0.16 155);
+  --up: oklch(83% 0.12 80);
+  --warn: oklch(82% 0.13 80);
+  --bad: oklch(72% 0.17 25);
+  --bad-text: oklch(79% 0.12 25);
+
+  --scrim: oklch(0% 0 0 / 0.66);
+
+  --ghost: oklch(80% 0 0);
+  --grid: oklch(100% 0 0 / 0.1);
+  --ring-track: oklch(100% 0 0 / 0.14);
+
+  --accent-a: oklch(80% 0.15 210);
+  --accent-b: oklch(70% 0.2 300);
+  --accent-glow: oklch(75% 0.18 250 / 0.6);
+
+  --logo-a: oklch(74% 0.15 250);
+  --logo-b: oklch(73% 0.17 295);
+
+  --fable: oklch(82% 0.12 85);
+  --opus: oklch(64% 0.17 295);
+  --sonnet: oklch(76% 0.12 260);
+  --haiku: oklch(77% 0.12 175);
+  /* ChatGPT's families (#801): measured as ADR-0161 §8 measures Claude's,
+     each 3:1 on a Container and on a selected row, every pair of all eight
+     ΔE00 20+ with normal vision and each neighbour in the legend order
+     ΔE00 8+ under colour-vision deficiency. */
+  --astra: oklch(62% 0.15 350);
+  --sol: oklch(62% 0.14 145);
+  --terra: oklch(76% 0.12 40);
+  --luna: oklch(86% 0.1 215);
+  --model-unknown: oklch(72% 0 0);
+  --proj-1: oklch(65% 0.13 25);
+  --proj-2: oklch(74% 0.13 145);
+  --proj-3: oklch(72% 0.14 260);
+  --proj-4: oklch(65% 0.15 320);
+  --proj-5: oklch(74% 0.11 200);
+  --proj-6: oklch(75% 0.12 60);
+  --proj-other: oklch(70% 0 0);
+  --mach-1: oklch(76% 0.14 220);
+  --mach-2: oklch(68% 0.16 300);
+  --mach-3: oklch(76% 0.13 155);
+  --mach-4: oklch(68% 0.12 60);
+  --mach-5: oklch(76% 0.13 340);
+  --mach-6: oklch(65% 0.14 25);
+  --mach-other: oklch(70% 0 0);
+  --tt-output: oklch(74% 0.15 250);
+  --tt-input: oklch(76% 0.12 180);
+  --tt-create: oklch(80% 0.12 85);
+  --tt-read: oklch(76% 0.13 340);
+
+  --wash-base: #000;
+  --mark-claude: oklch(76% 0.13 50);
+  --mark-claude-ink: #000;
+  --wash: none;
+
+  --mark-claude: oklch(76% 0.13 50);
+  --mark-claude-ink: #000;
+}
+
+/* ================= Classic: the old dark's colours, exactly (ADR-0161 §10) */
+/* It gains only what the new geometry needs: the faint colour, the opaque
+   Container and raised fills and the selected fill. */
+:root[data-theme="classic"] {
+  color-scheme: dark;
+
+  --panel: oklch(21% 0.025 285);
+  --panel-border: oklch(38% 0.035 281);
   --panel-shadow: 0 8px 32px oklch(5% 0.02 280 / 0.5);
-  --chip-shadow: 0 2px 10px oklch(5% 0.02 280 / 0.45);
+  --raised: oklch(22% 0.03 285);
+  --raised-border: oklch(80% 0.04 280 / 0.22);
+  --raised-shadow: 0 20px 60px oklch(5% 0.02 280 / 0.7);
+  --control: oklch(95% 0.02 280 / 0.07);
+  --control-hover: oklch(95% 0.02 280 / 0.12);
+  --control-border: oklch(80% 0.04 280 / 0.16);
+  --selected: oklch(74% 0.15 250 / 0.36);
+  --selected-row: oklch(74% 0.15 250 / 0.19);
 
   --text: oklch(94% 0.01 280);
   --soft: oklch(70% 0.02 280);
+  --faint: oklch(54% 0.02 280);
   --accent: oklch(74% 0.15 250);
   --hairline: oklch(95% 0.02 280 / 0.12);
   --halo: oklch(22% 0.03 285 / 0.8);
@@ -145,6 +293,7 @@
   --up: oklch(83% 0.12 80);
   --warn: oklch(82% 0.13 80);
   --bad: oklch(72% 0.17 25);
+  --bad-text: var(--bad);
 
   --scrim: oklch(8% 0.02 280 / 0.55);
 
@@ -156,10 +305,21 @@
   --accent-b: oklch(70% 0.2 300);
   --accent-glow: oklch(75% 0.18 250 / 0.6);
 
+  --logo-a: oklch(74% 0.15 250);
+  --logo-b: oklch(73% 0.17 295);
+
   --fable: oklch(82% 0.12 85);
   --opus: oklch(73% 0.17 295);
   --sonnet: oklch(73% 0.15 260);
   --haiku: oklch(77% 0.12 175);
+  /* ChatGPT's families (#801): measured as ADR-0161 §8 measures Claude's,
+     each 3:1 on a Container and on a selected row, every pair of all eight
+     ΔE00 20+ with normal vision and each neighbour in the legend order
+     ΔE00 8+ under colour-vision deficiency. */
+  --astra: oklch(62% 0.15 350);
+  --sol: oklch(62% 0.14 145);
+  --terra: oklch(76% 0.12 40);
+  --luna: oklch(86% 0.1 215);
   --model-unknown: oklch(72% 0.01 280);
   --proj-1: oklch(74% 0.13 25);
   --proj-2: oklch(74% 0.13 145);
@@ -181,41 +341,25 @@
   --tt-read: oklch(76% 0.13 340);
 
   --wash-base: oklch(16% 0.03 285);
+  --mark-claude: oklch(76% 0.13 50);
+  --mark-claude-ink: #000;
   --wash:
     radial-gradient(1400px 1000px at 14% -4%, oklch(30% 0.09 300 / 0.55), transparent 68%),
     radial-gradient(1350px 950px at 92% 108%, oklch(26% 0.08 220 / 0.5), transparent 65%),
     radial-gradient(1150px 820px at 102% 40%, oklch(24% 0.07 340 / 0.4), transparent 62%);
-}
 
-/* ============ reduced transparency (T4's a11y fallback) ============ */
-/* theme-boot.js stamps data-reduce-transparency when the OS asks via
-   prefers-reduced-transparency (Chromium/WebView2) or the stored override is
-   set (the macOS Settings switch — WebKit has no such query). Panels drop
-   their frost and go opaque — values composite the translucent panel over
-   the wash base — while the wash, ink, shadows, and data-series tokens
-   carry over untouched. */
-/* --panel-opaque already carries the per-mode value (it flips in the dark
-   block above, on this same :root element), so one declaration covers both
-   modes and the dark block below only has to restate --panel-border. */
-:root[data-reduce-transparency] {
-  --panel: var(--panel-opaque);
-  --panel-border: oklch(99.5% 0 0);
-  --frost-panel: none;
-  --frost-chip: none;
-  --frost-toast: none;
-  --frost-head: none;
-}
-
-:root[data-reduce-transparency][data-theme="dark"] {
-  --panel-border: oklch(38% 0.035 281);
+  --mark-claude: oklch(76% 0.13 50);
+  --mark-claude-ink: #000;
 }
 
 /* ================= base ================= */
-/* The room: the wash paints the root background, static (T4: never animate
-   or scroll-shift it — panels move, the room doesn't). */
+/* The room: the Wash paints the root background, static (never animate or
+   scroll-shift it — Containers move, the room doesn't). Body type is 14px
+   (ADR-0161 §3); nothing that is read is set under 12px. */
 body {
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 500;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
   color: var(--text);
@@ -229,69 +373,61 @@ body {
 }
 
 /* The only true code contexts (Settings path/command snippets) fall back to
-   the system mono stack — no second font shipped for two rows (T3 §4).
-   Numerals everywhere else are Manrope tabular-nums via the body rule. */
+   the system mono stack — no second font shipped for two rows. Numerals
+   everywhere else are Manrope tabular-nums via the body rule. */
 code,
 pre,
 kbd {
   font-family: var(--font-mono);
 }
 
-/* Focus follows each element's own radius. (The mocks also forced
-   border-radius: 999px here — mock-only: everything focusable there was
-   already a pill; forcing it app-wide would reshape focused rectangles.) */
+/* Focus follows each element's own radius. */
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-/* ================= the glass material ================= */
-/* NO backdrop-filter here — frost is opt-in, per surface, and only for
-   surfaces that can have CONTENT behind them (ADR-0075). A docked panel's
-   backdrop is the static wash, and blurring a soft gradient reproduces it
-   (measured: <0.5% of pixels move); meanwhile Chromium re-renders EVERY
-   backdrop-filter surface on EVERY composited frame, so with the system's
-   always-on pulses a page of frosted panels pins 15–50% of a GPU doing
-   nothing. The glass read lives in the tint + border + inner highlight +
-   shadow below. Surfaces that do overlap content (floating leaves, sticky
-   heads, the sidebar FLYOUT state) declare their own frost from the
-   --frost-* tiers. */
+/* ================= surfaces ================= */
+/* A Container: every group sits in one (ADR-0161 §1). */
 .panel {
   background: var(--panel);
   border: 1px solid var(--panel-border);
-  box-shadow: var(--panel-shadow), var(--panel-inner);
-  border-radius: 20px;
+  box-shadow: var(--panel-shadow);
+  border-radius: var(--radius-container);
 }
 
-/* Every control is a pill wearing the panel material. */
+/* ================= controls ================= */
+/* A button. Flat fill, 10px corners, 13px/600 label (ADR-0161 §2, §3). */
 .chip,
 .seg {
-  background: var(--panel);
-  border: 1px solid var(--panel-border);
-  box-shadow: var(--chip-shadow), var(--panel-inner);
-  border-radius: 999px;
+  background: var(--control);
+  border: 1px solid var(--control-border);
 }
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 13px;
-  font-size: 12px;
-  font-weight: 500;
+  padding: 4px 12px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  font-weight: 600;
   color: var(--soft);
   transition:
     color 0.15s,
-    border-color 0.15s;
+    background-color 0.15s;
 }
 .chip:hover:not(:disabled) {
   color: var(--text);
-  border-color: color-mix(in oklch, var(--accent) 35%, var(--panel-border));
+  background: var(--control-hover);
 }
-.chip.active {
-  background: color-mix(in oklch, var(--accent) 25%, transparent);
-  border-color: color-mix(in oklch, var(--accent) 45%, var(--panel-border));
-  color: var(--text);
-  font-weight: 600;
+/* The primary button: an inverted fill, the text colour under a label in
+   the page colour (16:1 or more in every Theme). It is an action, not a
+   selected state. */
+.chip.active,
+.chip.active:hover:not(:disabled) {
+  background: var(--text);
+  border-color: transparent;
+  color: var(--wash-base);
 }
 .chip.inert {
   opacity: 0.7;
@@ -299,34 +435,30 @@ kbd {
 }
 .chip.inert:hover {
   color: var(--soft);
-  border-color: var(--panel-border);
+  background: var(--control);
 }
 /* Status-tinted chips: warn (degraded/reconnecting states) mirrors danger. */
 .chip.warn {
   color: var(--warn);
-  border-color: color-mix(in oklch, var(--warn) 35%, var(--panel-border));
 }
-/* T1: the danger chip — destructive actions. Same recipe, bad tint. */
-.chip.danger {
-  color: var(--bad);
-  border-color: color-mix(in oklch, var(--bad) 35%, var(--panel-border));
-}
+/* The danger button — destructive actions. Its label, and a menu's
+   destructive action (`.opt.danger`), are the only red small text (ADR-0161
+   §6, ADR-0166 §4). */
+.chip.danger,
 .chip.danger:hover:not(:disabled) {
-  color: var(--bad);
-  border-color: color-mix(in oklch, var(--bad) 60%, var(--panel-border));
+  color: var(--bad-text);
 }
 .chip.ghost-btn {
   background: transparent;
   border-color: transparent;
-  box-shadow: none;
 }
 .chip.ghost-btn:hover:not(:disabled) {
   color: var(--text);
-  border-color: transparent;
+  background: var(--control);
 }
 .chip svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 .icon-chip {
   padding: 6px;
@@ -336,16 +468,19 @@ kbd {
   height: 15px;
 }
 
+/* A segmented control: a 13px track (the 10px control radius plus its 3px
+   padding) holding 10px segments. */
 .seg {
   display: inline-flex;
   padding: 3px;
   gap: 2px;
+  border-radius: calc(var(--radius-control) + 3px);
 }
 .seg button {
-  padding: 3.5px 12px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
+  padding: 3px 12px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  font-weight: 600;
   color: var(--soft);
   transition:
     color 0.15s,
@@ -355,34 +490,26 @@ kbd {
   color: var(--text);
 }
 .seg button.active {
-  background: color-mix(in oklch, var(--accent) 25%, transparent);
+  background: var(--selected);
   color: var(--text);
-  font-weight: 600;
+  font-weight: 650;
 }
-/* T6: the mini seg — a page-local toggle living inside a panel (e.g. the
-   session summary strip's cost/tokens split metric). */
-.seg.seg-mini button {
-  padding: 1.5px 10px;
-  font-size: 11px;
-}
-
+/* A section label. 12px, sentence case, never uppercase (ADR-0161 §3), and
+   --soft because it carries information (§5). */
 .eyebrow {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--soft);
 }
 
-/* Menus are floating glass leaves; positioning is the caller's. */
+/* ================= floating surfaces ================= */
+/* Menus are opaque floating leaves; positioning is the caller's. */
 .menu {
   padding: 5px;
-  border-radius: 14px;
-  background: var(--panel);
-  -webkit-backdrop-filter: var(--frost-chip);
-  backdrop-filter: var(--frost-chip);
-  border: 1px solid var(--panel-border);
-  box-shadow: var(--chip-shadow), var(--panel-inner);
+  border-radius: var(--radius-container);
+  background: var(--raised);
+  border: 1px solid var(--raised-border);
+  box-shadow: var(--raised-shadow);
 }
 .opt {
   display: flex;
@@ -391,40 +518,106 @@ kbd {
   width: 100%;
   text-align: left;
   padding: 6px 9px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
   cursor: pointer;
 }
 .opt:hover {
-  background: color-mix(in oklch, var(--text) 6%, transparent);
+  background: var(--control);
+}
+/* The chosen option of a single-select list (role="option", on the option
+   or on the item around it) wears the selected row fill (ADR-0162 §7). A
+   multi-select list's (aria-multiselectable) checked box marks its own
+   state, so its rows take no fill. */
+.opt[aria-selected="true"],
+:not([aria-multiselectable="true"]) > [aria-selected="true"] > .opt {
+  background: var(--selected-row);
+}
+/* Menus (ADR-0166 §4). One choice: the chosen option is the selected fill
+   above with a `.tick` after its label. Several choices: every option leads
+   with a square `.box`, filled and ticked when chosen (`.opt.checked`; a
+   dash for some of its own choices, `.opt.half`), and
+   the row takes no fill. Actions carry no mark; a destructive one
+   (`.opt.danger`) sits below an `.opt-sep` with its label in the danger
+   colour. No option leads with a round box. */
+.opt .tick {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-left: auto;
+  color: var(--accent);
 }
 .opt .box {
   width: 15px;
   height: 15px;
   flex-shrink: 0;
-  border-radius: 50%;
-  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  border: 1px solid color-mix(in oklch, var(--soft) 60%, transparent);
   display: grid;
   place-items: center;
-  background: color-mix(in oklch, var(--text) 5%, transparent);
+  background: var(--control);
 }
-.opt.checked .box {
-  background: color-mix(in oklch, var(--accent) 30%, transparent);
-  border-color: color-mix(in oklch, var(--accent) 50%, var(--panel-border));
+.opt.checked .box,
+.opt.half .box {
+  background: var(--accent);
+  border-color: var(--accent);
 }
 .opt .box svg {
-  width: 9px;
-  height: 9px;
-  color: var(--text);
+  width: 10px;
+  height: 10px;
+  color: var(--wash-base);
   display: none;
 }
-.opt.checked .box svg {
+.opt.checked .box svg,
+.opt.half .box svg {
   display: block;
+}
+.opt.danger {
+  color: var(--bad-text);
+}
+.opt.danger:hover {
+  background: color-mix(in oklch, var(--bad) 12%, transparent);
+}
+/* A list's one-line head, and the line a search that finds nothing shows in
+   place of its options (`No <thing> matches "<text>"`). */
+.menu-head {
+  padding: 6px 9px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--soft);
+}
+.menu-none {
+  padding: 16px 9px;
+  font-size: 13px;
+  color: var(--soft);
+  text-align: center;
+}
+/* A search field above a list's options (a menu's, or a dialog's): the input
+   with a soft magnifier inside its left edge. */
+.search-field {
+  position: relative;
+  display: block;
+}
+.search-field > svg {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translateY(-50%);
+  color: var(--soft);
+  pointer-events: none;
+}
+.search-field > .input {
+  padding-left: 32px;
+}
+.menu > .search-field {
+  margin-bottom: 5px;
 }
 .opt em {
   font-style: normal;
   color: var(--soft);
-  font-size: 11px;
+  font-size: 12px;
 }
 .opt-sep {
   height: 1px;
@@ -432,66 +625,64 @@ kbd {
   margin: 4px 7px;
 }
 
-/* T1: the kebab's floating glass leaf — the .menu recipe re-anchored to a
-   row (right-aligned under a kebab trigger; the anchor supplies position). */
+/* The kebab's floating leaf — the .menu recipe re-anchored to a row
+   (right-aligned under a kebab trigger; the anchor supplies position). */
 .kmenu {
   position: absolute;
   right: 0;
   z-index: 10;
   min-width: 132px;
   padding: 5px;
-  border-radius: 14px;
-  background: var(--panel);
-  -webkit-backdrop-filter: var(--frost-chip);
-  backdrop-filter: var(--frost-chip);
-  border: 1px solid var(--panel-border);
-  box-shadow: var(--panel-shadow), var(--panel-inner);
+  border-radius: var(--radius-container);
+  background: var(--raised);
+  border: 1px solid var(--raised-border);
+  box-shadow: var(--raised-shadow);
 }
 .kmenu button {
   display: flex;
   width: 100%;
   align-items: center;
   padding: 6px 10px;
-  border-radius: 9px;
-  font-size: 12px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
   text-align: left;
 }
 .kmenu button:hover {
-  background: color-mix(in oklch, var(--text) 6%, transparent);
+  background: var(--control);
 }
 .kmenu button.danger {
-  color: var(--bad);
+  color: var(--bad-text);
 }
 .kmenu button.danger:hover {
-  background: color-mix(in oklch, var(--bad) 10%, transparent);
+  background: color-mix(in oklch, var(--bad) 12%, transparent);
 }
 
-/* Glass switch (chart foot, settings checkboxes). */
+/* The switch (chart foot, settings checkboxes). The toggle stays round
+   (ADR-0161 §2); on, its track is the accent and its knob the page colour. */
 .toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 11px;
-  font-weight: 500;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--soft);
 }
 .toggle .track {
-  width: 30px;
-  height: 17px;
+  width: 32px;
+  height: 18px;
+  flex-shrink: 0;
   border-radius: 999px;
   position: relative;
-  background: color-mix(in oklch, var(--text) 8%, transparent);
-  border: 1px solid var(--panel-border);
-  box-shadow: var(--panel-inner);
+  background: var(--control-hover);
   transition: background-color 0.15s;
 }
 .toggle .track::after {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 11px;
-  height: 11px;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: var(--soft);
   transition:
@@ -500,33 +691,29 @@ kbd {
 }
 .toggle[aria-checked="true"] {
   color: var(--text);
-  font-weight: 600;
 }
 .toggle[aria-checked="true"] .track {
-  background: color-mix(in oklch, var(--accent) 45%, transparent);
+  background: var(--accent);
 }
 .toggle[aria-checked="true"] .track::after {
-  left: 15px;
-  background: oklch(100% 0 0 / 0.95);
+  left: 17px;
+  background: var(--wash-base);
 }
+/* A switch that cannot act stays rendered, its reason in its title. Off, it
+   dims. On, it keeps the on colours at full strength: dimmed, the accent
+   track and page-coloured knob read as off in every Theme (#872), and a
+   locked-on switch (the Home membership's Organization) must read as on. */
 .toggle[aria-disabled="true"] {
-  opacity: 0.45;
   cursor: not-allowed;
 }
+.toggle[aria-disabled="true"]:not([aria-checked="true"]) {
+  opacity: 0.45;
+}
 
-/* The toast pill — bottom-center, one at a time, auto-dismissed by the
-   caller (~2.2s dwell; 8s for the action variant below). Both apps'
-   ToastHost mounts the pill permanently and hides it with opacity alone, so
-   unlike every other floating leaf (the menus unmount when closed) this
-   element is always in the tree — which makes it the one place where
-   ADR-0075's per-state rule has to be spelled out: the frost
-   lives on .show, so a hidden pill asks the compositor for no backdrop work at
-   all. The blur is in the transition list beside opacity for a reason — drop
-   .show with the frost on the element and the backdrop snaps sharp under a
-   still-opaque tint for the whole 250ms fade-out; sharing the duration lets it
-   ease out with the pill. (Fading IN needs no such care: backdrop output is
-   composited with the element's own alpha, and `none` interpolates as
-   blur(0).) */
+/* The toast — bottom-center, one at a time, auto-dismissed by the caller
+   (~2.2s dwell; 8s for the action variant below). Both apps' ToastHost
+   mounts it permanently and hides it with opacity alone. A floating surface:
+   opaque, 16px corners. */
 .toast {
   position: fixed;
   left: 50%;
@@ -535,63 +722,192 @@ kbd {
   transform: translate(-50%, 10px);
   opacity: 0;
   pointer-events: none;
-  padding: 8px 18px;
-  border-radius: 999px;
+  padding: 9px 18px;
+  border-radius: var(--radius-container);
   white-space: nowrap;
-  background: var(--panel);
-  border: 1px solid var(--panel-border);
-  box-shadow: var(--panel-shadow), var(--panel-inner);
-  font-size: 12px;
+  background: var(--raised);
+  border: 1px solid var(--raised-border);
+  box-shadow: var(--raised-shadow);
+  font-size: 13px;
   font-weight: 600;
   color: var(--text);
   transition:
     opacity 0.25s,
-    transform 0.25s,
-    -webkit-backdrop-filter 0.25s,
-    backdrop-filter 0.25s;
+    transform 0.25s;
 }
 .toast.show {
   opacity: 1;
   transform: translate(-50%, 0);
-  -webkit-backdrop-filter: var(--frost-toast);
-  backdrop-filter: var(--frost-toast);
 }
-/* The action variant (#312's Undo; the look is the #308 prototype's undo
-   pill, on the toast's own material): the message, then one accent-tinted
-   button. That button is the pill's ONLY hit target — the body keeps
-   pointer-events: none, so the pill never takes a click meant for the page
-   under it — and only while .show: the hidden pill stays in the tree, and an
-   unscoped rule would leave an invisible button just above the window's
-   bottom edge eating clicks on whatever sits there. No motion of its own;
-   it fades with the pill, under the reduced-motion kill like the pill. */
+/* The action variant (#312's Undo): the message, then one accent button.
+   That button is the toast's ONLY hit target — the body keeps
+   pointer-events: none, so the toast never takes a click meant for the page
+   under it — and only while .show: the hidden toast stays in the tree, and
+   an unscoped rule would leave an invisible button just above the window's
+   bottom edge eating clicks on whatever sits there. */
 .toast:has(> .toast-action) {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 8px 10px 8px 16px;
+  padding: 7px 8px 7px 16px;
 }
+/* An action, not a selected state, so it takes the control fill: its accent
+   label holds 5:1 or more on it in every Theme, where the selected fill took
+   Light's to 4.06:1. */
 .toast .toast-action {
-  padding: 3px 11px;
-  border-radius: 999px;
+  padding: 4px 11px;
+  border-radius: var(--radius-control);
   font-weight: 600;
   color: var(--accent);
-  background: color-mix(in oklch, var(--accent) 12%, transparent);
+  background: var(--control);
 }
 .toast.show .toast-action {
   pointer-events: auto;
 }
+/* A failure (ADR-0166 §5): it leads with a red dot, keeps its message in the
+   text colour and adds its reason in the soft colour, still one line. */
+.toast:has(> .dot) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.toast .toast-reason {
+  margin-left: 8px;
+  font-weight: 500;
+  color: var(--soft);
+}
+
+/* ================= dialogs (ADR-0166 §1, §2) ================= */
+/* A dialog is one card centred over the flat scrim: a close button at its
+   top right, the title (16px, 650), the body (14px), and its buttons at the
+   bottom right, Cancel before the action. While it saves the close button
+   goes and every way out locks; a save that fails keeps it open over one
+   `.dialog-fail` line that leads with a red dot, its words in the text
+   colour. */
+.dialog-card {
+  width: 430px;
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 32px);
+  overflow: auto;
+  padding: 22px 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--raised);
+  border: 1px solid var(--raised-border);
+  border-radius: var(--radius-container);
+  box-shadow: var(--raised-shadow);
+}
+/* The card is not interactive: it takes focus only as the focus trap's
+   fallback (a focused button that disables mid-save), and the global ring
+   must not paint on it. */
+.dialog-card:focus,
+.dialog-card:focus-visible {
+  outline: none;
+}
+.dialog-card h3 {
+  padding-right: 28px;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+.dialog-card p {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--soft);
+}
+.dialog-card p b {
+  color: var(--text);
+  font-weight: 600;
+}
+.dialog-x {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-control);
+  color: var(--soft);
+  transition:
+    color 0.15s,
+    background-color 0.15s;
+}
+.dialog-x:hover {
+  color: var(--text);
+  background: var(--control);
+}
+.dialog-x svg {
+  width: 14px;
+  height: 14px;
+}
+.dialog-btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.dialog-card .dialog-btns .chip {
+  justify-content: center;
+  padding: 6px 14px;
+}
+.dialog-card p.dialog-fail,
+.dialog-fail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+/* A destructive confirmation takes a second click (§2): the danger button
+   arms on the first, reads `Click again to …` on a red fill, and acts on the
+   second. */
+.chip.danger.armed,
+.chip.danger.armed:hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in oklch, var(--bad) 30%, transparent);
+  border-color: color-mix(in oklch, var(--bad) 70%, transparent);
+}
+
+/* ================= Provider marks (ADR-0162 §3) ================= */
+/* A letter in a small box, never a logo (#786): `.provider-mark.claude` an
+   orange C, `.provider-mark.chatgpt` a G in the text colour. 18px, the tag's
+   radius, the only weight-800 type (ADR-0161 §3), at the 12px floor; the
+   letter is the markup's own text, so a screen reader that is not told
+   otherwise hears it, and the markup decides that. The one recipe the
+   Desktop client, the hub tray app and the User guide share. */
+.provider-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: var(--radius-tag);
+  font: 800 12px/1 var(--font-sans);
+  font-style: normal;
+  color: var(--mark-claude-ink);
+  background: var(--mark-claude);
+}
+.provider-mark.chatgpt {
+  color: var(--wash-base);
+  background: var(--text);
+}
 
 /* ================= in-app identity ================= */
-/* The lens orb — the app mark (desktop sidebar identity, hub console header
-   pill), and since ADR-0045 also the source of the
-   OS-level icons: each app wears a discriminating glyph (`.dollar` = client,
-   `.rack` = hub) and the taskbar/dock/tray icons are the same orb + glyph
-   baked at the deep light-theme gradient (scripts/gen-icon-sources.ts).
-   Shine is 0.45 (softened from the original 0.85) in-app AND in the bake.
-   `--logo-d` is the orb diameter D: every internal length (the glyph size,
-   the inset rim) derives from it exactly as the bake derives from its own D,
-   so overriding the one property rescales the whole mark. The outer drop
-   shadow is page-level elevation, not orb geometry — it does not scale. */
+/* The lens orb — the app mark (the desktop top bar's identity, hub console header
+   pill), and since ADR-0045 also the source of the OS-level icons: each app
+   wears a discriminating glyph (`.dollar` = client, `.rack` = hub) and the
+   taskbar/dock/tray icons are the same orb + glyph baked at Light's
+   --logo-a/--logo-b (scripts/gen-icon-sources.ts). Shine is 0.45 in-app AND
+   in the bake. `--logo-d` is the orb diameter D: every internal length (the
+   glyph size, the inset rim) derives from it exactly as the bake derives
+   from its own D, so overriding the one property rescales the whole mark.
+   The outer drop shadow is page-level elevation, not orb geometry — it does
+   not scale. */
 .logo {
   --logo-d: 32px;
   width: var(--logo-d);
@@ -601,10 +917,10 @@ kbd {
   position: relative;
   background:
     radial-gradient(120% 120% at 32% 26%, oklch(100% 0 0 / 0.45), transparent 42%),
-    linear-gradient(135deg, var(--accent), var(--opus));
+    linear-gradient(135deg, var(--logo-a), var(--logo-b));
   box-shadow:
     inset 0 calc(var(--logo-d) / 32) calc(var(--logo-d) / 16) oklch(100% 0 0 / 0.315),
-    0 4px 14px color-mix(in oklch, var(--accent) 35%, transparent);
+    0 4px 14px color-mix(in oklch, var(--logo-a) 35%, transparent);
 }
 /* The client glyph: Manrope's own $, sized like the icon bake (0.54·D). */
 .logo.dollar {
@@ -641,7 +957,7 @@ kbd {
   box-shadow: 0 0 0 3px color-mix(in oklch, var(--live) 22%, transparent);
   animation: glass-pulse 2.4s ease-in-out infinite;
 }
-/* T1: the status triad dots. */
+/* The status triad dots. */
 .dot {
   width: 7px;
   height: 7px;
@@ -677,34 +993,28 @@ kbd {
   }
 }
 
-/* ================= T1 form primitives ================= */
-/* Glass input — recessed tint fill, no backdrop-filter (like every
-   wash-backed surface since ADR-0075; it never had one even before). */
+/* ================= form primitives ================= */
+/* An input: the control's flat fill at 10px. Focus tints the border; the
+   ring is the global :focus-visible outline, never a second one. */
 .input {
   width: 100%;
-  padding: 6.5px 11px;
-  border-radius: 11px;
-  background: color-mix(in oklch, var(--text) 4%, transparent);
-  border: 1px solid var(--panel-border);
-  box-shadow: var(--panel-inner);
+  padding: 6px 11px;
+  border-radius: var(--radius-control);
+  background: var(--control);
+  border: 1px solid var(--control-border);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text);
 }
 .input::placeholder {
-  color: var(--soft);
-  opacity: 0.85;
+  color: var(--faint);
 }
 .input:focus {
-  outline: none;
-  border-color: color-mix(in oklch, var(--accent) 45%, var(--panel-border));
-  box-shadow:
-    0 0 0 3px color-mix(in oklch, var(--accent) 18%, transparent),
-    var(--panel-inner);
+  border-color: var(--accent);
 }
 
-/* Glass select — the input recipe on a native select; a .select-wrap
-   overlays the soft caret. */
+/* A select — the input recipe on a native select; a .select-wrap overlays
+   the soft caret. */
 .select-wrap {
   position: relative;
   flex: 1;
@@ -727,37 +1037,37 @@ kbd {
   pointer-events: none;
 }
 
-/* T1: status insets — message blocks INSIDE a panel are flat tint fills,
-   never nested frost: frost marks surfaces, tint marks meaning. Neutral =
-   housekeeping; warn/danger carry their triad tint. */
+/* Status insets — tinted note blocks for FLOATING surfaces only (a dialog's
+   note, the tray popout). Inside a Container nothing is boxed (ADR-0166 §10):
+   use the state lines below instead. A danger inset's lead stays in the
+   text colour: red is a mark, never small text (ADR-0161 §6), so its tint
+   and border carry the state. */
 .inset {
-  border-radius: 12px;
+  border-radius: var(--radius-control);
   padding: 9px 11px;
   display: flex;
   flex-direction: column;
   gap: 7px;
   align-items: flex-start;
-  background: color-mix(in oklch, var(--text) 4%, transparent);
-  border: 1px solid var(--panel-border);
+  background: var(--control);
+  border: 1px solid var(--control-border);
 }
 .inset p {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--soft);
 }
 /* A lead line on a NEUTRAL inset — a consequence that is not a fault, so it
-   needs the warn/danger leads' prominence without borrowing their alarm colour
-   (the Updates card's restart disclosure, map #143; the client had already
-   hand-rolled the same rule in its own sheet). Placed BEFORE the tinted lead
-   rules so those still win — they outrank it on specificity too, so the order is
-   belt and braces. */
+   needs the warn/danger leads' prominence without borrowing their alarm
+   colour (the Updates card's restart disclosure, map #143). Placed BEFORE
+   the tinted lead rules so those still win. */
 .inset p.lead {
   color: var(--text);
   font-weight: 600;
 }
 .inset.warn {
   background: color-mix(in oklch, var(--warn) 12%, transparent);
-  border-color: color-mix(in oklch, var(--warn) 35%, var(--panel-border));
+  border-color: color-mix(in oklch, var(--warn) 40%, transparent);
 }
 .inset.warn p.lead {
   color: var(--warn);
@@ -765,24 +1075,78 @@ kbd {
 }
 .inset.danger {
   background: color-mix(in oklch, var(--bad) 10%, transparent);
-  border-color: color-mix(in oklch, var(--bad) 35%, var(--panel-border));
+  border-color: color-mix(in oklch, var(--bad) 45%, transparent);
 }
 .inset.danger p.lead {
-  color: var(--bad);
-  font-weight: 600;
+  color: var(--text);
+  font-weight: 650;
 }
-.inset p.warnline {
-  color: var(--warn);
-}
-/* T6: the dashed neutral inset — empty / waiting states. Dashing marks
-   absence (nothing here yet), never a status tint. */
-.inset.dashed {
-  border-style: dashed;
-  border-color: color-mix(in oklch, var(--hairline) 160%, transparent);
-  background: color-mix(in oklch, var(--text) 2.5%, transparent);
-  align-items: center;
+
+/* ================= states inside a Container (ADR-0166 §10) ============= */
+/* Nothing to show: one line in the soft colour where the rows would be. */
+.state-none {
+  padding: 22px 12px;
+  font-size: 14px;
+  color: var(--soft);
   text-align: center;
-  padding: 16px 14px;
+}
+/* Trouble (a load that failed, something that needs a decision): a red or
+   amber dot, a line at 14px 650, its reason under it, and its one button at
+   the right. Something to connect is the same line with no dot and its
+   sentence as the reason. */
+.state-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+}
+.state-line > .dot {
+  align-self: flex-start;
+  margin-top: 7px;
+}
+.state-line .state-msg {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.state-line .state-msg b {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+}
+.state-line .state-msg small {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--soft);
+  /* A reason can be an unbroken path or response body: it wraps rather than
+     pushing the button out. */
+  overflow-wrap: anywhere;
+}
+.state-line > .chip {
+  flex: none;
+}
+/* A page for something that is not there: a title at page-title size, one
+   sentence and one button, on the page's own ground with no Container. */
+.state-missing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 18px 8px;
+}
+.state-missing h2 {
+  margin: 0 0 4px;
+  font-size: clamp(26px, 3.1vw, 40px);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.state-missing p {
+  max-width: 54ch;
+  font-size: 14px;
+  color: var(--soft);
 }
 
 /* ================= reduced motion ================= */

@@ -9,10 +9,15 @@ import type { ScopeSetting } from "./settings";
 // one `organization=` param the v0.9.x Organization scope did. A Membership
 // list names the Scope alone (the sidecar ignores the axes beside it), so the
 // axes are left out of its key and URL.
+// `provider` (#828, ADR-0156 §3) is the Provider axis, the wire's Provider
+// names. The persisted Scope never names one: the Headless client's
+// `--provider` sends it, and the Desktop's Provider switch, session state,
+// adds it while it is on one Provider (`withProviderChoice`, #801).
 export type ScopeQueryParams = {
   account?: string[];
   organization?: string[];
   memberships?: string[];
+  provider?: string[];
 };
 
 export function scopeQueryParams(scope: ScopeSetting | null | undefined): ScopeQueryParams {
@@ -30,7 +35,7 @@ export function scopeQueryParams(scope: ScopeSetting | null | undefined): ScopeQ
 // old shape.
 export function scopeKeyPart(scope: ScopeQueryParams): ScopeQueryParams | undefined {
   const part: ScopeQueryParams = {};
-  for (const field of ["account", "organization", "memberships"] as const) {
+  for (const field of ["account", "organization", "memberships", "provider"] as const) {
     const list = scope[field];
     if (list !== undefined && list.length > 0) part[field] = [...list].sort();
   }

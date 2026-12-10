@@ -35,6 +35,11 @@ import type { LearnedOrg } from "./organizations";
 // even when a callback throws (warned like a failed listing), so a claude.ai
 // failure or hang never reaches the credential push's ack, which does not
 // wait for it anyway. No address and no key is ever logged.
+//
+// While Anthropic is an Excluded provider (`active`, #827, ADR-0153 §1) no
+// listing or read runs at all: a task whose turn comes then is skipped, as
+// one for a key no longer held is, and the host lists every held key again
+// once Anthropic is tracked (`listAll`).
 
 export const KEY_LISTING_INTERVAL_MS = 3_600_000;
 
@@ -56,6 +61,8 @@ export type KeyListing = {
 
 export function createKeyListing(opts: {
   hubConfigured: () => boolean;
+  // Whether anything of claude.ai may be read now; true when absent.
+  active?: () => boolean;
   discover: (sessionKey: string) => Promise<DiscoverOrgResult>;
   fetchAccount: (sessionKey: string) => Promise<FetchAccountResult>;
   onListed: (sessionKey: string, organizations: readonly string[]) => void;
@@ -150,7 +157,11 @@ export function createKeyListing(opts: {
   let heldKeys = new Set<string>();
   let chain: Promise<void> = Promise.resolve();
   function enqueue(sessionKey: string, task: (sessionKey: string) => Promise<void>): Promise<void> {
-    chain = chain.then(() => (heldKeys.has(sessionKey) ? task(sessionKey) : undefined)).catch(warn);
+    chain = chain
+      .then(() =>
+        heldKeys.has(sessionKey) && (opts.active?.() ?? true) ? task(sessionKey) : undefined,
+      )
+      .catch(warn);
     return chain;
   }
 

@@ -571,7 +571,10 @@ export type OrganizationRenameResult =
 // (`checkLabel`), and unique case-insensitively against every
 // OTHER Organization's resolved label, defaults included — renaming one to
 // the label it already shows is allowed (`labelTaken`, the Account rename's
-// rule too). Only an Organization in the roster
+// rule too). Uniqueness is judged within one Provider (#801, ADR-0169 §6): a
+// ChatGPT workspace, which takes a label as an Organization does (§1), is
+// compared with ChatGPT's workspaces alone, plan words included, and a
+// Claude Organization with Claude's. Only an Organization in the roster
 // can be renamed, and only one whose uuid the Label directory can key
 // (`organizationUuidKeySchema`), as the Hub's PUT requires: every push sends
 // the whole map, so one unkeyable entry would have the Hub refuse them all
@@ -604,17 +607,18 @@ export function createOrganizationRename(deps: {
 }): (uuid: string, label: string | null) => Promise<OrganizationRenameResult> {
   async function apply(uuid: string, raw: string | null): Promise<OrganizationRenameResult> {
     const roster = await deps.list();
-    if (
-      !roster.organizations.some((o) => o.uuid === uuid) ||
-      !organizationUuidKeySchema.safeParse(uuid).success
-    ) {
+    const target = roster.organizations.find((o) => o.uuid === uuid);
+    if (target === undefined || !organizationUuidKeySchema.safeParse(uuid).success) {
       return { kind: "unknown" };
     }
     let label: string | null = null;
     if (raw !== null) {
       const check = checkLabel(raw);
       if (!check.ok) return { kind: "invalid", reason: check.reason };
-      const rows = roster.organizations.map((o) => [o.uuid, o.label] as const);
+      // Within the target's own Provider (ADR-0169 §6).
+      const rows = roster.organizations
+        .filter((o) => o.provider === target.provider)
+        .map((o) => [o.uuid, o.label] as const);
       if (labelTaken(rows, uuid, check.label)) return { kind: "duplicate" };
       label = check.label;
     }

@@ -7,7 +7,7 @@ import {
   type ChartSource,
 } from "@/lib/chart-source";
 import type { GroupByAxis } from "@/lib/group-by";
-import { useFilters, type ChartStyle, type Span } from "./filters";
+import type { ChartStyle, Span } from "./filters";
 import { useSettings, useTimeDisplay } from "./use-settings";
 import { useScope } from "./use-scope";
 import { useChartWindow } from "./use-chart-window";
@@ -16,6 +16,7 @@ import { useDailyByMachine } from "./use-daily-by-machine";
 import { useIntraday } from "./use-intraday";
 import { useMachineAxis } from "./use-machine-axis";
 import { useProjectAxis } from "./use-project-axis";
+import { useModelFilter } from "./use-model-filter";
 
 // The Live cost chart's ONE data-source hook (architecture review 2026-07-18,
 // candidate 1): span × chart style × group-by axes × ghost in, the resolved
@@ -69,8 +70,8 @@ export function useChartSource(input: {
   // reference-stable between directory changes.
   const projectAxis = useProjectAxis();
   const projects = projectAxis.projectParams;
-  const models = useFilters((s) => s.models);
-  // ADR-0041 (M6): the rail's machine filter narrows every combo; the machine
+  const models = useModelFilter();
+  // ADR-0041 (M6): the Machine filter narrows every combo; the machine
   // group-by folds through the directory. `axes` is the EFFECTIVE selection,
   // so `machine` only ever appears here while the axis is gated on.
   const machineAxis = useMachineAxis();

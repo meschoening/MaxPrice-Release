@@ -5,16 +5,19 @@ import { logClientEvent } from "@/lib/client-log";
 import { reconnectNow, requestInvalidationRound } from "@/lib/live-stream";
 import { sidecarFetch } from "@/lib/sidecar";
 import { usageAuthHeaders } from "@/lib/usage-credential";
-import type { RefreshTone } from "@/lib/refresh-format";
 import { useLiveStatus } from "@/state/use-live-status";
 
-// The manual rescan gesture (ADR-0019). ⇧R / the topbar refresh pill POST to
+// The manual rescan gesture (ADR-0019). ⇧R / Connections' Refresh POST to
 // `/api/rescan`, which forces a full disk re-walk into the engine's event store
-// and returns the new-event delta; this store drives the pill's transient
-// feedback across that request's lifecycle. It is its OWN track, separate from
+// and returns the new-event delta; this store drives the transient feedback
+// across that request's lifecycle (the cue beside the top bar's status and
+// Connections' foot line). It is its OWN track, separate from
 // `useLiveStatus` (which is scoped to SSE connection health) — a user-initiated
 // action is a different concern from pipeline health, and a manual refresh
 // deliberately does not fake an organic `usage:new` pulse.
+
+// How Connections' foot colours what a refresh it ran says.
+export type RefreshTone = "live" | "idle" | "warn";
 
 export type ManualRefreshPhase = "idle" | "refreshing" | "done" | "failed";
 
@@ -40,6 +43,9 @@ type ManualRefreshState = {
   added: number;
   // Why the last refresh failed. Meaningful only while `phase === "failed"`.
   failure: ManualRefreshFailure;
+  // When the last refresh that found new events landed: new usage arrived
+  // then, though no `usage:new` said so (Connections' "Updated" line).
+  lastAddedAt: number | null;
   trigger: () => void;
 };
 
@@ -204,6 +210,7 @@ export const useManualRefresh = create<ManualRefreshState>((set, get) => ({
   phase: "idle",
   added: 0,
   failure: "error",
+  lastAddedAt: null,
   trigger: () => {
     // In-flight guard — a re-trigger while a scan is running is a no-op, so
     // hammering ⇧R / the pill spawns no concurrent scans. The sidecar holds
@@ -229,7 +236,11 @@ export const useManualRefresh = create<ManualRefreshState>((set, get) => ({
       // Hold "refreshing…" for its minimum so a fast scan still registers.
       const hold = Math.max(0, MIN_REFRESHING_MS - (nowImpl() - startedAt));
       phaseTimer = setTimeout(() => {
-        set({ phase, added, failure });
+        set(
+          phase === "done" && added > 0
+            ? { phase, added, failure, lastAddedAt: nowImpl() }
+            : { phase, added, failure },
+        );
         const visible = phase === "done" ? DONE_VISIBLE_MS : FAILED_VISIBLE_MS;
         phaseTimer = setTimeout(() => {
           phaseTimer = null;

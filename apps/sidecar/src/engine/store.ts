@@ -1,8 +1,20 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  ANTHROPIC_PROVIDER,
+  CODEX_MODEL_FAMILIES,
+  codexModelFamily,
+  codexRowFields,
+  DEFAULT_TRACKED_PROVIDERS,
+  OPENAI_PROVIDER,
   fleetCopySupersedes,
   fleetDedupKey,
+  fleetRowKey,
+  providerField,
+  rowProviderTracked,
+  type CodexServiceTier,
+  type EventProvider,
+  type Provider,
   fleetDedupTokenTotal,
   fleetFullnessPartsExceed,
   formatMembershipToken,
@@ -12,6 +24,8 @@ import {
   forgetRowRef,
   type ForgetRowRef,
   type ForgetSessionRef,
+  type ProviderScopeAxes,
+  sessionPairKey,
 } from "@maxprice/shared";
 import { identityFromPath, parentSessionPath } from "../identity";
 import { collectUsageRecords, type OnAccountPair } from "./jsonl";
@@ -119,6 +133,18 @@ export type StoredEvent = UsageRecord & {
   // carry the tags, not where they came from. Read by the Gateway signature
   // (ADR-0141 §4, `sessions.ts`), which counts transcript evidence only.
   viaGateway?: true;
+  // ADR-0155 §4: the row's Provider, absent for Claude and "openai" for
+  // Codex. Part of the row's identity, so part of its dedup key
+  // (`fleetRowKey`): rows of two Providers never merge. Read off the wire by
+  // `appendFleet` and projected back by `storedEventToWire`; the Codex feeder
+  // (`appendCodex`, #826) sets it on every row it reads from a Codex home.
+  provider?: EventProvider;
+  // ADR-0151 §3–§4, ADR-0155 §4 (#825): a Codex row's requested Service tier,
+  // absent when its thread recorded none, and its reasoning tokens, a part of
+  // `outputTokens`. Absent on every Claude row. Read off the wire by
+  // `appendFleet` and projected back by `storedEventToWire`, as `provider` is.
+  serviceTier?: CodexServiceTier;
+  reasoningTokens?: number;
 };
 
 // A `StoredEvent` as a FEEDER builds it — every field but the derived `ms`.
@@ -149,12 +175,46 @@ export type StoreChange =
   | { event: StoredEvent; replaced: StoredEvent | null }
   | { event: null; replaced: StoredEvent }; // newly proven foreign: remove the incumbent
 
-export type LocalAppend = {
-  isSubagent: boolean;
-  records: UsageRecord[];
+// One Codex response as the Codex feeder hands it to the store (#826): a
+// `UsageRecord` whose evidence is already its thread's (ADR-0137 §7, ADR-0150
+// §5), keyed by its own project and Session, the Provider always "openai".
+// `threadId` is the response's own thread, which the Gateway matcher resolves
+// a Codex record's session to (ADR-0150 §4); the store keeps it off the row.
+export type CodexRecord = UsageRecord & {
+  provider: typeof OPENAI_PROVIDER;
   projectSlug: string;
   sessionId: string;
+  threadId: string;
+  serviceTier?: CodexServiceTier;
+  reasoningTokens: number;
 };
+
+// One local ingest batch, as `onLocalAppend` reports it: a Claude
+// transcript's records (no `provider`), or a Codex feeder batch, whose rows
+// carry their own project and Session.
+export type LocalAppend =
+  | {
+      provider?: undefined;
+      isSubagent: boolean;
+      records: UsageRecord[];
+      projectSlug: string;
+      sessionId: string;
+    }
+  | { provider: typeof OPENAI_PROVIDER; rows: readonly CodexRecord[] };
+
+// Re-append one local batch to `store` through the path that first took it:
+// what a rebuild's replay and a retained view's relay do with every batch.
+export function replayLocalAppend(store: EventStore, batch: LocalAppend): void {
+  if (batch.provider === OPENAI_PROVIDER) store.appendCodex(batch.rows);
+  else store.append(batch.records, batch.projectSlug, batch.sessionId, batch.isSubagent);
+}
+
+// Where a store reads the Codex homes from (#826): the Codex feeder's rows,
+// every home read through its cache. `scan` reads it after the Claude walk
+// while OpenAI is a Tracked provider, so every walk (the boot's, a rebuild's,
+// a rescan) carries Codex too. Never called while OpenAI is excluded, so an
+// Excluded provider's home is never opened (ADR-0153 §1).
+export type CodexSource = { read: () => Promise<readonly CodexRecord[]> };
 
 // One own row a batch's exclusion took away (#777, ADR-0149 §1): the admitted
 // contribution an excluded copy superseded, or a copy refused because an
@@ -226,9 +286,10 @@ export type StoreQuery = {
   // the four existing aggregators (E5–E8) do not use this axis.
   sessions?: string[];
   // Model families/strings to include. Empty / omitted = every model. Match
-  // semantics live in `matchesModelFilter` below: a stored event's `model`
+  // semantics live in `matchesModelFilter` below: a Claude event's `model`
   // matches if it contains (case-insensitive substring) any requested value —
-  // so `["Opus"]` matches `claude-opus-4-7`.
+  // so `["Opus"]` matches `claude-opus-4-7` — and a Codex event's when its
+  // Model family is a requested one (ADR-0157 §4).
   models?: string[];
   // Machine ids to include (ADR-0041). Empty / omitted = every machine. EXACT
   // match on machineId — ids are opaque UUIDs, so the model filter's substring
@@ -270,6 +331,11 @@ export type StoreQuery = {
   // Scope fills with its covering axes, so they narrow nothing it does not. An
   // event that resolves to no Organization matches no list.
   memberships?: readonly string[] | null;
+  // OpenAI's own share of a Scope spanning both Providers (#826,
+  // `ResolvedScope.openai`): a Codex row is matched by it instead of the three
+  // Scope axes above, which then hold Claude's share alone. `null` matches no
+  // Codex row; omitted, a Codex row is matched by the axes above.
+  openai?: ProviderScopeAxes | null;
 };
 
 // Case-insensitive substring match of one model name against a list of
@@ -287,15 +353,38 @@ export function lowerModelNeedles(models: string[]): string[] {
   return models.map((m) => m.toLowerCase());
 }
 
+// ChatGPT's families as needles, lowered (ADR-0157 §1).
+const CODEX_FAMILY_NEEDLES: ReadonlySet<string> = new Set(
+  CODEX_MODEL_FAMILIES.map((family) => family.toLowerCase()),
+);
+
 // `matchesModelFilter` with the needles ALREADY lowered by `lowerModelNeedles`.
-export function matchesLoweredModelFilter(model: string, loweredModels: string[]): boolean {
+// A Family belongs to one Provider (ADR-0157 §1, §4): a Codex event matches a
+// needle naming its family, by classification and never by substring, so a
+// later slug that merely contains `sol` is no Sol; a Claude event matches by
+// substring as always, but never by a ChatGPT family's name.
+export function matchesLoweredModelFilter(
+  model: string,
+  loweredModels: string[],
+  provider: EventProvider | undefined = undefined,
+): boolean {
   if (loweredModels.length === 0) return true;
+  if (provider === OPENAI_PROVIDER) {
+    const family = codexModelFamily(model)?.toLowerCase();
+    return family !== undefined && loweredModels.includes(family);
+  }
   const lower = model.toLowerCase();
-  return loweredModels.some((needle) => lower.includes(needle));
+  return loweredModels.some(
+    (needle) => !CODEX_FAMILY_NEEDLES.has(needle) && lower.includes(needle),
+  );
 }
 
-export function matchesModelFilter(model: string, models: string[]): boolean {
-  return matchesLoweredModelFilter(model, lowerModelNeedles(models));
+export function matchesModelFilter(
+  model: string,
+  models: string[],
+  provider: EventProvider | undefined = undefined,
+): boolean {
+  return matchesLoweredModelFilter(model, lowerModelNeedles(models), provider);
 }
 
 // The NON-DATE filter axes of a store query — everything `compileAxisMatcher`
@@ -311,6 +400,7 @@ export type StoreAxisQuery = Pick<
   | "accounts"
   | "unknownAccount"
   | "memberships"
+  | "openai"
 >;
 
 // The non-date filter axes compiled ONCE into a per-event predicate — the one
@@ -403,6 +493,14 @@ export function compileAxisMatcher(
     trackedAccounts !== null && resolvesOutside(presumption, trackedAccounts)
       ? trackedAccounts
       : null;
+  // OpenAI's share (#826): a Codex row's own Scope predicate, when the Scope
+  // spans both Providers.
+  const openaiScope =
+    q.openai === undefined
+      ? undefined
+      : q.openai === null
+        ? (): boolean => false
+        : compileProviderAxes(q.openai, presumption);
   if (
     projectFilter === null &&
     sessionFilter === null &&
@@ -411,12 +509,19 @@ export function compileAxisMatcher(
     accountFilter === null &&
     membershipFilter === null &&
     accountScope === null &&
+    openaiScope === undefined &&
     models.length === 0
   ) {
     return null;
   }
   return (e) => {
     if (!matchesProject(e.projectSlug)) return false;
+    if (openaiScope !== undefined && e.provider === OPENAI_PROVIDER) {
+      if (machineFilter !== null && !machineFilter.has(e.machineId)) return false;
+      if (sessionFilter !== null && !sessionFilter.has(e.sessionId)) return false;
+      if (openaiScope !== null && !openaiScope(e)) return false;
+      return matchesLoweredModelFilter(e.model, models, e.provider);
+    }
     if (accountScope !== null && accountKeyOf(e) === undefined) {
       const account = eventAccount(e, presumption);
       if (account !== undefined && !accountScope.has(account)) return false;
@@ -442,7 +547,31 @@ export function compileAxisMatcher(
       const token = formatMembershipToken(organization, eventAccount(e, presumption) ?? null);
       if (!membershipFilter.has(token)) return false;
     }
-    return matchesLoweredModelFilter(e.model, models);
+    return matchesLoweredModelFilter(e.model, models, e.provider);
+  };
+}
+
+// One Provider's Scope axes as a predicate (#826), by the rule the Scope axes
+// above follow: the resolved-or-presumed Organization, then the resolved
+// Account, an Account not known admitted only with `unknownAccount`. `[]` on
+// an axis narrows nothing.
+function compileProviderAxes(
+  axes: ProviderScopeAxes,
+  presumption: Presumption,
+): ((e: StoredEvent) => boolean) | null {
+  const organizations = axes.organizations.length > 0 ? new Set(axes.organizations) : null;
+  const accounts = axes.accounts.length > 0 ? new Set(axes.accounts) : null;
+  if (organizations === null && accounts === null) return null;
+  return (e) => {
+    if (organizations !== null) {
+      const organization = eventOrganization(e, presumption);
+      if (organization === undefined || !organizations.has(organization)) return false;
+    }
+    if (accounts !== null) {
+      const account = eventAccount(e, presumption);
+      if (account === undefined ? !axes.unknownAccount : !accounts.has(account)) return false;
+    }
+    return true;
   };
 }
 
@@ -479,16 +608,12 @@ const supersedes = fleetCopySupersedes;
 
 // The forget unit's one order, (projectSlug, sessionId) ascending, shared by
 // `foreignSessions()` and `dormantPairs()` so a marker diff over either is stable.
+// A Codex pair with a Claude pair's project and id follows it (ADR-0155 §13).
 function byPair(a: ForgetSessionRef, b: ForgetSessionRef): number {
-  return a.projectSlug === b.projectSlug
-    ? a.sessionId < b.sessionId
-      ? -1
-      : a.sessionId > b.sessionId
-        ? 1
-        : 0
-    : a.projectSlug < b.projectSlug
-      ? -1
-      : 1;
+  if (a.projectSlug !== b.projectSlug) return a.projectSlug < b.projectSlug ? -1 : 1;
+  if (a.sessionId !== b.sessionId) return a.sessionId < b.sessionId ? -1 : 1;
+  if (a.provider === b.provider) return 0;
+  return a.provider === undefined ? -1 : 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -529,6 +654,12 @@ export type EventStore = {
     sessionId: string,
     isSubagent?: boolean,
   ) => void;
+  // The Codex feeder's path (#826): rows read from the Codex homes, each with
+  // its own project, Session and evidence. Dropped whole while OpenAI is
+  // excluded; a row of an Excluded organization or account never enters
+  // (ADR-0153 §1, ADR-0136 §3). Deduped by the one merge rule. Returns how
+  // many rows changed RAM.
+  appendCodex: (rows: readonly CodexRecord[]) => number;
   // Local ingest only, including duplicate and excluded records: rebuilds must
   // replay owner evidence as well as changed rows. Batches are read-only to
   // subscribers. Fleet pages never emit here.
@@ -565,7 +696,12 @@ export type EventStore = {
   // the caller's poke-worthiness signal.
   appendFleet: (rows: FleetEvent[], source?: "archive") => number;
   contributions: () => StoredEvent[];
-  localContribution: (messageId: string, requestId?: string) => StoredEvent | undefined;
+  // `provider` names the row's Provider, absent for Claude (ADR-0155 §4).
+  localContribution: (
+    messageId: string,
+    requestId?: string,
+    provider?: EventProvider,
+  ) => StoredEvent | undefined;
   // `localContribution` asked by the dedup key itself (`fleetDedupKey`), the
   // name `onContributionChange` reports (#364).
   localContributionByKey: (key: string) => StoredEvent | undefined;
@@ -620,7 +756,9 @@ export type EventStore = {
   // snapshot to publish `pricing.unpricedModels`; it is a store scan rather
   // than a resolver side effect precisely so the answer does not depend on
   // which reports have run. Re-derived when foreign evidence removes rows.
-  models: () => ReadonlySet<string>;
+  // Per Provider (#826), since a model resolves only within its row's Provider
+  // (ADR-0151 §2): Claude's rows by default, `"openai"` for Codex's.
+  models: (provider?: Provider) => ReadonlySet<string>;
   // ADR-0098: every session that held at least one record the tracked set
   // excluded, or a copy of one (#370), as the forget unit (ADR-0063) — the
   // repair's input. Only pairs a walk or watcher read yielded a record for
@@ -635,7 +773,7 @@ export type EventStore = {
   // while the excluded copy wins the merge; an admitted copy that supersedes
   // it takes the key back. An excluded key is never in the event map: the two
   // are disjoint by construction.
-  isExcludedKey: (messageId: string, requestId?: string) => boolean;
+  isExcludedKey: (messageId: string, requestId?: string, provider?: EventProvider) => boolean;
   // `isExcludedKey` asked by the dedup key itself (`fleetDedupKey`). The Local
   // archive keys its records by it and keeps no message id (ADR-0111 §1), so
   // the repair's `localArchive.excludedPairs()` and its key-scoped forget ask
@@ -694,6 +832,7 @@ export type EventStore = {
     organizationUuid?: string;
     accountUuid?: string;
     accountEmailHash?: string;
+    provider?: EventProvider;
   }) => boolean;
   // ADR-0098: every Organization any record named, kept OR excluded — walked
   // transcripts and, since the wire carries the tag (ADR-0103), fleet rows too,
@@ -704,6 +843,19 @@ export type EventStore = {
   // untracked organization's existence is allowed to surface, as a label with
   // no count.
   organizationsSeen: () => { machine: ReadonlySet<string>; fleet: ReadonlySet<string> };
+  // #827: the same for ChatGPT's workspaces, from the Fleet replica's and the
+  // Local archive's Codex rows (the Codex feed's own threads are the feed's
+  // to tell), so a workspace never lands in Claude's roster, and, since #843,
+  // the workspace of each Codex line's matched Gateway record, on this
+  // machine.
+  codexOrganizationsSeen: () => { machine: ReadonlySet<string>; fleet: ReadonlySet<string> };
+  // #843: every ChatGPT Pending account (`openai-pending:<hash>`) a Codex
+  // line's matched Gateway record named, kept OR excluded, each with the
+  // workspaces it was seen under: ChatGPT's half of `accountMemberships`, for
+  // its roster (`codexAccountEntries`), which the Codex homes' threads cannot
+  // name, since a Gateway credential's email pairs with no ChatGPT user
+  // (ADR-0150 §3). Live.
+  codexGatewayAccounts: () => ReadonlyMap<string, ReadonlySet<string>>;
   // ADR-0098: how many sessions each Organization owned when they ended — the
   // organization of every session's LAST owner point. Sessions, not events, and
   // counted whether or not the tracked set excluded them, so a store built with
@@ -831,6 +983,12 @@ export function createEventStore(opts: {
   // `null`/omitted = no Account is excluded (#631 decision 3), so every corpus
   // that carries `ownerAccountUuid` and names no set admits as before.
   trackedAccounts?: ReadonlySet<string> | null;
+  // The Tracked providers (ADR-0153 §1, ADR-0155 §8): the outermost level,
+  // already capped by the host (`resolveTrackedProviders`). A row of any other
+  // Provider is dropped at every feeder, ahead of the two levels above. A
+  // construction-time constant like them, so a change is a rebuild. Omitted =
+  // Anthropic alone, today's engine and the golden corpus's.
+  trackedProviders?: readonly Provider[];
   // Hears the pair observations (ADR-0137 §1) of every main transcript the
   // scan parses (a scan-cache hit yields none), for bootSidecar() to teach the
   // pair table (account-pairs.ts). A subagent's file is never read with it:
@@ -841,6 +999,17 @@ export function createEventStore(opts: {
   // store was built applies to its line on the line's next append (the
   // matcher's `reapply`, or a rebuild's walk). Omitted = no Gateway evidence.
   gatewayEvidence?: GatewayEvidenceLookup;
+  // OpenAI's two inner levels (ADR-0153 §5, #826): the ChatGPT workspaces and
+  // Accounts whose Codex usage this store counts, each already unioned with
+  // ChatGPT's Home membership. Codex rows are gated on these, never on the
+  // Claude sets above, so a machine with no Claude Home still excludes every
+  // ChatGPT workspace but its Home's. A null set excludes nothing on its
+  // level. Construction-time constants like the others. Omitted = both null.
+  openaiTrackedOrganizations?: ReadonlySet<string> | null;
+  openaiTrackedAccounts?: ReadonlySet<string> | null;
+  // The Codex homes (#826), read by every `scan` while OpenAI is tracked.
+  // Omitted = no Codex home.
+  codex?: CodexSource;
 }): EventStore {
   // The machine id every locally-scanned/watched row is tagged with (ADR-0041).
   // The fleet feeder carries each replica row's own hub-minted id instead.
@@ -856,8 +1025,10 @@ export function createEventStore(opts: {
   const events = new Map<string, StoredEvent>();
   const contributions = new Map<string, StoredEvent>();
 
-  // Distinct raw model strings seen by `upsert` — see `EventStore.models`.
+  // Distinct raw model strings seen by `upsert` — see `EventStore.models` —
+  // Claude's rows' and Codex's apart (#826).
   const modelsSeen = new Set<string>();
+  const codexModelsSeen = new Set<string>();
 
   // Which Organizations the STORED events currently resolve under, in the two
   // halves the presumption splits them into: the distinct tags of tagged rows,
@@ -885,6 +1056,8 @@ export function createEventStore(opts: {
   // rebuild both sets exactly.
   const taggedOrganizations = new Set<string>();
   const untaggedMachines = new Set<string>();
+  // The machines of untagged Codex rows (#826), presumed under ChatGPT's Homes.
+  const untaggedCodexMachines = new Set<string>();
   // The Account axis's two halves (#632), kept the same way and for the same
   // job: the distinct Account keys of rows with Account evidence, and whether
   // any row has none (its Account a claim's or not known, #635). Add-only
@@ -896,9 +1069,10 @@ export function createEventStore(opts: {
   // of what those sets hold, so the incremental path and the rebuild below
   // cannot drift apart.
   function recordDerived(event: StoredEvent): void {
-    modelsSeen.add(event.model);
+    const codex = event.provider === OPENAI_PROVIDER;
+    (codex ? codexModelsSeen : modelsSeen).add(event.model);
     if (event.organizationUuid !== undefined) taggedOrganizations.add(event.organizationUuid);
-    else untaggedMachines.add(event.machineId);
+    else (codex ? untaggedCodexMachines : untaggedMachines).add(event.machineId);
     const accountKey = accountKeyOf(event);
     if (accountKey !== undefined) taggedAccounts.add(accountKey);
     else accountlessPresent = true;
@@ -913,8 +1087,10 @@ export function createEventStore(opts: {
   // must not keep costing `query` its no-op. O(events), so once per batch.
   function rebuildDerivedSets(): void {
     modelsSeen.clear();
+    codexModelsSeen.clear();
     taggedOrganizations.clear();
     untaggedMachines.clear();
+    untaggedCodexMachines.clear();
     taggedAccounts.clear();
     accountlessPresent = false;
     for (const event of events.values()) recordDerived(event);
@@ -922,6 +1098,11 @@ export function createEventStore(opts: {
 
   const trackedOrganizations = opts.trackedOrganizations ?? null;
   const trackedAccounts = opts.trackedAccounts ?? null;
+  const trackedProviders = opts.trackedProviders ?? DEFAULT_TRACKED_PROVIDERS;
+  const anthropicTracked = trackedProviders.includes(ANTHROPIC_PROVIDER);
+  const openaiTracked = trackedProviders.includes(OPENAI_PROVIDER);
+  const openaiTrackedOrganizations = opts.openaiTrackedOrganizations ?? null;
+  const openaiTrackedAccounts = opts.openaiTrackedAccounts ?? null;
   const accountPairs = opts.accountPairs ?? NO_ACCOUNT_PAIRS;
 
   // The ONE admission test (ADR-0098, #275; ADR-0136 §3), shared by the walk
@@ -941,6 +1122,34 @@ export function createEventStore(opts: {
         !trackedOrganizations.has(organizationUuid)) ||
       (trackedAccounts !== null && accountKey !== undefined && !trackedAccounts.has(accountKey))
     );
+  }
+
+  // OpenAI's admission test (ADR-0153 §5, #826): the same two conjunctive
+  // levels, over the ChatGPT sets. A Codex row is never tested against the
+  // Claude sets, nor a Claude row against these.
+  function outsideOpenaiTrackedSet(
+    organizationUuid: string | undefined,
+    accountKey: string | undefined,
+  ): boolean {
+    return (
+      (openaiTrackedOrganizations !== null &&
+        organizationUuid !== undefined &&
+        !openaiTrackedOrganizations.has(organizationUuid)) ||
+      (openaiTrackedAccounts !== null &&
+        accountKey !== undefined &&
+        !openaiTrackedAccounts.has(accountKey))
+    );
+  }
+
+  // The admission test for a row of `provider` (absent: Claude's).
+  function outsideTrackedSetOf(
+    provider: EventProvider | undefined,
+    organizationUuid: string | undefined,
+    accountKey: string | undefined,
+  ): boolean {
+    return provider === OPENAI_PROVIDER
+      ? outsideOpenaiTrackedSet(organizationUuid, accountKey)
+      : outsideTrackedSet(organizationUuid, accountKey);
   }
 
   // A record's Account evidence, resolved (ADR-0137 §1–§2): an Owner-record
@@ -1046,6 +1255,8 @@ export function createEventStore(opts: {
     }
   }
   const organizationsSeen = { machine: new Set<string>(), fleet: new Set<string>() };
+  const codexOrganizationsSeen = { machine: new Set<string>(), fleet: new Set<string>() };
+  const codexGatewayAccounts = new Map<string, Set<string>>();
 
   function sessionKey(projectSlug: string, sessionId: string): string {
     return `${projectSlug}\u0000${sessionId}`;
@@ -1278,7 +1489,7 @@ export function createEventStore(opts: {
   // — `{ event, replaced }` on the change feed. No field merging: a strictly
   // larger untagged copy still displaces a smaller tagged one whole-row.
   function upsert(input: StoredEventInput, changes: StoreChange[], local = false): boolean {
-    const key = dedupKey(input.messageId, input.requestId);
+    const key = fleetRowKey(input);
     let derived: StoredEvent | undefined;
     if (local) {
       const held = contributions.get(key);
@@ -1335,6 +1546,11 @@ export function createEventStore(opts: {
       foreignSessions.set(pairKey, pair);
     };
     let changed = 0;
+    // ADR-0153 §1, ADR-0155 §8: the outermost level. Every walked record is
+    // Claude's, so while Anthropic is excluded the batch is dropped whole,
+    // before it teaches an owner point, lists a pair or holds a key: an
+    // Excluded provider's usage is never seen at all.
+    if (!anthropicTracked) return 0;
     const key = sessionKey(projectSlug, sessionId);
     const batch = Array.isArray(records) ? (records as UsageRecord[]) : [...records];
     // #370 review: only a read that yielded a record marks the pair walked. An
@@ -1536,6 +1752,140 @@ export function createEventStore(opts: {
     appendInternal(records, projectSlug, sessionId, isSubagent);
   }
 
+  // A fed Codex row as the store keeps it: its thread id dropped, and, when
+  // its thread gave it no evidence, its matched Gateway record's, which the
+  // evidence store keys by the row's own thread and row key.
+  function withCodexGatewayEvidence(
+    fed: CodexRecord,
+    key: string,
+  ): Omit<CodexRecord, "threadId"> & { viaGateway?: true } {
+    const row: Omit<CodexRecord, "threadId"> = { ...fed };
+    delete (row as Partial<CodexRecord>).threadId;
+    if (
+      gatewayEvidence === undefined ||
+      row.organizationUuid !== undefined ||
+      row.accountUuid !== undefined ||
+      row.accountEmailHash !== undefined
+    ) {
+      return row;
+    }
+    const found = gatewayEvidence.lookup(fed.threadId, key);
+    if (found === undefined) return row;
+    return {
+      ...row,
+      organizationUuid: found.organizationUuid,
+      accountUuid: found.accountUuid,
+      accountEmailHash: found.accountUuid === undefined ? found.accountEmailHash : undefined,
+      viaGateway: true,
+    };
+  }
+
+  // The Codex feeder's batch (#826). Every row's evidence is its own thread's,
+  // already read (ADR-0137 §7, ADR-0150 §5), so there are no owner points to
+  // learn. A row its thread gives no evidence (a custom-provider thread's)
+  // reads the Gateway evidence store, as a Claude line does (ADR-0150 §5,
+  // ADR-0141 §1), by its own thread and its row key (`fleetRowKey`, which
+  // names the Provider, so no Claude line's entry is ever read for it): its
+  // Organization, and its Account as the entry names it, an email hash left
+  // a Pending account, since Claude's pair table names no ChatGPT user.
+  // The outermost level drops the batch whole while OpenAI
+  // is excluded (ADR-0153 §1). A row of an Excluded organization or account
+  // competes for its key as an excluded copy, as a walked Claude copy does
+  // (#374), so this machine's own copy the replica or an earlier admission
+  // holds cannot take the key past it. Its thread's pair joins the forget
+  // list with its Provider (#827, ADR-0155 §13), so excluding a ChatGPT
+  // Account or workspace repairs as a Claude exclusion does: a Codex thread
+  // belongs to one Membership, so the whole pair is the Excluded one's, and
+  // the pair's key never meets a Claude pair's. A pair listed for the first
+  // time, or a key newly excluded, tells the repair as a walked batch does.
+  // Nothing a Codex batch holds teaches Claude's evidence accessors
+  // (`organizationsSeen`, `accountMemberships`, the session counts the Claude
+  // Home seed reads), so Claude's rosters and seeds are as they were.
+  function appendCodexInternal(rows: readonly CodexRecord[]): number {
+    if (!openaiTracked || rows.length === 0) return 0;
+    const changes: StoreChange[] = [];
+    let changed = 0;
+    // The pairs this batch listed for the first time, and the own rows its
+    // exclusions evicted (#777).
+    const listed = new Map<string, ForgetSessionRef>();
+    const evicted: ExcludedRow[] = [];
+    let newForeignEvidence = false;
+    for (const fed of rows) {
+      const key = fleetRowKey(fed);
+      const row = withCodexGatewayEvidence(fed, key);
+      const accountKey = accountKeyOf(row);
+      // Seen before the gate, kept or excluded, as a Claude line's matched
+      // record marks its Organization and Account (#843): so an Excluded
+      // workspace or Pending account a Gateway named is listed, and can be
+      // tracked.
+      if (row.viaGateway === true) {
+        if (row.organizationUuid !== undefined) {
+          codexOrganizationsSeen.machine.add(row.organizationUuid);
+        }
+        if (row.accountEmailHash !== undefined && accountKey !== undefined) {
+          let workspaces = codexGatewayAccounts.get(accountKey);
+          if (workspaces === undefined) {
+            workspaces = new Set();
+            codexGatewayAccounts.set(accountKey, workspaces);
+          }
+          if (row.organizationUuid !== undefined) workspaces.add(row.organizationUuid);
+        }
+      }
+      if (outsideOpenaiTrackedSet(row.organizationUuid, accountKey)) {
+        const pairKey = sessionPairKey(row.projectSlug, row.sessionId, OPENAI_PROVIDER);
+        if (!foreignSessions.has(pairKey)) {
+          const pair: ForgetSessionRef = {
+            projectSlug: row.projectSlug,
+            sessionId: row.sessionId,
+            provider: OPENAI_PROVIDER,
+          };
+          foreignSessions.set(pairKey, pair);
+          listed.set(pairKey, pair);
+        }
+        const incumbent = offerExcluded(
+          key,
+          fleetDedupTokenTotal(row),
+          row.organizationUuid,
+          row.accountUuid,
+          accountKey,
+          changes,
+          evicted,
+        );
+        if (incumbent !== undefined) newForeignEvidence = true;
+        if (incumbent !== undefined && incumbent !== null) changed += 1;
+        continue;
+      }
+      // #374: an archive line of an Excluded organization may hold the key;
+      // an admitted copy takes it back only when it supersedes the holder.
+      let heldBefore = false;
+      if (excludedHolders.size > 0) {
+        if (!beatsExcludedHolder(key, row, row.organizationUuid, row.accountUuid)) continue;
+        heldBefore = excludedHolders.delete(key);
+      }
+      // #777: whether this store has never held the key, before this upsert.
+      const brandNew = trackingUnsent && !heldBefore && !events.has(key) && !contributions.has(key);
+      if (upsert({ ...row, machineId: selfMachineId }, changes, true)) changed += 1;
+      if (brandNew && contributions.has(key)) unsent.add(key);
+    }
+    if (changes.some((change) => change.event === null)) rebuildDerivedSets();
+    emitChanges(changes);
+    if (newForeignEvidence || listed.size > 0) {
+      notifyForeignEvidence({
+        sessions: [...listed.values()],
+        listed: [...listed.values()],
+        evicted,
+      });
+    }
+    for (const listener of localAppendListeners) {
+      try {
+        listener({ provider: OPENAI_PROVIDER, rows });
+      } catch (err) {
+        console.error("[store] onLocalAppend listener threw:", err);
+      }
+    }
+    return changed;
+  }
+
   // The fleet feeder (ADR-0041): project a wire FleetEvent onto StoredEvent —
   // the engine keeps only the fields it interprets (the REPLICA is the
   // verbatim persistence layer; RAM projection is lossy by design) — and
@@ -1552,6 +1902,13 @@ export function createEventStore(opts: {
     // The own rows those evictions took (#777).
     const evicted: ExcludedRow[] = [];
     for (const row of rows) {
+      // ADR-0153 §1, ADR-0155 §8: the outermost level, ahead of everything
+      // below. A row of an Excluded provider is dropped at the door: it marks
+      // no Organization seen, competes for no key (its Provider is part of its
+      // key, so it shares none with a Tracked provider's row) and is never
+      // foreign. The replica and the archive keep it, so tracking its
+      // Provider later admits it by a rebuild, with no re-fetch.
+      if (!rowProviderTracked(row, trackedProviders)) continue;
       // This machine's own rows: the archive, or a replica row carrying its id.
       const own = source === "archive" || row.machineId === selfMachineId;
       // `organizationsSeen` is every Organization any record named, kept or
@@ -1559,9 +1916,11 @@ export function createEventStore(opts: {
       // "seen on this machine"; any other machine's are "seen on the fleet",
       // the roster's word for a tag only the replica carries.
       if (row.organizationUuid !== undefined) {
-        (own ? organizationsSeen.machine : organizationsSeen.fleet).add(row.organizationUuid);
+        // A Codex row names a ChatGPT workspace, never a claude.ai one (#827).
+        const seen = row.provider === OPENAI_PROVIDER ? codexOrganizationsSeen : organizationsSeen;
+        (own ? seen.machine : seen.fleet).add(row.organizationUuid);
       }
-      const rowKey = dedupKey(row.messageId, row.requestId);
+      const rowKey = fleetRowKey(row);
       // The Local archive is this machine's own feeder, so the admission
       // boundary covers it too, by the evidence its line carries (#280): a line
       // tagged with an Excluded organization is refused, and stays on disk
@@ -1572,7 +1931,10 @@ export function createEventStore(opts: {
       // are never filtered by their tag — exclusion is producer-side.
       // Since #634 a line carries its Account tag too, so a line of an
       // Excluded account is refused the same way (healing #631's residual).
-      if (source === "archive" && outsideTrackedSet(row.organizationUuid, row.accountUuid)) {
+      if (
+        source === "archive" &&
+        outsideTrackedSetOf(row.provider, row.organizationUuid, row.accountUuid)
+      ) {
         const incumbent = offerExcluded(
           rowKey,
           fleetDedupTokenTotal(row),
@@ -1608,8 +1970,9 @@ export function createEventStore(opts: {
         continue;
       // #311: a dormant row is refused from every feeder; only the archive's
       // pair is recorded, because only the archive (of the fleet feeders) is
-      // locally backed. Another machine's row is never dormant here.
-      if (dormantRow(row.sessionId, row.organizationUuid, own)) {
+      // locally backed. Another machine's row is never dormant here, and no
+      // Codex row is: no claim names a Codex session (#826).
+      if (row.provider === undefined && dormantRow(row.sessionId, row.organizationUuid, own)) {
         if (source === "archive") {
           dormantPairsSeen.set(sessionKey(row.projectSlug, row.sessionId), {
             projectSlug: row.projectSlug,
@@ -1638,6 +2001,8 @@ export function createEventStore(opts: {
         projectSlug: row.projectSlug,
         sessionId: row.sessionId,
         machineId: row.machineId,
+        ...providerField(row.provider),
+        ...codexRowFields(row),
       };
       if (excludedHolders.size > 0) excludedHolders.delete(rowKey);
       if (upsert(stored, changes, source === "archive")) changed += 1;
@@ -1767,6 +2132,17 @@ export function createEventStore(opts: {
           file.isSubagent,
         );
       }
+      // The Codex homes (#826), after Claude's roots so a Claude-only walk's
+      // first-seen order is unchanged; never read while OpenAI is excluded.
+      if (openaiTracked && opts.codex !== undefined) {
+        let rows: readonly CodexRecord[] = [];
+        try {
+          rows = await opts.codex.read();
+        } catch (err) {
+          console.warn(`[store] scan skipped the Codex homes: ${String(err)}`);
+        }
+        changed += appendCodexInternal(rows);
+      }
     } finally {
       // `ready` resolves even if the scan partially failed — endpoints must
       // not hang forever on a half-scannable filesystem. The watcher keeps the
@@ -1798,6 +2174,10 @@ export function createEventStore(opts: {
     for (const organization of taggedOrganizations) if (!selected.has(organization)) return false;
     for (const machineId of untaggedMachines) {
       const organization = presumedOrganization(presumption, machineId);
+      if (organization === undefined || !selected.has(organization)) return false;
+    }
+    for (const machineId of untaggedCodexMachines) {
+      const organization = presumedOrganization(presumption, machineId, OPENAI_PROVIDER);
       if (organization === undefined || !selected.has(organization)) return false;
     }
     for (const claim of presumption.assertedBySession.values()) {
@@ -1926,6 +2306,7 @@ export function createEventStore(opts: {
     ready,
     scan,
     append,
+    appendCodex: appendCodexInternal,
     onLocalAppend: (listener) => {
       localAppendListeners.add(listener);
       return () => localAppendListeners.delete(listener);
@@ -1942,13 +2323,17 @@ export function createEventStore(opts: {
       return hasOwnEvidence(record);
     },
     removeMachineSessions: (machineId, sessions) => {
-      const keys = new Set(sessions.map((s) => sessionKey(s.projectSlug, s.sessionId)));
+      // A pair names its Provider (ADR-0155 §13): a Claude pair never takes
+      // a Codex row with its project and id.
+      const keys = new Set(
+        sessions.map((s) => sessionPairKey(s.projectSlug, s.sessionId, s.provider)),
+      );
       const changes: StoreChange[] = [];
       let removedContribution = false;
       for (const [key, event] of events) {
         if (
           event.machineId !== machineId ||
-          !keys.has(sessionKey(event.projectSlug, event.sessionId))
+          !keys.has(sessionPairKey(event.projectSlug, event.sessionId, event.provider))
         )
           continue;
         events.delete(key);
@@ -1962,7 +2347,8 @@ export function createEventStore(opts: {
       emitChanges(changes);
     },
     appendFleet,
-    localContribution: (messageId, requestId) => contributions.get(dedupKey(messageId, requestId)),
+    localContribution: (messageId, requestId, provider) =>
+      contributions.get(dedupKey(messageId, requestId, provider)),
     localContributionByKey: (key) => contributions.get(key),
     onContributionChange: (listener) => {
       contributionListeners.add(listener);
@@ -1975,7 +2361,7 @@ export function createEventStore(opts: {
     replaceContributions: (rows) => {
       contributions.clear();
       for (const row of rows) {
-        const key = dedupKey(row.messageId, row.requestId);
+        const key = fleetRowKey(row);
         // #374: a contribution of a key an excluded copy holds is withheld
         // unless it supersedes the holder, as every feeder's copy is.
         if (
@@ -1993,7 +2379,7 @@ export function createEventStore(opts: {
     removeFleetKeys: (rows) => {
       const changes: StoreChange[] = [];
       for (const row of rows) {
-        const key = dedupKey(row.messageId, row.requestId);
+        const key = fleetRowKey(row);
         const previous = events.get(key);
         if (previous !== undefined) {
           events.delete(key);
@@ -2021,11 +2407,14 @@ export function createEventStore(opts: {
       for (const e of events.values()) visit(e);
     },
     size: () => events.size,
-    models: () => modelsSeen,
+    models: (provider) => (provider === OPENAI_PROVIDER ? codexModelsSeen : modelsSeen),
     foreignSessions: () => [...foreignSessions.values()].sort(byPair),
-    isExcludedKey: (messageId, requestId) => excludedHolders.has(dedupKey(messageId, requestId)),
+    isExcludedKey: (messageId, requestId, provider) =>
+      excludedHolders.has(dedupKey(messageId, requestId, provider)),
     isExcludedDedupKey: (key) => excludedHolders.has(key),
     organizationsSeen: () => organizationsSeen,
+    codexOrganizationsSeen: () => codexOrganizationsSeen,
+    codexGatewayAccounts: () => codexGatewayAccounts,
     organizationSessionCounts: () => {
       const counts = new Map<string, number>();
       for (const points of ownerPoints.values()) {
@@ -2067,8 +2456,8 @@ export function createEventStore(opts: {
       dormantRow(row.sessionId, row.organizationUuid, row.machineId === selfMachineId),
     isWithheld: (row) =>
       row.machineId === selfMachineId &&
-      (dormantRow(row.sessionId, row.organizationUuid, true) ||
-        outsideTrackedSet(row.organizationUuid, accountKeyOf(row))),
+      ((row.provider === undefined && dormantRow(row.sessionId, row.organizationUuid, true)) ||
+        outsideTrackedSetOf(row.provider, row.organizationUuid, accountKeyOf(row))),
     trackedOrganizations: () => trackedOrganizations,
     trackedAccounts: () => trackedAccounts,
     presumption: getPresumption,

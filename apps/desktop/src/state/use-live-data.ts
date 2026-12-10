@@ -1,82 +1,67 @@
 import { useMemo } from "react";
 import {
+  type DailyByMachineResponse,
   type DailyRow,
   type MembershipTotal,
   type ProjectRow,
   type SessionRow,
+  type Provider,
   isoFromYmd,
   ymdShift,
-  resolveDateRange,
   foldProjectRows,
 } from "@maxprice/shared";
 import { useFilters } from "./filters";
 import { useSettings } from "./use-settings";
 import { useScope } from "./use-scope";
-import { useNowTick } from "./use-now-tick";
 import { useWeekWindow } from "./use-week";
 import { useChartWindow } from "./use-chart-window";
 import { useDaily } from "./use-daily";
+import { useDailyByMachine } from "./use-daily-by-machine";
 import { useSessions } from "./use-sessions";
 import { useProjects } from "./use-projects";
 import { useMachineAxis } from "./use-machine-axis";
 import { useProjectAxis } from "./use-project-axis";
 import { useMembershipTotals } from "./use-membership-totals";
 import { useScopeMemberships } from "./use-scope-memberships";
+import { spansProviders as spansBoth, withProviderChoice } from "@/lib/provider-scope-view";
 import type { SplitRule } from "@/lib/money-split";
+import { LIST_ROWS_WIDE, modelRows, type ModelRow } from "@/lib/live-lists";
+import { livePeriod } from "@/lib/page-period";
+import { useModelFilter } from "./use-model-filter";
 
-// Today/yesterday/week derive from a 14-day window — covers the current and
-// prior week tiles + today and yesterday tiles in one cache entry per range.
-// An ANCHORED Week (ADR-0083) switches only the two week tiles onto their own
-// instant-bounded queries; today/yesterday keep the 14-day window.
-// The chart's span is a separate window. The rails follow the sidebar preset.
-//
-// Naming: `current` = the active period; `prev` = the same length shifted
-// back by exactly that length (for the ghost overlay and week-over-week delta).
+// Live's data (ADR-0165): the Today tile's day, its lower halves' splits, and
+// the lists. The chart's span is a window of its own (`useChartSource`); the
+// lists follow it by whole days (ADR-0159 §2).
 export type LiveData = {
   todayRow: DailyRow | null;
-  yesterdayRow: DailyRow | null;
-  weekRows: DailyRow[];
-  prevWeekRows: DailyRow[];
-  // The rolling week's first local date (YYYY-MM-DD, today − 6 days in the
-  // Timezone). The This-week tile's sub-line reads THIS, not `weekRows[0]`:
-  // the engine omits zero-spend days, so a quiet weekend shifted the tag onto
-  // the first day with spend and misreported where the week began.
-  rollingWeekStart: string;
-  chartRows: DailyRow[];
-  prevChartRows: DailyRow[];
+  // The list's rows, the most a list shows (nine in the three-column
+  // Arrangement), and the period's cost by Model family.
   topSessions: SessionRow[];
   topProjects: ProjectRow[];
+  modelRows: ModelRow[];
   isPending: boolean;
   isError: boolean;
-  // The chart window's own query state — from `useChartWindow`'s slice ALONE,
-  // not the OR of all five queries. The daily flat chart renders only that
-  // query's rows, so its loading/error overlay must scope to it (mirroring the
-  // three sibling chart components, each scoped to its single query).
-  chartIsPending: boolean;
-  chartIsError: boolean;
-  chartError: unknown;
-  // The split money tiles (#637 D6): how they split, and each tile's window
-  // split by Membership (`/api/membership-totals`, the tile's own window and
+  // The Accounts half (#637 D6's split): how the day splits by Membership, and
+  // the day split so (`/api/membership-totals`, the tile's own window and
   // filters), undefined while loading or with no split. Never in `isPending`:
-  // the tiles' numbers do not wait for their split.
+  // the tile's number does not wait for its split.
   splitRule: SplitRule;
   todaySplitRows: MembershipTotal[] | undefined;
-  weekSplitRows: MembershipTotal[] | undefined;
+  // The Machines half: the day per machine (`/api/daily-by-machine`), only
+  // while the machine axis is on, undefined otherwise or while loading.
+  todayMachines: DailyByMachineResponse["machines"] | undefined;
+  // The Providers half (#801, ADR-0168 §6): whether the Scope spans both
+  // Providers, and the day's cost under each Provider's share of the Scope
+  // (`/api/daily` with that Provider's params, `withProviderChoice`), each
+  // undefined while loading or with no span.
+  spansProviders: boolean;
+  todayByProvider: Record<Provider, number | undefined>;
 };
 
 const TODAY = (tz?: string) => ymdShift(0, tz);
 
-// The chart window's daily slice comes from `useChartWindow` (composed below),
-// not computed inline here — so `useChartSource` can read it WITHOUT
-// subscribing to this hook's four span-independent queries (finding #1). The
-// intraday spans still reach the chart-window query with the 7-day fallback —
-// `LivePage` calls `useLiveData()` for the hero tiles + rails while an intraday
-// span is selected, and that window's result is simply unused then
-// (`useChartSource` reads `/api/intraday` instead). An accepted minor
-// inefficiency on a small local dataset.
-
 export function useLiveData(): LiveData {
-  const dateRange = useFilters((s) => s.dateRange);
+  const span = useFilters((s) => s.span);
   const { data: settings } = useSettings();
   const costMode = settings?.costMode ?? "auto";
   const tz = settings?.timezone;
@@ -85,221 +70,98 @@ export function useLiveData(): LiveData {
   const { params: scope } = useScope();
   // ADR-0062: the project filter reaches the wire closure-expanded across Repo
   // identity — selecting one checkout of a repo queries every checkout of it —
-  // and `index` folds the Top-projects rail the same way the Projects table
-  // folds its rows.
+  // and `index` folds the Projects list the same way the Projects table folds
+  // its rows.
   const projectAxis = useProjectAxis();
   const projects = projectAxis.projectParams;
-  const models = useFilters((s) => s.models);
-  // ADR-0041 (M6): the rail's machine filter narrows every Live query.
-  // Alias-closure-expanded, empty when gated
-  // off — so a hub-less client stays byte-identical to pre-M6.
+  const models = useModelFilter();
+  // ADR-0041 (M6): the machine filter narrows every Live query.
+  // Alias-closure-expanded, empty when gated off — so a hub-less client stays
+  // byte-identical to pre-M6.
   const machineAxis = useMachineAxis();
   const machines = machineAxis.machineParams;
 
   const today = TODAY(tz);
-  const weekStart = ymdShift(-6, tz);
-  const prevWeekStart = ymdShift(-13, tz);
-  const prevWeekEnd = ymdShift(-7, tz);
-
-  // ADR-0083: the resolved Week drives the `week` preset's rail window and
-  // the This-week tile's source below.
   const week = useWeekWindow();
-  const anchored = week.kind === "anchored";
-  const now = useNowTick(60_000);
-  const { since: railSince, until: railUntil } = resolveDateRange(dateRange, tz, week);
+  // The lists follow the chart's Span by whole days (ADR-0159 §2).
+  const { since: listSince, until: listUntil } = livePeriod(span, tz, week);
+  const filters = { mode: costMode, tz, ...scope, projects, models, machines };
 
-  // One 14-day daily window (prevWeekStart..today) backs both week tiles plus
-  // today/yesterday — sliced locally below rather than issuing a second
-  // query for the prior week.
-  const weekWindowQ = useDaily({
-    since: prevWeekStart,
-    until: today,
-    mode: costMode,
-    tz,
-    ...scope,
-    projects,
-    models,
-    machines,
-  });
-  // An anchored week's two tiles: the current window from the anchor to now
-  // (an instant `since`, no `until` — an open right edge), and the previous
-  // window to the SAME time-into-week, so the delta compares like with like
-  // rather than a whole prior week against a partial current one. Both are
-  // called unconditionally and parked while the week is rolling (the
-  // `use-chart-source` gating idiom).
-  const anchoredWeekQ = useDaily(
-    {
-      since: anchored ? new Date(week.startMs).toISOString() : undefined,
-      mode: costMode,
-      tz,
-      ...scope,
-      projects,
-      models,
-      machines,
-    },
-    { enabled: anchored },
-  );
-  // Both sides of "prior week to date" pin to the instant the CURRENT week's
-  // rows were fetched, not to a free 1/min clock. `dailyKey` normalizes
-  // `since`/`until` into the TanStack key, so a ticking `until` minted a new
-  // key every 60s — and with it a `data: undefined` blank on the delta chip, a
-  // bounded-window `/api/daily` fold that bypasses the report cache by
-  // construction (ADR-0116: an instant-bounded window is never cached), and one leaked
-  // cache entry, once a minute, for as long as Live is open on an anchored
-  // week. Off `dataUpdatedAt` the key moves only when the comparison actually
-  // moves — i.e. on ADR-0058's invalidation rounds — and the tile is only as
-  // fresh as that fetch anyway, so this is also MORE like-with-like than a wall
-  // clock. No loop: the prev query's own fetch never touches the current one's
-  // `dataUpdatedAt`. It reads 0 before the first successful fetch, hence the
-  // `now` fallback; the result is still clamped at the anchor because the two
-  // 1/min ticks share no phase, so a just-passed custom anchor could otherwise
-  // read a `now` a beat older than its own start. Deliberately NOT quantized to
-  // a coarse boundary: flooring would end the prior window short of the current
-  // one's true elapsed and under-count the reference (ADR-0083 §6).
-  const elapsedMs = anchored
-    ? Math.max(anchoredWeekQ.dataUpdatedAt || now, week.startMs) - week.startMs
-    : 0;
-  const anchoredPrevWeekQ = useDaily(
-    {
-      since: anchored ? new Date(week.prevStartMs).toISOString() : undefined,
-      until: anchored ? new Date(week.prevStartMs + elapsedMs).toISOString() : undefined,
-      mode: costMode,
-      tz,
-      ...scope,
-      projects,
-      models,
-      machines,
-    },
-    // `keepPrevious`: the key still moves whenever the current week refetches,
-    // and without a placeholder each move blanks `data` to `undefined` — which
-    // is what rendered the flat "— vs prior week to date" chip. Holding the
-    // last window's rows across the swap keeps the delta on screen; it is at
-    // worst one round stale, which is exactly what the tile beside it is.
-    { enabled: anchored, keepPrevious: true },
-  );
-  // The chart's current + ghost-overlay windows (one 2×span daily fetch,
-  // densified) come from `useChartWindow` — the same query `useChartSource`
-  // mounts, so the two dedupe on the Live page (finding #1).
+  // The Today tile's day: the local calendar day's row, whose total the
+  // chart's `today` Span reconciles with to the penny (ADR-0020).
+  const todayQ = useDaily({ since: today, until: today, ...filters });
+  // The chart window is mounted here too, so the boot gate's body publisher
+  // waits for it; `useChartSource` reads the same query, deduped.
   const chart = useChartWindow();
-  // The split tiles' windows, exactly the tiles' own: Today is the local
-  // date `today` (the 14-day window's today row), This week the rolling
-  // window's dates or the anchored week's instant-bounded window, under the
-  // same mode, zone, Scope and rail filters as the rows the tiles sum.
-  const { rule: splitRule } = useScopeMemberships();
+  // The Accounts half: the day by Membership, while the Scope's Memberships
+  // split (`useScopeMemberships`).
+  const { rule: splitRule, memberships: scopeMemberships, accounts } = useScopeMemberships();
   const splitOn = splitRule !== "none";
-  const splitFilters = { mode: costMode, tz, ...scope, projects, models, machines };
+  // The Providers half: each Provider's share of the day, while the Scope
+  // spans both. The tile's figure stays the day row's (ADR-0020).
+  const providersOn = spansBoth(scopeMemberships);
+  const providerDay = (provider: Provider) => ({
+    since: today,
+    until: today,
+    ...filters,
+    ...withProviderChoice(scope, provider, accounts ?? []),
+  });
+  const claudeDayQ = useDaily(providerDay("anthropic"), { enabled: providersOn });
+  const chatgptDayQ = useDaily(providerDay("openai"), { enabled: providersOn });
   const todaySplitQ = useMembershipTotals(
-    { since: today, until: today, ...splitFilters },
+    { since: today, until: today, ...filters },
     { enabled: splitOn },
   );
-  const weekSplitQ = useMembershipTotals(
-    anchored
-      ? { since: new Date(week.startMs).toISOString(), ...splitFilters }
-      : { since: weekStart, until: today, ...splitFilters },
-    { enabled: splitOn },
+  // The Machines half: the day per machine, while the machine axis is on.
+  const todayMachinesQ = useDailyByMachine(
+    { since: today, until: today, ...filters },
+    { enabled: machineAxis.enabled },
   );
-  const sessionsQ = useSessions({
-    since: railSince,
-    until: railUntil,
-    mode: costMode,
-    tz,
-    ...scope,
-    projects,
-    models,
-    machines,
-  });
-  const projectsQ = useProjects({
-    since: railSince,
-    until: railUntil,
-    mode: costMode,
-    tz,
-    ...scope,
-    projects,
-    models,
-    machines,
-  });
+  const sessionsQ = useSessions({ since: listSince, until: listUntil, ...filters });
+  const projectsQ = useProjects({ since: listSince, until: listUntil, ...filters });
 
   return useMemo<LiveData>(() => {
     const todayIso = isoFromYmd(today);
-    const weekStartIso = isoFromYmd(weekStart);
-    const prevWeekStartIso = isoFromYmd(prevWeekStart);
-    const prevWeekEndIso = isoFromYmd(prevWeekEnd);
-    // Slice the merged 14-day window into the two 7-day tiles. The engine omits
-    // zero-spend days; these stay raw (un-densified) rows since today/yesterday
-    // lookup and the week tiles tolerate gaps.
-    const windowRows = weekWindowQ.data?.daily ?? [];
-    const rollingWeekRows = windowRows.filter((r) => r.date >= weekStartIso && r.date <= todayIso);
-    const rollingPrevWeekRows = windowRows.filter(
-      (r) => r.date >= prevWeekStartIso && r.date <= prevWeekEndIso,
-    );
-    // Anchored: each response is already instant-bounded, so it IS the tile.
-    const weekRows = anchored ? (anchoredWeekQ.data?.daily ?? []) : rollingWeekRows;
-    const prevWeekRows = anchored ? (anchoredPrevWeekQ.data?.daily ?? []) : rollingPrevWeekRows;
-
-    const yesterdayIso = isoFromYmd(ymdShift(-1, tz));
-
-    const todayRow = rollingWeekRows.find((r) => r.date === todayIso) ?? null;
-    const yesterdayRow =
-      rollingWeekRows.find((r) => r.date === yesterdayIso) ??
-      rollingPrevWeekRows.find((r) => r.date === yesterdayIso) ??
-      null;
-
+    const todayRow = (todayQ.data?.daily ?? []).find((r) => r.date === todayIso) ?? null;
     const topSessions = (sessionsQ.data?.sessions ?? [])
       .slice()
       .sort((a, b) => b.totalCost - a.totalCost)
-      .slice(0, 5);
+      .slice(0, LIST_ROWS_WIDE);
     // Fold worktrees into their repository (ADR-0061) and checkouts onto
     // their Repo identity (ADR-0062) BEFORE ranking. Ranking first would let
-    // one repo's directories occupy several of the five slots while each
-    // looked too small to be worth one.
-    const topProjects = foldProjectRows(projectsQ.data?.projects ?? [], projectAxis.index)
-      .map((g) => g.row)
+    // one repo's directories occupy several of the slots while each looked
+    // too small to be worth one.
+    const folded = foldProjectRows(projectsQ.data?.projects ?? [], projectAxis.index).map(
+      (g) => g.row,
+    );
+    const topProjects = folded
+      .slice()
       .sort((a, b) => b.costRange - a.costRange)
-      .slice(0, 5);
+      .slice(0, LIST_ROWS_WIDE);
 
     return {
       todayRow,
-      yesterdayRow,
-      weekRows,
-      prevWeekRows,
-      rollingWeekStart: weekStartIso,
-      chartRows: chart.chartRows,
-      prevChartRows: chart.prevChartRows,
       topSessions,
       topProjects,
-      // A parked query reports `isPending` (status pending, fetchStatus idle),
-      // so the anchored pair only counts while it is the tile's source.
+      modelRows: modelRows(folded),
       isPending:
-        weekWindowQ.isPending ||
-        (anchored && (anchoredWeekQ.isPending || anchoredPrevWeekQ.isPending)) ||
-        chart.chartIsPending ||
-        sessionsQ.isPending ||
-        projectsQ.isPending,
-      isError:
-        weekWindowQ.isError ||
-        (anchored && (anchoredWeekQ.isError || anchoredPrevWeekQ.isError)) ||
-        chart.chartIsError ||
-        sessionsQ.isError ||
-        projectsQ.isError,
-      chartIsPending: chart.chartIsPending,
-      chartIsError: chart.chartIsError,
-      chartError: chart.chartError,
+        todayQ.isPending || chart.chartIsPending || sessionsQ.isPending || projectsQ.isPending,
+      isError: todayQ.isError || chart.chartIsError || sessionsQ.isError || projectsQ.isError,
       splitRule,
       todaySplitRows: splitOn ? todaySplitQ.data?.memberships : undefined,
-      weekSplitRows: splitOn ? weekSplitQ.data?.memberships : undefined,
+      todayMachines: machineAxis.enabled ? todayMachinesQ.data?.machines : undefined,
+      spansProviders: providersOn,
+      todayByProvider: {
+        anthropic: providersOn ? dayCost(claudeDayQ.data?.daily, todayIso) : undefined,
+        openai: providersOn ? dayCost(chatgptDayQ.data?.daily, todayIso) : undefined,
+      },
     };
   }, [
-    weekWindowQ.data,
-    weekWindowQ.isPending,
-    weekWindowQ.isError,
-    anchored,
-    anchoredWeekQ.data,
-    anchoredWeekQ.isPending,
-    anchoredWeekQ.isError,
-    anchoredPrevWeekQ.data,
-    anchoredPrevWeekQ.isPending,
-    anchoredPrevWeekQ.isError,
-    chart,
+    todayQ.data,
+    todayQ.isPending,
+    todayQ.isError,
+    chart.chartIsPending,
+    chart.chartIsError,
     sessionsQ.data,
     sessionsQ.isPending,
     sessionsQ.isError,
@@ -308,13 +170,20 @@ export function useLiveData(): LiveData {
     projectsQ.isError,
     projectAxis.index,
     today,
-    tz,
-    weekStart,
-    prevWeekStart,
-    prevWeekEnd,
     splitRule,
     splitOn,
     todaySplitQ.data,
-    weekSplitQ.data,
+    machineAxis.enabled,
+    todayMachinesQ.data,
+    providersOn,
+    claudeDayQ.data,
+    chatgptDayQ.data,
   ]);
+}
+
+// One day's cost from a `/api/daily` answer, undefined while it loads; a day
+// with no row cost nothing.
+function dayCost(rows: readonly DailyRow[] | undefined, dateIso: string): number | undefined {
+  if (rows === undefined) return undefined;
+  return rows.find((r) => r.date === dateIso)?.totalCost ?? 0;
 }

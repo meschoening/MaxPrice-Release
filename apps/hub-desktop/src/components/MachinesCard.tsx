@@ -1,15 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { HubMachine } from "@maxprice/shared";
 import { useHubMachines } from "@/state/use-hub-machines";
 import { useHubLabelDirectory } from "@/state/use-hub-label-directory";
 import { useHubOrganizations } from "@/state/use-hub-organizations";
-import { useHubStatus } from "@/state/use-hub-status";
+import { cardLook, useHubDaemon } from "@/state/use-hub-daemon";
 import { useMergeMachine, usePurgeMachine, useRenameMachine } from "@/state/use-machine-mutations";
 import { useNowTick } from "@/state/use-now-tick";
 import { dotVariant } from "@/lib/dot-variant";
 import { showToast } from "@/lib/toast";
+import { ArmButton, DialogButtons, DialogCard, DialogFailure } from "@/components/dialog-card";
+import { DaemonCard, StateLine, StateNone } from "@/components/state-lines";
 import {
   formatCount,
+  claudeOrganizationRows,
   homeLineContext,
   machineHomeLines,
   type HomeLineContext,
@@ -25,18 +28,22 @@ import {
 // live and orphaned, with per-row rename / merge-into / purge flows. Replaces
 // the M3 roster card whenever the daemon speaks event sync (the App swaps on
 // the 404 probe). The kebab opens a floating glass leaf (T1: the .kmenu
-// recipe re-anchored to the row; outside click closes it); flows open as
-// insets under the row, one at a time. The purge inset carries the
-// merge-source and still-sharing warnings and a type-the-name confirm. Once the
-// console knows more than one Organization, each row also reads its machine's
-// published Home (#294), read-only.
+// recipe re-anchored to the row; outside click closes it), Purge… under a
+// separator (ADR-0166 §4). Rename and merge open inline under the row, one at
+// a time, unboxed; the purge is a dialog card that carries the merge-source
+// and still-sharing warnings and is confirmed by a second click (ADR-0166 §1,
+// §2). Once the console knows more than one Organization, each row also reads
+// its machine's published Home (#294), read-only.
 
 type Flow = { machineId: string; kind: "menu" | "rename" | "merge" | "purge" };
 
 export function MachinesCard(): React.ReactElement {
-  const { data, isError, isPending } = useHubMachines();
+  const { data, isError, isPending, refetch } = useHubMachines();
   const { data: organizations } = useHubOrganizations();
-  const { data: status } = useHubStatus();
+  // Greyed while the daemon is not responding: its rows are its last answer
+  // (#873).
+  const { daemon, status } = useHubDaemon();
+  const look = cardLook(daemon, status);
   const { data: labels } = useHubLabelDirectory();
   const now = useNowTick();
   const rename = useRenameMachine();
@@ -45,11 +52,12 @@ export function MachinesCard(): React.ReactElement {
   const [flow, setFlow] = useState<Flow | null>(null);
   const [renameInput, setRenameInput] = useState("");
   const [mergeTarget, setMergeTarget] = useState("");
-  const [purgeConfirm, setPurgeConfirm] = useState("");
+  // Each row's kebab, where focus returns when the purge dialog closes.
+  const kebabs = useRef(new Map<string, HTMLButtonElement>());
 
   const machines = data !== undefined && data !== null ? sortMachines(data.machines) : [];
   const homeContext = homeLineContext(
-    organizations?.organizations,
+    claudeOrganizationRows(organizations?.organizations, status?.chatgpt),
     machines,
     status?.accounts,
     labels?.accounts,
@@ -59,12 +67,13 @@ export function MachinesCard(): React.ReactElement {
     setFlow(next);
     setRenameInput(m.name);
     setMergeTarget("");
-    setPurgeConfirm("");
     rename.reset();
     merge.reset();
     purge.reset();
   };
   const closeFlow = (): void => setFlow(null);
+  const purging =
+    flow?.kind === "purge" ? machines.find((m) => m.machineId === flow.machineId) : undefined;
 
   // Outside click closes an open kebab MENU (the glass leaf convention);
   // committed flows only close via their own buttons. Clicking another
@@ -82,18 +91,28 @@ export function MachinesCard(): React.ReactElement {
   }, [menuOpen]);
 
   return (
-    <section className="panel card" aria-label="Machines">
+    <DaemonCard look={look} daemon={daemon} title="Machines">
       <div className="card-head">
-        <span className="eyebrow">Machines</span>
+        <h2 className="ctitle">Machines</h2>
         <span className="status">{data ? formatCount(machines.length) : "—"}</span>
       </div>
       <div>
+        {/* While the daemon is not responding, its last rows, greyed;
+            until it first answers, DaemonCard's quiet line alone (#873). */}
         {isPending ? (
           <p className="hint">Loading…</p>
-        ) : isError ? (
-          <p className="err">Couldn&rsquo;t reach the hub.</p>
+        ) : isError && (look !== "stale" || data === undefined || data === null) ? (
+          <StateLine
+            tone="bad"
+            title={<>Couldn&rsquo;t reach the hub.</>}
+            action={
+              <button type="button" className="chip" onClick={() => void refetch()}>
+                Try again
+              </button>
+            }
+          />
         ) : machines.length === 0 ? (
-          <p className="hint">No machines yet — clients register on first contact.</p>
+          <StateNone>No machines yet — clients register on first contact.</StateNone>
         ) : (
           machines.map((m) => {
             const active = flow?.machineId === m.machineId ? flow : null;
@@ -105,6 +124,10 @@ export function MachinesCard(): React.ReactElement {
                   <span className="mid">{shortMachineId(m.machineId)}</span>
                   <span className="mcount">{formatCount(m.eventCount ?? 0)} events</span>
                   <button
+                    ref={(el) => {
+                      if (el === null) kebabs.current.delete(m.machineId);
+                      else kebabs.current.set(m.machineId, el);
+                    }}
                     type="button"
                     className="chip kebab"
                     aria-label={`actions for ${m.name}`}
@@ -138,6 +161,7 @@ export function MachinesCard(): React.ReactElement {
                     >
                       Merge into…
                     </button>
+                    <div className="opt-sep" role="separator" />
                     <button
                       type="button"
                       role="menuitem"
@@ -237,67 +261,106 @@ export function MachinesCard(): React.ReactElement {
                     {merge.isError ? <p className="err">{merge.error.message}</p> : null}
                   </div>
                 ) : null}
-
-                {active?.kind === "purge" ? (
-                  <div className="inset danger mflow">
-                    <p className="lead">
-                      Permanently deletes {m.name}&rsquo;s {formatCount(m.eventCount ?? 0)} archived
-                      event(s) and its directory entry, and re-seeds every client. Past ~30 days the
-                      hub is the only holder of these rows.
-                    </p>
-                    {m.mergedInto !== null ? (
-                      <p className="warnline">
-                        This machine was merged into{" "}
-                        {resolveMergeTargetName(m, machines) ?? "another machine"} — its events
-                        render under that name and will disappear from it.
-                      </p>
-                    ) : null}
-                    {stillSharing(m) ? (
-                      <p className="warnline">
-                        This machine is live and sharing — recent events will return unless sharing
-                        is turned off on it first.
-                      </p>
-                    ) : null}
-                    <div className="btns" style={{ alignSelf: "stretch" }}>
-                      <input
-                        className="input"
-                        value={purgeConfirm}
-                        onChange={(e) => setPurgeConfirm(e.target.value)}
-                        placeholder={`Type "${m.name}" to confirm`}
-                        aria-label="purge confirmation"
-                        style={{ flex: 1 }}
-                      />
-                      <button
-                        type="button"
-                        className="chip danger"
-                        disabled={purge.isPending || purgeConfirm !== m.name}
-                        onClick={() =>
-                          purge.mutate(
-                            { machineId: m.machineId },
-                            {
-                              onSuccess: () => {
-                                closeFlow();
-                                showToast("Machine purged");
-                              },
-                            },
-                          )
-                        }
-                      >
-                        {purge.isPending ? "Purging…" : "Purge"}
-                      </button>
-                      <button type="button" className="chip ghost-btn" onClick={closeFlow}>
-                        Cancel
-                      </button>
-                    </div>
-                    {purge.isError ? <p className="err">{purge.error.message}</p> : null}
-                  </div>
-                ) : null}
               </div>
             );
           })
         )}
       </div>
-    </section>
+      {purging === undefined ? null : (
+        <PurgeMachineDialog
+          machine={purging}
+          machines={machines}
+          pending={purge.isPending}
+          failure={purge.isError ? purge.error.message : null}
+          onConfirm={() =>
+            purge.mutate(
+              { machineId: purging.machineId },
+              {
+                onSuccess: () => {
+                  closeFlow();
+                  showToast("Machine purged");
+                },
+              },
+            )
+          }
+          onClose={closeFlow}
+          returnFocus={() => kebabs.current.get(purging.machineId) ?? null}
+        />
+      )}
+    </DaemonCard>
+  );
+}
+
+// The machine purge (ADR-0041, ADR-0166 §1, §2): one card over the scrim with
+// what it deletes and, when they apply, the merge-source and still-sharing
+// warnings. Purge arms on the first click and purges on the second; focus
+// opens on Cancel, so a stray Enter never arms it. A failed purge keeps the
+// card open over the Hub's words. `maxprice-hub purge-machine` keeps its typed
+// confirmation.
+export function PurgeMachineDialog({
+  machine: m,
+  machines,
+  pending,
+  failure,
+  onConfirm,
+  onClose,
+  returnFocus,
+  initialArmed,
+}: {
+  machine: HubMachine;
+  machines: HubMachine[];
+  pending: boolean;
+  // The Hub's words for a purge that failed, else null.
+  failure: string | null;
+  onConfirm: () => void;
+  onClose: () => void;
+  returnFocus?: () => HTMLElement | null;
+  // Armed at first render, for the tests.
+  initialArmed?: boolean;
+}): React.ReactElement {
+  const cancel = useRef<HTMLButtonElement>(null);
+  return (
+    <DialogCard
+      title={`Purge ${m.name}?`}
+      description={
+        <>
+          Permanently deletes {m.name}&rsquo;s {formatCount(m.eventCount ?? 0)} archived event(s)
+          and its directory entry, and re-seeds every client. Past ~30 days the hub is the only
+          holder of these rows.
+        </>
+      }
+      pending={pending}
+      onClose={onClose}
+      initialFocus={cancel}
+      returnFocus={returnFocus}
+    >
+      {m.mergedInto !== null ? (
+        <p>
+          This machine was merged into {resolveMergeTargetName(m, machines) ?? "another machine"} —
+          its events render under that name and will disappear from it.
+        </p>
+      ) : null}
+      {stillSharing(m) ? (
+        <p>
+          This machine is live and sharing — recent events will return unless sharing is turned off
+          on it first.
+        </p>
+      ) : null}
+      {failure !== null ? <DialogFailure>{failure}</DialogFailure> : null}
+      <DialogButtons>
+        <button ref={cancel} type="button" className="chip" disabled={pending} onClick={onClose}>
+          Cancel
+        </button>
+        <ArmButton
+          label="Purge"
+          armedLabel="Click again to purge"
+          pendingLabel="Purging…"
+          pending={pending}
+          onConfirm={onConfirm}
+          initialArmed={initialArmed}
+        />
+      </DialogButtons>
+    </DialogCard>
   );
 }
 

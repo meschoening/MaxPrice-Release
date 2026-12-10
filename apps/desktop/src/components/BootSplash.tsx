@@ -7,7 +7,7 @@ import { relaunchApp } from "@/lib/relaunch";
 import { detectUpdate, applyUpdate } from "@/lib/updater";
 import { useBootPaintSettled } from "@/lib/boot-paint";
 import { BootPhaseContext } from "@/lib/boot-phase";
-import { bootProgressView, bootStoppedWhere } from "@/lib/boot-steps";
+import { bootProgressView, bootStoppedWhere, type BootProgressView } from "@/lib/boot-steps";
 import { showAppWindow } from "@/lib/window-show";
 import {
   BOOT_PAINT_CEILING_MS,
@@ -18,37 +18,37 @@ import {
   shouldReveal,
 } from "@/lib/boot-splash";
 
-// The full-window boot splash gate (map #75 T4; visual contract ADR-0047/0067
-// — the resolved `still` variant; signal contract ADR-0047). From
-// first paint until the engine's `ready` lands on the status stream, every
-// route is gated: BootGate renders the splash INSTEAD of the app frame — no
-// sidebar, no topbar — over the body's own wash, so the reveal never jumps
-// background. Once ready has been shown for the minimum display, the frame
-// mounts (entering on the 400ms rise via `.boot-frame`) while the splash
-// fades 500ms above it, then unmounts.
+// The full-window boot splash gate (map #75 T4; signal contract ADR-0047,
+// progress ADR-0067, drawn as ADR-0166 §6's quiet line). From first paint
+// until the engine's `ready` lands on the status stream, every route is gated:
+// BootGate renders the splash INSTEAD of the app frame — no top bar — over the
+// body's own wash, so the reveal never jumps background. Once ready has been
+// shown for the minimum display, the frame mounts (entering on the 400ms rise
+// via `.boot-frame`) while the splash fades 500ms above it, then unmounts.
 //
 // The splash owns pre-ready failure (never an infinite spinner): a terminal
 // sidecar startup error (`bootFailure`, recorded by live-stream from
 // SidecarStatus::Failed), a spent SSE reconnect budget (`disconnected`), OR a
 // client-side watchdog (BOOT_WATCHDOG_MS) firing on a connected-but-never-ready
-// channel — a hung engineReady on a slow/network mount — swaps the gate stack
-// for a glass error card. The card's copy adapts: a hard failure vs a mere
-// timeout (which may yet complete), so the timeout is never a false claim of
-// failure. "Try again" relaunches the whole app (T4's recorded call): the Rust
-// shell never respawns a dead sidecar in place, so a full relaunch is the only
-// true rerun of the boot sequence. "Check for updates" PROBES in place and
-// names what it found; installing it takes a second, explicit click (#150) —
-// pre-ready, UpdateGate (which wraps below BootGate) has not yet probed, so the
-// error card is the only place the one thing that could ship a fix is
-// reachable. A healed connection (the `open` handler clears `bootFailure`)
-// drops the card back to the loading arc; `ready` always wins.
+// channel — a hung engineReady on a slow/network mount — swaps the splash for
+// a stop screen (ADR-0166 §7: a page on the window's own ground, no
+// Container). Its words adapt: a hard failure vs a mere timeout (which may yet
+// complete), so the timeout is never a false claim of failure. "Try again"
+// relaunches the whole app (T4's recorded call): the Rust shell never respawns
+// a dead sidecar in place, so a full relaunch is the only true rerun of the
+// boot sequence. "Check for updates" PROBES in place and names what it found;
+// installing it takes a second, explicit click (#150) — pre-ready the top
+// bar's Update button does not exist yet, so the stop screen is the only place
+// the one thing that could ship a fix is reachable. A healed connection (the
+// `open` handler clears `bootFailure`) drops the screen back to the splash;
+// `ready` always wins.
 //
-// After `ready`, the same card answers an Engine stop (ADR-0112): the sidecar
-// exited mid-session, recorded by live-stream as `engineStop`. The card,
+// After `ready`, the same screen answers an Engine stop (ADR-0112): the sidecar
+// exited mid-session, recorded by live-stream as `engineStop`. The screen,
 // worded for a stopped engine, REPLACES the frame rather than floating over
 // it — the frame's numbers froze at the stop and every refetch fails — and
 // `ready` stays true. It never shows a hidden window: while the app sits in
-// the tray, the popout names the stop instead, and the card waits for Open.
+// the tray, the popout names the stop instead, and the screen waits for Open.
 // "Try again" and the stop's Relaunch both restart without `--hidden`
 // (`relaunchApp`), so the window comes back even after a login launch.
 
@@ -115,7 +115,7 @@ export function BootGate({ children }: { children: React.ReactNode }): React.Rea
     return () => clearTimeout(timer);
   }, [revealing]);
 
-  // The frame unmounts with the stop: nothing frozen behind the card.
+  // The frame unmounts with the stop: nothing frozen behind the screen.
   if (engineStop !== null) return <EngineStopScreen reason={engineStop} />;
 
   return (
@@ -142,9 +142,9 @@ function quitApp(): void {
   }
 }
 
-// The inline "Check for updates" affordance on the error card. Pre-ready,
-// UpdateGate has not run yet, so this is the only reachable OTA path; after
-// an Engine stop, UpdateGate has unmounted with the frame.
+// The stop screen's own "Check for updates". Pre-ready the top bar's Update
+// button does not exist yet, so this is the only reachable OTA path; after an
+// Engine stop, the bar has unmounted with the frame.
 type UpdateAction =
   | { phase: "idle" }
   | { phase: "checking" }
@@ -152,9 +152,9 @@ type UpdateAction =
   | { phase: "installing"; version: string }
   | { phase: "note"; text: string };
 
-// What an error card says. The Boot gate's two (a hard failure, a mere
-// timeout) and the Engine stop's share one card and one set of doors.
-type ErrorCardCopy = {
+// What a stop screen says. The Boot gate's two (a hard failure, a mere
+// timeout) and the Engine stop's share one page and one set of doors.
+type StopCopy = {
   label: string;
   tone: "bad" | "warn";
   title: string;
@@ -163,7 +163,7 @@ type ErrorCardCopy = {
   retryNote: string;
 };
 
-const BOOT_FAILED: ErrorCardCopy = {
+const BOOT_FAILED: StopCopy = {
   label: "Startup failed",
   tone: "bad",
   title: "MaxPrice couldn’t start",
@@ -172,7 +172,7 @@ const BOOT_FAILED: ErrorCardCopy = {
   retryNote: "Trying again restarts MaxPrice and its data engine.",
 };
 
-const BOOT_DELAYED: ErrorCardCopy = {
+const BOOT_DELAYED: StopCopy = {
   label: "Startup delayed",
   tone: "warn",
   title: "MaxPrice is still starting",
@@ -181,10 +181,10 @@ const BOOT_DELAYED: ErrorCardCopy = {
   retryNote: "Trying again restarts MaxPrice and its data engine.",
 };
 
-// ADR-0112 §3: the Boot gate's card worded for a stopped engine. Its inset
-// leads with the shell's own record of the exit, as the boot card's leads
-// with its startup failure.
-const ENGINE_STOPPED: ErrorCardCopy = {
+// ADR-0112 §3: the Boot gate's stop screen worded for a stopped engine. Its
+// reason is the shell's own record of the exit, as the boot screen's is its
+// startup failure.
+const ENGINE_STOPPED: StopCopy = {
   label: "Engine stopped",
   tone: "bad",
   title: "MaxPrice’s engine stopped",
@@ -193,12 +193,12 @@ const ENGINE_STOPPED: ErrorCardCopy = {
   retryNote: "Relaunching restarts MaxPrice and its data engine.",
 };
 
-// The Engine stop screen: the card alone on the window's wash, in the splash's
+// The Engine stop screen: the page alone on the window's wash, in the splash's
 // full-window layer, with no frame mounted behind it. Exported for its test.
 export function EngineStopScreen({ reason }: { reason: string }): React.ReactElement {
   return (
     <div className="boot-splash" data-phase="error">
-      <ErrorCard copy={ENGINE_STOPPED} reason={reason} stoppedWhere={null} />
+      <StopPage copy={ENGINE_STOPPED} reason={reason} stoppedWhere={null} />
     </div>
   );
 }
@@ -210,19 +210,19 @@ function BootSplash({ revealing }: { revealing: boolean }): React.ReactElement {
   const connectionState = useLiveStatus((s) => s.connectionState);
   const paintSettled = useBootPaintSettled();
   // Client-side boot watchdog: after BOOT_WATCHDOG_MS a connected-but-never-
-  // ready channel surfaces the same error card (the timeout reason). Always
+  // ready channel surfaces the same stop screen (the timeout reason). Always
   // armed on mount; the pre-ready gate below suppresses it once ready/revealing.
   const [timedOut, setTimedOut] = useState(false);
 
   // Pre-ready failure only: once ready is known (or the reveal has begun)
-  // the card can never appear — post-ready trouble belongs to the StatusBar,
-  // apart from an Engine stop, which BootGate answers in place of the frame.
+  // the stop screen can never appear — post-ready trouble belongs to the top
+  // bar's status, apart from an Engine stop, which BootGate answers in place
+  // of the frame.
   const errorReason =
     revealing || ready === true ? null : bootErrorReason(bootFailure, connectionState, timedOut);
   const phase = errorReason !== null ? "error" : revealing ? "reveal" : "loading";
-  // The four-step progress model (ADR-0067). `null` = no bar: either the wire
-  // carried no progress (a pre-ADR-0067 sidecar) or — on the error card — there
-  // is nothing left to report. The splash falls back to ADR-0047's quiet line.
+  // The step model (ADR-0067). `null` = no measured progress: the wire carried
+  // none (a pre-ADR-0067 sidecar), and the bar runs indeterminate.
   const view = bootProgressView({ ready, progress, paintSettled, revealing });
   const stoppedWhere = phase === "error" ? bootStoppedWhere(view) : null;
   // A hard failure (dead/unreachable sidecar) vs a mere timeout (the channel is
@@ -234,7 +234,7 @@ function BootSplash({ revealing }: { revealing: boolean }): React.ReactElement {
   // rather than in BootGate because BootGate's first render is the splash — but
   // it is also the render that mounts the app frame later, and the window must
   // follow the splash, not the frame. Every boot path reaches this component,
-  // the pre-ready error card included.
+  // the pre-ready stop screen included.
   useEffect(() => {
     showAppWindow();
   }, []);
@@ -247,96 +247,76 @@ function BootSplash({ revealing }: { revealing: boolean }): React.ReactElement {
   return (
     <div className="boot-splash" data-phase={phase}>
       {errorReason !== null ? (
-        <ErrorCard
+        <StopPage
           copy={hardFailure ? BOOT_FAILED : BOOT_DELAYED}
           reason={errorReason}
           stoppedWhere={stoppedWhere}
         />
       ) : (
-        <div className="boot-gate" role="status">
-          <span className="logo dollar" aria-hidden />
-          <div className="boot-lockup">
-            <span className="wordmark">MaxPrice</span>
-            <span className="ver num">v{__APP_VERSION__}</span>
-          </div>
-          {view === null ? (
-            // The no-progress degrade (ADR-0067): a sidecar that reports no
-            // boot progress gives us no way to tell a long scan from a wedged
-            // one, and ADR-0047's indeterminate line is the honest rendering of
-            // that. Kept verbatim rather than shown as a bar stuck at 8%.
-            <p className="boot-quiet">
-              Reading your Claude usage
-              <span className="boot-dots" aria-hidden>
-                <i>.</i>
-                <i>.</i>
-                <i>.</i>
-              </span>
-            </p>
-          ) : (
-            <div className="boot-prog">
-              {/* The bar carries aria-valuenow rather than living inside the
-                  gate's polite live region: a percentage that moves ~4×/second
-                  would be a screen-reader firehose, and a progressbar's value
-                  is not announced on change. The step NAME below stays in the
-                  live region — it changes four times a boot and each change is
-                  the one thing worth hearing. */}
-              <div
-                className="boot-track"
-                role="progressbar"
-                aria-label="Startup progress"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={view.percent}
-              >
-                <i className="fill" style={{ width: `${view.percent}%` }} />
-                <span className="sheen" aria-hidden />
-              </div>
-              <div className="boot-statline">
-                <span className="sname">
-                  {view.activeName}
-                  <span className="boot-dots" aria-hidden>
-                    <i>.</i>
-                    <i>.</i>
-                    <i>.</i>
-                  </span>
-                </span>
-                {/* Both volatile readouts are hidden from the live region for
-                    the same reason the bar is — the bar already carries the
-                    value for assistive tech. */}
-                {view.count !== null ? (
-                  <span className="scount num" aria-hidden>
-                    {view.count}
-                  </span>
-                ) : null}
-                <span className="spct num" aria-hidden>
-                  {view.percent}%
-                </span>
-              </div>
-              <ol className="boot-steps" aria-hidden>
-                {view.steps.map((step) => (
-                  <li key={step.key} data-state={step.state}>
-                    <span className="glyph" />
-                    <span className="sname">{step.short}</span>
-                  </li>
-                ))}
-              </ol>
-            </div>
-          )}
-        </div>
+        <SplashLine view={view} />
       )}
     </div>
   );
 }
 
-// The error card: the Boot gate's pre-ready failure and the Engine stop's,
-// worded by `copy`, with one set of doors — retry (a relaunch either way),
-// Check for updates, Quit.
-function ErrorCard({
+// The splash itself (ADR-0166 §6): the mark and the name on one line, one thin
+// bar, and under it the step's name with its count. The bar's width is the
+// measured progress alone (ADR-0067). Exported for its test.
+export function SplashLine({ view }: { view: BootProgressView | null }): React.ReactElement {
+  return (
+    <div className="boot-gate" role="status">
+      <div className="boot-lockup">
+        <span className="logo dollar" aria-hidden />
+        <span className="wordmark">MaxPrice</span>
+      </div>
+      {view === null ? (
+        // The no-progress degrade (ADR-0067): a sidecar that reports no boot
+        // progress gives us no way to tell a long scan from a wedged one, so
+        // the bar runs indeterminate rather than standing at a number it was
+        // never told.
+        <div className="boot-line unknown" aria-hidden>
+          <i />
+        </div>
+      ) : (
+        // The bar carries aria-valuenow rather than speaking through the
+        // gate's polite live region: a value that moves ~4×/second would be a
+        // screen-reader firehose, and a progressbar's value is not announced
+        // on change. The step NAME below stays in the live region — it changes
+        // four times a boot and each change is the one thing worth hearing.
+        <div
+          className="boot-line"
+          role="progressbar"
+          aria-label="Startup progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={view.percent}
+        >
+          <i style={{ width: `${view.percent}%` }} />
+        </div>
+      )}
+      <p className="boot-step">
+        <span className="sname">{view?.activeName ?? "Reading your Claude usage"}</span>
+        {/* Hidden from the live region for the reason the bar's value is. */}
+        {view !== null && view.count !== null ? (
+          <span className="num" aria-hidden>
+            {view.count}
+          </span>
+        ) : null}
+      </p>
+    </div>
+  );
+}
+
+// The stop screen (ADR-0166 §7): a page on the window's own ground, with no
+// Container — the mark and name, the title beside its dot, one sentence, where
+// the boot stopped when that is known, the reason as it was logged, and one
+// set of doors: retry (a relaunch either way), Check for updates, Quit.
+function StopPage({
   copy,
   reason,
   stoppedWhere,
 }: {
-  copy: ErrorCardCopy;
+  copy: StopCopy;
   reason: string;
   stoppedWhere: string | null;
 }): React.ReactElement {
@@ -348,7 +328,7 @@ function ErrorCard({
   // The probed handle, held across the two steps. Re-probing to install would
   // double the round-trips and could answer differently in between, so step 2
   // installs exactly the update step 1 named. A ref, not state: it is never
-  // rendered, and the plugin handle is not a value to diff on (UpdatesSection).
+  // rendered, and the plugin handle is not a value to diff on (UpdatesRow).
   const held = useRef<Update | null>(null);
 
   useEffect(() => {
@@ -357,16 +337,16 @@ function ErrorCard({
     };
   }, []);
 
-  // The card is the window's one interactive state — land focus on its
-  // primary action (the UpdateGate pattern).
+  // The screen is the window's one interactive state — land focus on its
+  // primary action.
   useEffect(() => {
     retryBtn.current?.focus();
   }, []);
 
   // Step 1: probe only. The click that asks a question must not also answer it
   // — being told a version exists and agreeing to take it are the two moments
-  // #150 exists to keep apart, and the card's `timedOut` variant is a boot that
-  // may yet succeed, so an unasked-for install would kill a working launch.
+  // #150 exists to keep apart, and the `timedOut` screen is a boot that may
+  // yet succeed, so an unasked-for install would kill a working launch.
   const checkForUpdates = (): void => {
     setUpdateAction({ phase: "checking" });
     detectUpdate()
@@ -400,7 +380,7 @@ function ErrorCard({
     if (update === null) return;
     setUpdateAction({ phase: "installing", version });
     // applyUpdate relaunches on success, so only the rejection is reachable —
-    // it lands back on `available` with the offer intact (UpdatesSection).
+    // it lands back on `available` with the offer intact (UpdatesRow).
     applyUpdate(update).catch((err: unknown) => {
       console.error("[boot] update install failed:", err);
       if (cancelled.current) return;
@@ -410,7 +390,7 @@ function ErrorCard({
 
   // The Check button locks while a probe/install is in flight; the escape
   // hatches (retry / Quit) lock only during the destructive install — a hung
-  // probe must never trap the user on the card, and a named-but-unaccepted
+  // probe must never trap the user on the screen, and a named-but-unaccepted
   // offer is deliberately not busy at all.
   const updateInstalling = updateAction.phase === "installing";
   const updateBusy = updateAction.phase === "checking" || updateInstalling;
@@ -423,28 +403,29 @@ function ErrorCard({
           ? `Update to ${updateAction.version}`
           : "Check for updates";
   // One control, two jobs, decided by the state rather than by a second button
-  // appearing on a card that already carries three.
+  // appearing beside the three.
   const onUpdateClick =
     updateAction.phase === "available"
       ? () => installUpdate(updateAction.version)
       : checkForUpdates;
 
   return (
-    <div className="boot-error panel" role="alertdialog" aria-label={copy.label}>
-      <div className="err-head">
-        <span className={`dot ${copy.tone}`} aria-hidden />
-        <h2>{copy.title}</h2>
+    <div className="boot-stop" role="alertdialog" aria-label={copy.label}>
+      <div className="boot-lockup">
+        <span className="logo dollar" aria-hidden />
+        <span className="wordmark">MaxPrice</span>
       </div>
+      <h2>
+        <span className={`dot ${copy.tone}`} aria-hidden />
+        {copy.title}
+      </h2>
       <p>{copy.body}</p>
       {/* The payoff of having steps at all (ADR-0067): name WHERE it stopped,
           with the count it stopped at. "Stopped while reading session files —
           825 / 1,253 files." is a report a user can act on and forward; the
-          technical reason in the inset below is not. */}
+          logged reason below is not. */}
       {stoppedWhere !== null ? <p className="boot-where">{stoppedWhere}</p> : null}
-      <div className={copy.tone === "bad" ? "inset danger" : "inset warn"}>
-        <p className="lead">{reason}</p>
-        <p>{copy.retryNote}</p>
-      </div>
+      <pre className="boot-reason">{reason}</pre>
       {updateAction.phase === "note" ? <p>{updateAction.text}</p> : null}
       {updateAction.phase === "available" ? (
         <p>
@@ -452,7 +433,7 @@ function ErrorCard({
             `MaxPrice ${updateAction.version} is available. Installing it restarts the app.`}
         </p>
       ) : null}
-      <div className="err-actions" style={{ flexWrap: "wrap" }}>
+      <div className="boot-acts">
         <button
           ref={retryBtn}
           type="button"
@@ -469,6 +450,7 @@ function ErrorCard({
           Quit MaxPrice
         </button>
       </div>
+      <p className="boot-note">{copy.retryNote}</p>
     </div>
   );
 }

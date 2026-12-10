@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { GATEWAYS_SECTION, type GatewaysView } from "@/lib/accounts-view";
 import type { GatewayConnectOutcome } from "@/lib/gateway-connect";
-import { Section } from "../settings-section";
+import { StateLine } from "@/components/state-lines";
+import { SettingsBox } from "../settings-rows";
 import { ConnectionState } from "./atoms";
 
 // Settings › Accounts › Gateways (ADR-0141 §7, §8; #639): one row per Gateway
 // this machine holds (its state, the age of its last record, who drains it,
 // the Accounts its credential list names) with Remove, and "Connect a
 // Gateway", which opens the form in place. A Gateway has equal standing with
-// logging in directly: this subsection sits beside the Provider's cards, not
-// under them. Pure: the page binds the check and the store.
+// logging in directly: its Container sits beside the Provider's, not
+// inside it (ADR-0164 §3). Pure: the page binds the check and the store.
 
 export function GatewaysSection({
   view,
@@ -36,7 +37,7 @@ export function GatewaysSection({
   onRemove: (id: string) => void;
 }): React.ReactElement {
   return (
-    <Section
+    <SettingsBox
       title={view.title}
       description={GATEWAYS_SECTION.description}
       action={
@@ -77,7 +78,7 @@ export function GatewaysSection({
           ))}
         </ul>
       ) : formOpen ? null : (
-        <p className="hint-line">No Gateway is connected on this machine.</p>
+        <p className="hint-line gw-none">No Gateway is connected on this machine.</p>
       )}
       {/* Beside the rows, not in one: the removed Gateway's row goes at the
           refetch, and its note must outlive it. */}
@@ -86,7 +87,7 @@ export function GatewaysSection({
           {note}
         </p>
       ))}
-    </Section>
+    </SettingsBox>
   );
 }
 
@@ -116,13 +117,11 @@ export function GatewayConnectForm({
           <span className="dot good" aria-hidden />
           {GATEWAYS_SECTION.connected(outcome.host)}
         </h3>
-        <div className="inset warn gw-warnings">
-          {outcome.warnings.map((w) => (
-            <p key={w} className="lead">
-              {w}
-            </p>
-          ))}
-        </div>
+        {/* Each warning a step the Gateway still needs: an amber line apiece,
+            unboxed (ADR-0166 §10). */}
+        {outcome.warnings.map((w) => (
+          <StateLine key={w} tone="warn" reason={w} />
+        ))}
         <p className="connect-lead">{GATEWAYS_SECTION.tracksNothing}</p>
         <div className="connect-done">
           <button type="button" className="chip active" onClick={onClose}>

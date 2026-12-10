@@ -11,6 +11,7 @@ import {
   streamSSEPump,
 } from "@maxprice/usage-core";
 import {
+  fleetRowKey,
   EVENT_PULL_LIMIT_MAX,
   GATEWAY_RECORDS_SINCE_PARAM,
   HUB_GATEWAYS_PATH,
@@ -37,6 +38,10 @@ import {
   hubPasswordSetRequestSchema,
   hubProjectIdentityPushRequestSchema,
   hubSamplesPushRequestSchema,
+  hubAnthropicAccounts,
+  hubOpenaiAccounts,
+  HUB_CHATGPT_REPORT_PATH,
+  hubChatgptReportSchema,
   organizationRenameRequestSchema,
   accountLabelRequestSchema,
   fleetDedupKey,
@@ -65,7 +70,7 @@ import {
   type HubSamplesResponse,
   type HubSamplesPushResponse,
   type HubStatus,
-  type UsageSample,
+  type HistorySample,
   isAccountUuid,
 } from "@maxprice/shared";
 import type { FleetEventStore, IdentityDirectory } from "@maxprice/usage-core";
@@ -85,6 +90,7 @@ import { mountHubPage, type HubPageDeps } from "./page";
 import { socketPeerAddress } from "./peer";
 import type { HubKeys } from "./hub-keys";
 import type { HubGateways } from "./gateway-drainer";
+import type { HubChatgpt } from "./chatgpt-reports";
 
 // The hub's HTTP surface (ADR-0035). Optional-password gated (ADR-0037) except
 // /healthz — transport encryption + machine identity come from the tailnet
@@ -103,11 +109,12 @@ export type BuildHubAppDeps = {
   // status patch. index.ts owns that wiring.
   setPassword: (password: string | null) => Promise<void>;
   fanout: HubFanout;
-  samples: () => UsageSample[];
+  // Every line of the Hub's Usage history, both Providers' (ADR-0155 §6).
+  samples: () => readonly HistorySample[];
   // Push-up merge (ADR-0035 M2): capturedAt-keyed set union into the hub's
   // store; returns how many were new. The impl (index.ts) also patches the
   // fanout status so subscribers see the store grow.
-  mergeSamples: (incoming: UsageSample[]) => number;
+  mergeSamples: (incoming: readonly HistorySample[]) => number;
   // The Hub's keys (hub-keys.ts, ADR-0139 §4): POST /api/credentials and
   // the two DELETEs go through it, which persists first (a failed store write
   // is a 500 before the poller is armed) and moves the poller, the poll set
@@ -131,6 +138,11 @@ export type BuildHubAppDeps = {
   // own if omitted, so existing tests/call sites stay green. index.ts passes the
   // production instance.
   registry?: ClientRegistry;
+  // The Hub's side of ChatGPT limits (chatgpt-reports.ts, ADR-0155 §5, #831):
+  // POST /api/chatgpt-report hands it each client's report, and the live
+  // stream tells it when a machine joins or leaves the roster. Built over
+  // the same registry. Optional: absent ⇒ the route is not mounted.
+  chatgpt?: Pick<HubChatgpt, "report" | "rosterChanged">;
   // Browser CORS allowlist for the operator webview (ADR-0036, overview §9).
   // Optional: omitted/empty ⇒ NO CORS mounted (headless serve, remote sidecars —
   // non-browser, unchanged). index.ts populates it only when embedded.
@@ -187,6 +199,14 @@ export type BuildHubAppDeps = {
   // by GET /api/organizations and the operator rename's uniqueness check.
   // Absent ⇒ an empty roster.
   organizationRoster?: () => ReadonlyArray<HubRosterEntry>;
+  // The ChatGPT workspaces the Hub's own files name (#801): its archive's
+  // Codex rows and its Usage history's ChatGPT lines. With the status's
+  // (`openai` Memberships, from its clients' reports since boot and the
+  // history), they tell a workspace from a Claude Organization, so a Hub
+  // restarted before any client reports never lists a labelled workspace as
+  // an Organization row nor checks its label against Claude's. Absent ⇒
+  // the status's alone.
+  knownWorkspaces?: () => Iterable<string>;
   // Membership assertion directory (#310, #635). Optional like labelDirectory
   // — absent ⇒ the routes 404 and a client keeps its assertions local.
   membershipAssertionDirectory?: MembershipAssertionDirectory;
@@ -458,8 +478,12 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
     // which would compare WRONG lexicographically, so canonicalize it to the
     // same toISOString() shape first (a no-op for already-canonical input) (F15).
     const canonical = since === undefined ? undefined : new Date(since).toISOString();
+    // The store's own array, never copied: `c.json` only serializes it.
     const body: HubSamplesResponse = {
-      samples: canonical === undefined ? all : all.filter((s) => s.capturedAt > canonical),
+      samples:
+        canonical === undefined
+          ? (all as HistorySample[])
+          : all.filter((s) => s.capturedAt > canonical),
     };
     return c.json(body);
   });
@@ -484,6 +508,28 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
     const body: HubSamplesPushResponse = { added: deps.mergeSamples(parsed.data.samples) };
     return c.json(body);
   });
+
+  // A client's ChatGPT readings (ADR-0155 §5, #831): its homes' logins and
+  // the Memberships it read, replacing its last report. Attributed by
+  // x-maxprice-machine, as an event push is: its homes count while that
+  // machine holds a live stream.
+  const chatgpt = deps.chatgpt;
+  if (chatgpt !== undefined) {
+    app.post(HUB_CHATGPT_REPORT_PATH, async (c) => {
+      const machineId = c.req.header("x-maxprice-machine");
+      if (machineId === undefined || machineId === "") {
+        const body: ErrorResponse = { error: "missing x-maxprice-machine header" };
+        return c.json(body, 400);
+      }
+      const parsed = hubChatgptReportSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        const body: ErrorResponse = { error: "invalid ChatGPT report" };
+        return c.json(body, 400);
+      }
+      chatgpt.report(machineId, parsed.data);
+      return c.json({ ok: true } satisfies CredentialAck);
+    });
+  }
 
   // Fleet event sync (ADR-0041, M4): push/pull against the hub's archive of
   // record. Both routes exist only when serve() supplied the store — a
@@ -518,7 +564,13 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
         throw error;
       }
       // Any successful ack proves this machine is sharing — losers included.
-      lastPushByMachine.set(machineId, nowIso());
+      // Of Claude usage, that is: the console's machine row, beside a Claude
+      // event count, stays Claude's (ADR-0155 §7), so a push of Codex rows
+      // alone leaves it as it was. An empty push stamps it as it always did.
+      const events = parsed.data.events;
+      if (events.length === 0 || events.some((row) => row.provider === undefined)) {
+        lastPushByMachine.set(machineId, nowIso());
+      }
       if (ack.added > 0) {
         deps.fanout.patchStatus({ events: fleetEventsStatus(fleetEvents) });
         deps.fanout.emitEventsPoke(fleetEvents.durableSeq());
@@ -618,22 +670,29 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
       // §3). A named row goes whichever of the caller's pairs the Hub holds
       // it under: the Hub keeps one row per key, and a resumed session's
       // copy may have reached it under the original's pair.
+      // Both are keyed with their Provider (ADR-0155 §13): a ref with none is
+      // a Claude pair or row, so a Claude pair's forget never takes a Codex
+      // row with the same project and session, nor a Codex ref a Claude row.
       const whole = new Set<string>();
       const rowKeys = new Set<string>();
       for (const s of parsed.data.sessions) {
-        if (s.rows === undefined) whole.add(sessionPairKey(s.projectSlug, s.sessionId));
-        else for (const row of s.rows) rowKeys.add(fleetDedupKey(row.messageId, row.requestId));
+        if (s.rows === undefined) whole.add(sessionPairKey(s.projectSlug, s.sessionId, s.provider));
+        else
+          for (const row of s.rows)
+            rowKeys.add(fleetDedupKey(row.messageId, row.requestId, row.provider));
       }
       // A body naming whole pairs only keeps the scope it always had, so a
-      // retried operation a Hub before `rows` recorded still matches it.
+      // retried operation a Hub before `rows` recorded still matches it. A
+      // Claude pair's key is what it always was; only a pair with a Provider
+      // adds one.
       const pairs = [...whole].sort();
       const scope = JSON.stringify(
         rowKeys.size === 0 ? [machineId, pairs] : [machineId, pairs, [...rowKeys].sort()],
       );
       const matches = (row: FleetEvent): boolean =>
         row.machineId === machineId &&
-        (whole.has(sessionPairKey(row.projectSlug, row.sessionId)) ||
-          rowKeys.has(fleetDedupKey(row.messageId, row.requestId)));
+        (whole.has(sessionPairKey(row.projectSlug, row.sessionId, row.provider)) ||
+          rowKeys.has(fleetRowKey(row)));
       let receipt;
       try {
         receipt = await fleetEvents.remove(parsed.data.operationId, scope, matches);
@@ -692,6 +751,14 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
     // leaves live rows untouched (valid). Only an archive's creation or a
     // restore changes the epoch (ADR-0130).
     // lastPushAt is joined LIVE below and is never part of this cached map.
+    // The stats count a machine's Claude rows alone (ADR-0155 §7): the hub
+    // tray app's Machines card and every Desktop client's machine list read
+    // them, and both count Claude's alone (Map 11 drew ChatGPT's Accounts and
+    // logins, #801, not its rows per machine), so a peer's Codex rows move
+    // neither its count nor its last event. Residual: in a fleet holding
+    // Codex rows, a purge's confirmation counts the machine's Claude rows
+    // while the purge removes its Codex rows too; it heals when the Machines
+    // card counts ChatGPT's rows.
     let statsMemo: {
       key: string;
       stats: Map<string, { count: number; lastEventAt: string }>;
@@ -704,6 +771,7 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
         if (statsMemo === null || statsMemo.key !== key) {
           const rebuilt = new Map<string, { count: number; lastEventAt: string }>();
           for (const row of fleetEvents.all()) {
+            if (row.provider !== undefined) continue;
             const s = rebuilt.get(row.machineId);
             if (s === undefined)
               rebuilt.set(row.machineId, { count: 1, lastEventAt: row.timestamp });
@@ -920,13 +988,25 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
   // Limits answer (organization-rows.ts). Mounted with or without a directory:
   // without one, nothing is renamed.
   const organizationRoster = deps.organizationRoster ?? (() => []);
+  // Every ChatGPT workspace the Hub knows: the status's and its files' (#801).
+  const knownWorkspaces = (): Set<string> => {
+    const ids = new Set(deps.knownWorkspaces?.() ?? []);
+    for (const account of hubOpenaiAccounts(deps.fanout.getStatus().accounts)) {
+      for (const m of account.memberships) ids.add(m.organizationUuid);
+    }
+    return ids;
+  };
+  // A workspace's label is a Label directory entry like an Organization's
+  // (ADR-0169 §1), but never an Organization row: a directory-only row the
+  // Hub knows for a workspace is left out (#801).
   app.get(HUB_ORGANIZATIONS_PATH, (c) => {
+    const workspaces = knownWorkspaces();
     const body: HubOrganizationsResponse = {
       organizations: hubOrganizationRows(
         organizationRoster(),
         deps.labelDirectory?.labels().organizations ?? {},
         LEGACY_KEY,
-      ),
+      ).filter((row) => row.listedBy.length > 0 || !workspaces.has(row.uuid)),
     };
     return c.json(body);
   });
@@ -1030,14 +1110,21 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
     // machine that edits, against every OTHER row GET /api/organizations
     // answers — each roster entry and each live directory label — resolved
     // from its label, else its roster hints, else its short id. A merge never
-    // refuses a label.
+    // refuses a label. A ChatGPT workspace the Hub knows (`knownWorkspaces`)
+    // takes a label in the same map (ADR-0169 §1, #801), unique among the
+    // workspaces alone (§6).
     app.put(`${LABEL_DIRECTORY_PATH}/organizations/:uuid`, async (c) => {
       const renamed = await renameLabel(c, "organization");
       if (renamed instanceof Response) return renamed;
       const uuid = c.req.param("uuid");
       return rename(
         c,
-        { kind: "organizations", uuid, roster: organizationRoster() },
+        {
+          kind: "organizations",
+          uuid,
+          roster: organizationRoster(),
+          workspaces: [...knownWorkspaces()],
+        },
         renamed.label,
       );
     });
@@ -1056,9 +1143,10 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
       }
       const renamed = await renameLabel(c, "account");
       if (renamed instanceof Response) return renamed;
-      const accounts = deps.fanout
-        .getStatus()
-        .accounts.flatMap((account) => (account.accountUuid === null ? [] : [account.accountUuid]));
+      // Claude's Accounts alone: a ChatGPT Account takes no label (ADR-0169 §4).
+      const accounts = hubAnthropicAccounts(deps.fanout.getStatus().accounts).flatMap((account) =>
+        account.accountUuid === null ? [] : [account.accountUuid],
+      );
       return rename(c, { kind: "accounts", uuid, accounts }, renamed.label);
     });
   }
@@ -1292,11 +1380,17 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
   app.get("/api/stream", (c) => {
     const machineId = c.req.header("x-maxprice-machine");
     return streamSSE(c, async (stream) => {
-      if (machineId) registry.markLive(machineId);
+      if (machineId) {
+        registry.markLive(machineId);
+        deps.chatgpt?.rosterChanged(machineId);
+      }
       try {
         await streamSSEPump(stream, deps.fanout.subscribe, HUB_SSE_EVENT.heartbeat);
       } finally {
-        if (machineId) registry.markOffline(machineId);
+        if (machineId) {
+          registry.markOffline(machineId);
+          deps.chatgpt?.rosterChanged(machineId);
+        }
       }
     });
   });

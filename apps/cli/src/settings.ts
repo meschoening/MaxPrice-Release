@@ -17,7 +17,9 @@ import {
   normalizeHubUrl,
   parseSettings,
   seedAccountsPatch,
+  seedOpenaiHomePatch,
   type AccountsSeed,
+  type HomeMembership,
   type PendingFold,
   type Settings,
   settingsObjectSchema,
@@ -115,15 +117,17 @@ export function joinedHubUrl(hubUrl: string): string | null {
   }
 }
 
-// ADR-0122 §4: the keys a Headless command writes. The seven `settings` keys,
-// then the Home membership and the tracked lists (`org`, and `serve`'s seeds),
-// then `hubUrl` and `hubAutoHeal` (`hub join|leave`). The Desktop-only
-// `sidebarCollapsed`, `keepRunningInBackground` and `showModelLimit` are not
-// the Headless client's, and `scope` is never written: its fallback, `null`,
-// is the default Scope, the Home membership, which is what a report with no
-// `--org` describes anyway. Neither is checked, and a file's `scope` (or a
-// released file's `organizationScope`) is kept as written through every
-// write, as every key a command does not own is.
+// ADR-0122 §4: the keys a Headless command writes. The nine `settings` keys,
+// then the Home membership and the tracked lists (`org`, `account`, `home`,
+// `provider` and `serve`'s seeds), then `hubUrl` and `hubAutoHeal` (`hub
+// join|leave`). The Desktop-only `keepRunningInBackground` and
+// `showModelLimit` are not the Headless client's, nor is a released file's
+// `sidebarCollapsed`, which no app reads since the sidebar went (ADR-0162);
+// and `scope` is never written: its fallback, `null`, is the default Scope,
+// the Home membership, which is what a report with no `--org` describes
+// anyway. None of these is checked, and each (or a released file's
+// `organizationScope`) is kept as written through every write, as every key
+// a command does not own is.
 //
 // `homeOrganization` is no longer written by anything: it is a v0.9.2 file's
 // Home (#631), read as the Home membership while the file names no
@@ -135,6 +139,8 @@ const OTHER_OWNED = [
   LEGACY_HOME,
   "trackedOrganizations",
   "trackedAccounts",
+  "claudeAccountsPending",
+  "trackedProviders",
   "hubUrl",
   "hubAutoHeal",
 ] as const;
@@ -235,6 +241,10 @@ function effectiveValue(settings: Settings, file: OwnedKey): string {
       return settings.trackedOrganizations.join(", ") || "none";
     case "trackedAccounts":
       return settings.trackedAccounts?.join(", ") || "none";
+    case "trackedProviders":
+      return settings.trackedProviders.join(", ");
+    case "claudeAccountsPending":
+      return settings.claudeAccountsPending === true ? "yes" : "no";
     case "hubUrl":
       return settings.hubUrl || "none";
     case "hubAutoHeal":
@@ -273,6 +283,8 @@ const ADMISSION_KEYS: readonly OwnedKey[] = [
   LEGACY_HOME,
   "trackedOrganizations",
   "trackedAccounts",
+  "claudeAccountsPending",
+  "trackedProviders",
 ];
 
 // Home or a tracked list, when the file holds a value the schema rejects:
@@ -444,6 +456,25 @@ export async function saveHomeSeed(env: Env, uuid: string): Promise<"saved" | "n
   return saved ? "saved" : "named";
 }
 
+// #826 (ADR-0153 §5): `serve` saves the ChatGPT Home membership the sidecar
+// picked from the Codex homes the same way, as `homeMemberships.openai`,
+// unless the file names one by then, or no longer tracks ChatGPT: a pick a
+// `provider exclude chatgpt` overtook is not saved (#827). Its workspace and
+// Account are tracked with it by the sidecar's union, so no list is written.
+export async function saveCodexHomeSeed(
+  env: Env,
+  home: HomeMembership,
+): Promise<"saved" | "named"> {
+  const saved = await editSettings(env, (raw) => {
+    // The rule the Desktop renderer keeps it by too (#801).
+    const patch = seedOpenaiHomePatch(parseSettings(raw), home);
+    if (patch === null) return false;
+    raw.homeMemberships = patch.homeMemberships;
+    return true;
+  });
+  return saved ? "saved" : "named";
+}
+
 // #631: `serve` saves the boot's Account seed (ADR-0136 §4, §8) the same way,
 // unless the file names a `trackedAccounts` list by then: the tracked Account
 // list, and the Home membership's Account where the Home is still the seed's
@@ -454,6 +485,8 @@ export async function saveAccountsSeed(env: Env, seed: AccountsSeed): Promise<"s
     if (patch === null) return false;
     raw.homeMemberships = patch.homeMemberships;
     raw.trackedAccounts = patch.trackedAccounts;
+    // Claude's seed has come (#827).
+    delete raw.claudeAccountsPending;
     return true;
   });
   return saved ? "saved" : "named";

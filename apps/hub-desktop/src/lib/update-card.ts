@@ -17,11 +17,11 @@ import { formatRelativeTime } from "@maxprice/shared";
 //     the row while the button merely disables.
 //   - The control RELOCATES rather than mutating. Step 1 ("Check for updates")
 //     is a cheap, consequence-free probe and lives in the row's value cell; step
-//     2 ("Install and restart") is consequential and lives INSIDE the disclosure
-//     inset. You cannot reach the install button without the sentence explaining
-//     the restart having appeared around it — stronger than a label swap, and
-//     the console's own grammar (Compact now, Allow through firewall…, Purge all
-//     already sit in insets with their warning).
+//     2 ("Install and restart") is consequential and lives at the right of the
+//     disclosure line under the rows (ADR-0166 §10: a sentence and its button,
+//     unboxed). You cannot reach the install button without the sentence
+//     explaining the restart having appeared beside it — stronger than a label
+//     swap.
 
 /**
  * What the card knows right now.
@@ -41,20 +41,20 @@ export type UpdateCardState =
   | { kind: "error"; detail: string }
   | { kind: "unsupported" };
 
-/** The disclosure inset: a consequence, its explanation, and the step-2 button. */
-export type UpdateBelowInset = {
-  kind: "inset";
+/** The disclosure: a consequence, its explanation, and the step-2 button. */
+export type UpdateBelowDisclosure = {
+  kind: "disclosure";
   lead: string;
   body: string;
   action: { label: string; accent: true; disabled: boolean };
-  /** A failed install, rendered as an `.err` line inside the same inset. */
+  /** A failed install, rendered as an `.err` line under the disclosure. */
   error?: { message: string; title: string };
 };
 
 /** Split around its one `<code>` span so no copy escapes this module. */
 export type UpdateBelowHint = { kind: "hint"; before: string; code: string; after: string };
 
-export type UpdateBelow = UpdateBelowInset | { kind: "err"; body: string } | UpdateBelowHint;
+export type UpdateBelow = UpdateBelowDisclosure | { kind: "err"; body: string } | UpdateBelowHint;
 
 export type UpdateCardView = {
   /** The row's state. */
@@ -101,9 +101,9 @@ const CHECK_FAILED_BODY =
 /**
  * The one string T2's table does not cover: `downloadAndInstall()` rejecting.
  * Written in state 6's grammar (short sentence, raw detail as a `title`) and
- * rendered inside the existing inset rather than as an eighth state, which is
- * the console's established shape for a failed action — HubStatusCard's firewall
- * and compact insets keep their button and add an `.err` line beneath it.
+ * rendered under the existing disclosure rather than as an eighth state, which is
+ * the console's established shape for a failed action — the firewall fix and
+ * Compact now keep their button and add an `.err` line beneath it.
  */
 const INSTALL_FAILED_BODY =
   "Couldn’t install the update. Try again — if it keeps failing, the reason is in hub.log.";
@@ -152,7 +152,7 @@ export function updateCardView(state: UpdateCardState, now: number): UpdateCardV
       return {
         value: `${state.version} available`,
         below: {
-          kind: "inset",
+          kind: "disclosure",
           lead: RESTART_LEAD,
           body: RESTART_BODY,
           action: { label: "Install and restart", accent: true, disabled: false },
@@ -168,7 +168,7 @@ export function updateCardView(state: UpdateCardState, now: number): UpdateCardV
       return {
         value: `Installing ${state.version}…`,
         below: {
-          kind: "inset",
+          kind: "disclosure",
           lead: INSTALLING_LEAD,
           body: INSTALLING_BODY,
           action: { label: "Installing…", accent: true, disabled: true },

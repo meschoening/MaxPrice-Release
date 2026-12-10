@@ -66,7 +66,8 @@ import { GATEWAY_SEEN_TTL_MS } from "./gateway-pending";
 //
 // Each credential read also keeps the list's email hashes
 // (`credentialEmails`), which GET /api/account-sources resolves to the
-// Accounts the Gateway holds (#639). A flip to the Hub drops the baseline but
+// Accounts the Gateway holds (#639): its Claude credentials' alone, never a
+// Codex credential's (ADR-0150 §2). A flip to the Hub drops the baseline but
 // keeps them: this machine reads nothing from a Gateway the Hub drains, so
 // they stay as of its own last drain, and one the Hub has drained since this
 // boot names none.
@@ -353,8 +354,14 @@ export function createGatewayClient(deps: GatewayClientDeps): GatewayClient {
       refreshMs,
       gone: () => g.removed,
       afterCredentials: async () => {
+        // Claude's Accounts alone: a Codex credential's email is no Claude
+        // Account's, even when a Claude Account shares it (ADR-0150 §2).
         g.emailHashes = [
-          ...new Set((g.credentials ?? []).flatMap((c) => (c.emailHash ? [c.emailHash] : []))),
+          ...new Set(
+            (g.credentials ?? []).flatMap((c) =>
+              c.emailHash !== undefined && c.codex !== true ? [c.emailHash] : [],
+            ),
+          ),
         ].sort();
       },
       resolver: () => {

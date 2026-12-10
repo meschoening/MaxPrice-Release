@@ -1,6 +1,17 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  chatgptLimitsPhrase,
+  chatgptLoginWords,
+  chatgptMembershipName,
+  orderChatgptMemberships,
+  hostTimeFormat,
+  type ChatgptConnection,
+  hubAnthropicAccounts,
+  hubOpenaiAccounts,
+  hubOpenaiReadability,
+  hubWorkspaceLabel,
+  type HubOpenaiAccount,
   GATEWAY_STATE_TONE,
   GATEWAY_STATE_WORDS,
   type GatewayStateTone,
@@ -40,7 +51,7 @@ import {
 import { CliError, EXIT, type Io } from "./cli";
 import { requireHub, runsHeadlessHub } from "./config";
 import { gatewayLastRecord } from "./gateway-words";
-import { labelledAccounts, liveAccountLabels } from "./hub-names";
+import { labelledAccounts, liveLabelDirectory } from "./hub-names";
 import { HubNoAnswer, reachHub, type ReachOptions, refusal, unreadable } from "./operator-client";
 import {
   LABEL,
@@ -56,7 +67,9 @@ import { VERSION } from "./version";
 // `maxprice-hub status [--json]` (ADR-0127 §8): the running daemon described
 // as the hub tray app's Popout describes its own, the Hub, claude.ai and
 // Access rows and the clients line, all from @maxprice/shared's Hub rows
-// (hub-rows.ts), then the keys' rows (ADR-0126 §3, the console's own words;
+// (hub-rows.ts), with a ChatGPT row and one line per ChatGPT Membership under
+// the claude.ai row once a client has reported a ChatGPT Account (ADR-0154's
+// note of 2026-11-29, #831), then the keys' rows (ADR-0126 §3, the console's own words;
 // one per Account when the Hub knows several, #614 §13), one row per Gateway
 // it drains (ADR-0141 §8), the daemon's version, the Update row (ADR-0129
 // §6), the data dir and the pid. `service status` keeps describing the unit
@@ -303,6 +316,9 @@ function rows(
       ...(state === "events-down" && report.inUnit ? { remedy: "maxprice-hub service logs" } : {}),
     },
     reading("claude.ai", true, answered, () => claudeRow(fleet.accounts)),
+    ...(answered === null
+      ? []
+      : chatgptRows(fleet.chatgpt ?? [], now, fleet.workspaceLabels ?? {})),
     reading("Access", true, answered, ({ passwordProtected }) => {
       const passworded = passwordProtected ?? false;
       return {
@@ -337,6 +353,11 @@ function rows(
 export type StatusFleet = {
   accounts: readonly HubStatusReportKey[];
   gateways: readonly HubGateway[];
+  // Its ChatGPT Accounts (ADR-0155 §9), none before a client reports one.
+  chatgpt?: readonly HubOpenaiAccount[];
+  // The Label directory's `organizations` map, which names a ChatGPT
+  // workspace a user renamed (ADR-0169 §1, §3, #801); none read, none named.
+  workspaceLabels?: Readonly<Record<string, LabelEntry>>;
 };
 
 // `--json`'s keys (ADR-0139 §9): every key the Hub holds, the legacy one
@@ -387,6 +408,100 @@ function claudeRow(accounts: readonly HubStatusReportKey[]): Omit<Row, "label"> 
     detail: `${counts.connected} of ${total} connected · ${others.join(", ")}`,
     ...(counts.expired > 0 || counts.disconnected > 0 ? { remedy: KEY_REMEDY.expired } : {}),
   };
+}
+
+// The ChatGPT row's words for an Account's connection (ADR-0154's note of
+// 2026-11-29): the homes of the Hub's connected machines signed in to it, all
+// signed out (or expired, or an API-key login), or with no `codex` to read
+// with; `logs only` for an Account no connected machine's home reports, known
+// from its readings and the history alone.
+type ChatgptRowState = ChatgptConnection | "logs-only";
+const CHATGPT_STATE_WORDS: Record<ChatgptRowState, string> = {
+  connected: "connected",
+  "signed-out": "signed out",
+  "no-codex": "no Codex",
+  "logs-only": "logs only",
+};
+const CHATGPT_STATE_MARK: Record<ChatgptRowState, Mark> = {
+  connected: "ok",
+  "signed-out": "bad",
+  "no-codex": "warn",
+  "logs-only": "off",
+};
+// The fix for a signed-out home is `codex login` on its machine.
+const CHATGPT_REMEDY = "codex login";
+
+// The ChatGPT row, then one line per ChatGPT Membership (ADR-0154 §7 and its
+// note of 2026-11-29, #831); none while the Hub lists no ChatGPT Account, so
+// a Claude-only Hub's rows are as they were. The row counts the Accounts as
+// the claude.ai row counts keys: one Account's state alone; several, `N
+// connected` when each is, else how many are connected of how many, then
+// each other state with its count, in the order above. Each Membership's line
+// is named as `maxprice` names it, its workspace by its Label directory label
+// where a user set one, else by its first 8: a Hub is told no plan
+// (ADR-0169 §2, §3), carries the one phrase (`chatgptLimitsPhrase`), then its
+// login words, most used first.
+function chatgptRows(
+  accounts: readonly HubOpenaiAccount[],
+  now: number,
+  workspaceLabels: Readonly<Record<string, LabelEntry>>,
+): Row[] {
+  if (accounts.length === 0) return [];
+  const states = accounts.map((a): ChatgptRowState => a.connection ?? "logs-only");
+  const count = (state: ChatgptRowState): number => states.filter((s) => s === state).length;
+  const order: readonly ChatgptRowState[] = ["signed-out", "no-codex", "logs-only"];
+  const connected = count("connected");
+  const signedOut = count("signed-out") > 0;
+  let row: Row;
+  if (accounts.length === 1) {
+    const state = states[0]!;
+    row = { mark: CHATGPT_STATE_MARK[state], label: "ChatGPT", detail: CHATGPT_STATE_WORDS[state] };
+  } else if (connected === accounts.length) {
+    row = { mark: "ok", label: "ChatGPT", detail: `${connected} connected` };
+  } else {
+    const others = order
+      .filter((state) => count(state) > 0)
+      .map((state) => `${count(state)} ${CHATGPT_STATE_WORDS[state]}`);
+    const worst = order.find((state) => count(state) > 0)!;
+    row = {
+      mark: connected > 0 ? "warn" : CHATGPT_STATE_MARK[worst],
+      label: "ChatGPT",
+      detail: `${connected} of ${accounts.length} connected · ${others.join(", ")}`,
+    };
+  }
+  if (signedOut) row.remedy = CHATGPT_REMEDY;
+
+  const all = accounts.flatMap((account) =>
+    account.memberships.map((m) => ({
+      accountUuid: account.accountUuid,
+      organizationUuid: m.organizationUuid,
+      reading: m.current ?? null,
+      words: chatgptLoginWords(
+        account.connection,
+        hubOpenaiReadability(account, m.organizationUuid),
+      ),
+    })),
+  );
+  const named = orderChatgptMemberships(
+    all.map((m) => ({
+      ...m,
+      name: chatgptMembershipName(m, all, (id) => hubWorkspaceLabel(id, workspaceLabels)),
+    })),
+    (m) => m.name,
+    now,
+  );
+  // A 5-hour window's reset reads at its wall-clock time in this host's zone
+  // and hour cycle: the Hub has no time settings of its own.
+  const display = { timeFormat: hostTimeFormat() };
+  const lines = named.map((m): Row => {
+    const phrase = chatgptLimitsPhrase(m.reading, { now, display, text: terminalText });
+    return {
+      mark: null,
+      label: "",
+      detail: `${m.name}: ${m.words === null ? phrase : `${phrase} · ${m.words}`}`,
+    };
+  });
+  return [row, ...lines];
 }
 
 // The unfiled legacy key once claude.ai refused it (ADR-0140 §6): a pasted
@@ -541,21 +656,36 @@ export async function hubStatus(
     if (!view.success) throw unreadable(PAGE_VIEW_PATH);
     // The Account labels, read only when the status names an Account: the
     // legacy key's label is the Hub's own word.
-    const labels = await liveAccountLabels(hub, status.data.accounts);
+    // Its Claude keys and Accounts. A ChatGPT Account holds no key (ADR-0155
+    // §9): its rows are the ChatGPT ones.
+    const accounts = hubAnthropicAccounts(status.data.accounts);
+    // Its ChatGPT Accounts (ADR-0155 §9, #831): carried and shown only once
+    // a client has reported one; their workspaces are named by the Label
+    // directory's `organizations` map (ADR-0169 §3, #801), read only then.
+    const chatgpt = hubOpenaiAccounts(status.data.accounts);
+    const directory =
+      chatgpt.length > 0 || accounts.some((account) => account.accountUuid !== null)
+        ? await liveLabelDirectory(hub)
+        : null;
+    const labels = directory?.accounts ?? {};
+    const workspaceLabels = directory?.organizations ?? {};
     // The view always arrives here, and the Hub answered: never `starting`,
     // `not-responding` or `stopped`, which the schema refuses.
     const report = hubStatusReportSchema.safeParse({
       ...view.data,
       state: hubDaemonState(false, view.data, undefined, false),
-      keys: reportKeys(status.data.accounts, labels),
+      keys: reportKeys(accounts, labels),
+      ...(chatgpt.length === 0 ? {} : { chatgpt }),
       ...daemonFacts(dataDir, hub.holder, env, platform),
     });
     // The view parsed, so only the lock's record can fail here: digits that
     // name no pid or port a Hub writes, pid 0, say.
     if (!report.success) throw corruptRecord(env, dataDir, hub.holder);
     print(io, json, report.data, env, now(), {
-      accounts: labelledAccounts(status.data.accounts, labels),
+      accounts: labelledAccounts(accounts, labels),
       gateways: status.data.gateways ?? [],
+      chatgpt,
+      workspaceLabels,
     });
     return EXIT.OK;
   } catch (error) {

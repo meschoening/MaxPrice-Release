@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { accountUuidSchema } from "./accounts";
 import { editedAtSchema } from "./newest-wins";
+import { chatgptWorkspaceFallback } from "./chatgpt-phrase";
+import { OPENAI_PROVIDER, type Provider, providerSchema } from "./provider";
 import type { SessionRow } from "./sessions";
 import {
   orgLimitsAnswerSchema,
@@ -38,14 +40,24 @@ export const organizationLimitsSchema = z.object({
 });
 export type OrganizationLimits = z.infer<typeof organizationLimitsSchema>;
 
+// `provider` (#827): absent for a claude.ai organization, `"openai"` for a
+// ChatGPT workspace (`creator_account_id`), listed only while ChatGPT is a
+// Tracked provider. A workspace's label is the user's, else the plan word of
+// the newest plan this machine read for it, else `Workspace <first 8>`
+// (`resolveWorkspaceLabel`, ADR-0169 §2): MaxPrice never reads its name
+// (ADR-0152 §1). It has no current login, and its limits are on the status's
+// ChatGPT entries.
 export const organizationEntrySchema = z.object({
   uuid: z.string().min(1),
+  provider: z.literal(OPENAI_PROVIDER).optional(),
   // Resolved, WITHOUT any collision suffix — `displayOrganizationLabels` adds
   // that at render time.
   label: z.string().min(1),
   // Whether `label` is the user's rename.
   renamed: z.boolean(),
-  // The plan word, reported even when a rename hides it from `label`.
+  // The plan word, reported even when a rename hides it from `label`: a
+  // word for either Provider (`Max plan`, `Pro plan`), never Codex's or
+  // claude.ai's raw value.
   plan: z.string().nullable(),
   // Whether some watched root's login file names this Organization RIGHT NOW;
   // several can at once. Display only — the home is never read live from those
@@ -79,8 +91,29 @@ export const organizationsResponseSchema = z.object({
   // no mention of hidden usage rides with it.
   remoteControlAtStartup: z.boolean(),
   organizations: z.array(organizationEntrySchema),
+  // The Tracked providers (ADR-0153 §1), absent while they are Anthropic
+  // alone, the default, so a Claude-only roster's bytes never move. While
+  // Anthropic is excluded the roster lists no claude.ai organization and
+  // `home` is null: nothing of Claude is read (#827).
+  providers: z.array(providerSchema).optional(),
+  // ChatGPT's Home membership's workspace (ADR-0153 §5), present only while
+  // ChatGPT is tracked: null until a Codex thread names one.
+  openaiHome: z.string().nullable().optional(),
+  // Present only while ChatGPT is tracked: true while a settings change has
+  // the Codex homes read again (a Provider, a tracked list or `codexPaths`),
+  // so a command waiting on the change knows when its Home is picked.
+  openaiReading: z.boolean().optional(),
 });
 export type OrganizationsResponse = z.infer<typeof organizationsResponseSchema>;
+
+// The Organization a roster names as `provider`'s Home membership's: `home`
+// for Claude's, `openaiHome` for ChatGPT's; null when it names none (#827).
+export function rosterHomeOf(
+  roster: Pick<OrganizationsResponse, "home" | "openaiHome">,
+  provider: Provider,
+): string | null {
+  return provider === OPENAI_PROVIDER ? (roster.openaiHome ?? null) : roster.home;
+}
 
 // PUT /api/organizations/:uuid body: the new label, or null to clear the rename
 // back to the resolved default. The sidecar trims and checks it
@@ -226,23 +259,70 @@ export function resolveOrganizationLabel(input: {
   };
 }
 
+// Codex's plan values as a ChatGPT workspace's plan word (ADR-0169 §2).
+// `pro` and `prolite` share one, as ChatGPT sells both as Pro; `team` is
+// the plan ChatGPT now sells as Business.
+const CHATGPT_PLAN_WORDS: Readonly<Record<string, string>> = {
+  free: "Free plan",
+  go: "Go plan",
+  plus: "Plus plan",
+  pro: "Pro plan",
+  prolite: "Pro plan",
+  team: "Business plan",
+  business: "Business plan",
+  enterprise: "Enterprise plan",
+  edu: "Edu plan",
+};
+
+// A plan Codex reports (`account/read`'s and the rate limits' `planType`, a
+// Logged reading's `plan_type`) as its word, or null for any other value:
+// exactly a key, never a case-fold, and an own key only.
+export function chatgptPlanWord(plan: string | null | undefined): string | null {
+  if (plan === null || plan === undefined || !Object.hasOwn(CHATGPT_PLAN_WORDS, plan)) return null;
+  return CHATGPT_PLAN_WORDS[plan] ?? null;
+}
+
+// A ChatGPT workspace's label (ADR-0169 §1–§3), the one rule every surface
+// that knows a plan names it by: the user's rename, else the plan word of the
+// newest plan this machine read for it (`plan`, as Codex reports it), else
+// `Workspace <first 8>`. `plan` comes back as its word, reported beside a
+// rename as an Organization's is. A Hub is told no plan, so it names an
+// unrenamed workspace `chatgptWorkspaceFallback`'s way.
+export function resolveWorkspaceLabel(input: {
+  uuid: string;
+  rename: string | null;
+  plan: string | null;
+}): ResolvedOrganizationLabel {
+  const plan = chatgptPlanWord(input.plan);
+  return {
+    label: input.rename ?? plan ?? chatgptWorkspaceFallback(input.uuid),
+    renamed: input.rename !== null,
+    plan,
+  };
+}
+
 // uuid → the label to render. Labels that match case-insensitively (two
 // Organizations on one plan word, say) ALL carry their first 8 of the uuid;
 // every other label renders unchanged. Render time only — nothing is stored.
+// Judged within one Provider (ADR-0169 §6): a Claude Organization's label is
+// compared with Claude's alone and a ChatGPT workspace's (`provider`) with
+// ChatGPT's, so each may hold a `Pro plan` with no suffix.
 export function displayOrganizationLabels(
-  entries: ReadonlyArray<{ uuid: string; label: string }>,
+  entries: ReadonlyArray<{ uuid: string; label: string; provider?: Provider | undefined }>,
 ): Map<string, string> {
+  const keyOf = (entry: { label: string; provider?: Provider | undefined }): string =>
+    `${entry.provider ?? "anthropic"}\u0000${entry.label.toLowerCase()}`;
   const counts = new Map<string, number>();
-  for (const { label } of entries) {
-    const key = label.toLowerCase();
+  for (const entry of entries) {
+    const key = keyOf(entry);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return new Map(
-    entries.map(({ uuid, label }) => [
-      uuid,
-      (counts.get(label.toLowerCase()) ?? 0) > 1
-        ? `${label}${COLLISION_SEPARATOR}${uuid.slice(0, 8)}`
-        : label,
+    entries.map((entry) => [
+      entry.uuid,
+      (counts.get(keyOf(entry)) ?? 0) > 1
+        ? `${entry.label}${COLLISION_SEPARATOR}${entry.uuid.slice(0, 8)}`
+        : entry.label,
     ]),
   );
 }
@@ -267,7 +347,7 @@ export function organizationLabelParts(label: string): { label: string; suffix: 
 // uuid → the label to render, collision-suffixed across the WHOLE roster, so
 // the chip and every other surface that names an Organization agree.
 export function organizationLabelMap(
-  roster: ReadonlyArray<Pick<OrganizationEntry, "uuid" | "label">>,
+  roster: ReadonlyArray<Pick<OrganizationEntry, "uuid" | "label" | "provider">>,
 ): Map<string, string> {
   return displayOrganizationLabels(roster);
 }

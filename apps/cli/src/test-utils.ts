@@ -33,6 +33,10 @@ export type Sandbox = {
   // What every spawned maxprice from source checks and installs from. A case
   // may replace it before spawning.
   updateChannel: UpdateChannel;
+  // Where every spawned maxprice from source looks for `codex` (#830): in
+  // place of PATH and the known install locations, nowhere unless a case
+  // says, so no case starts a real Codex.
+  codexSearch: { path: string[]; known: string[] };
 };
 
 // Refused at once, like MAXPRICE_CLAUDE_BASE_URL, and trusting a key made
@@ -118,6 +122,7 @@ export function makeSandbox(clock?: ClockOrigin): Sandbox {
     dataDir: dir,
     socket: socketPath(dir),
     updateChannel: { ...UNROUTABLE_CHANNEL },
+    codexSearch: { path: [], known: [] },
   };
 }
 
@@ -160,7 +165,9 @@ async function readAll(stream: ReadableStream<Uint8Array>, append: (text: string
 
 function spawnBun(sandbox: Sandbox, args: string[], options: SpawnOptions = {}): Spawned {
   const channel = `MAXPRICE_TEST_UPDATE_CHANNEL=${JSON.stringify(sandbox.updateChannel)}`;
-  const proc = Bun.spawn([process.execPath, "--define", channel, ...args], {
+  // #830: a spawned daemon looks for `codex` only where the sandbox says.
+  const codex = `MAXPRICE_TEST_CODEX_SEARCH=${JSON.stringify(sandbox.codexSearch)}`;
+  const proc = Bun.spawn([process.execPath, "--define", channel, "--define", codex, ...args], {
     cwd: sandbox.root,
     env: sandbox.env,
     stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),

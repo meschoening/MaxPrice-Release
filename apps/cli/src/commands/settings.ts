@@ -8,13 +8,13 @@ import { dataDir, displayPath, type Env, home, settingsPath } from "../paths";
 import { renderSettings } from "../render/settings";
 import { terminalOutput } from "../render/table";
 import { type EditOptions, editSettings, readSettingsObject, settingValue } from "../settings";
-import { expandClaudePath, findSettingKey, SETTING_KEYS, settingsUsage } from "../settings-keys";
+import { expandHomePath, findSettingKey, SETTING_KEYS, settingsUsage } from "../settings-keys";
 
-// `maxprice settings get|set|unset` (ADR-0122 §4): the seven settings the
+// `maxprice settings get|set|unset` (ADR-0122 §4): the nine settings the
 // Headless client's user changes, in its own settings.json. `get` reads only
 // the file. `set` and `unset` write it through `editSettings`, the one
 // locked, sparse writer (§2), and never need the daemon: it applies a change
-// through its own watch of the file (§1). For the three keys it applies live,
+// through its own watch of the file (§1). For the four keys it applies live,
 // they probe it afterwards (ADR-0119 §5), so a down daemon gets a note and a
 // skewed one exit 4, the file written either way.
 
@@ -43,13 +43,23 @@ function isDirectory(path: string): boolean {
   }
 }
 
-// ADR-0122 §5: a claude path that is no directory is saved all the same, and
-// said once, after the write.
+// ADR-0122 §5: a claude or codex path that is no directory is saved all the
+// same, and said once, after the write.
 function warnMissingDirs(paths: readonly string[], io: Io, env: Env): void {
   for (const path of paths) {
-    if (isDirectory(expandClaudePath(path, home(env)))) continue;
+    if (isDirectory(expandHomePath(path, home(env)))) continue;
     io.stderr.write(`maxprice: ${terminalText(path)} is not a directory; it is saved anyway\n`);
   }
+}
+
+// #830: a codex binary that is no file is saved all the same, and said once.
+function warnMissingFile(path: string, io: Io, env: Env): void {
+  try {
+    if (statSync(expandHomePath(path, home(env))).isFile()) return;
+  } catch {
+    // Not there: said below.
+  }
+  io.stderr.write(`maxprice: ${terminalText(path)} is not a file; it is saved anyway\n`);
 }
 
 // ADR-0122 §4, ADR-0119 §5: the change is in the file already, and a daemon
@@ -104,7 +114,10 @@ async function set(
     deps.edit,
   );
   // Only the Week reads what is stored, so these are the paths saved.
-  if (key.file === "claudePaths" && Array.isArray(checked)) warnMissingDirs(checked, io, env);
+  if ((key.file === "claudePaths" || key.file === "codexPaths") && Array.isArray(checked)) {
+    warnMissingDirs(checked, io, env);
+  }
+  if (key.file === "codexBinary" && typeof checked === "string") warnMissingFile(checked, io, env);
   // Nothing written, nothing for the daemon to apply.
   if (written && key.daemon) await probe(io, env);
   return EXIT.OK;

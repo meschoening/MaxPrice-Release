@@ -3,10 +3,11 @@ import type { Span } from "@/state/filters";
 import {
   buildChartLayout,
   chartViewAt,
+  chartViewFluid,
   chartViewWidth,
-  roundTopPath,
   CHART_VIEW,
   COMPACT_VIEW,
+  TICK_GAP,
   type BandLayout,
   type ChartView,
   type ClusterLayout,
@@ -22,10 +23,11 @@ import { cn } from "@/lib/utils";
 // canvas. Motion follows T9's engine-portable contract:
 //   - rect geometry (x/y/width/height) rides CSS style properties, so the
 //     globals.css transitions morph same-shape updates natively;
-//   - the ghost bar's `d` is tweened by hand via rAF setAttribute (NEVER a
+//   - the ghost cap's `d` is tweened by hand via rAF setAttribute (NEVER a
 //     `transition: d` CSS rule — Gecko doesn't interpolate d);
 //   - polyline `points` / area `d` are plain attributes and snap;
-//   - a shapeKey change remounts the marks layer, running the CSS `rise`.
+//   - a shapeKey change remounts the marks layer, running its entrance: a
+//     left-to-right wipe for lines, a staggered grow for bars (ADR-0161 §11).
 // The tooltip renders the model's structured entries as JSX (auto-escaped),
 // ending chart-option.ts's HTML-string formatter era.
 
@@ -39,6 +41,13 @@ export type GlassChartProps = {
   // span-less compact strips): it decides whether a bucket-count change is a
   // growing window (morph) or a different window (rebuild).
   span?: Span;
+  // Live's chart: CSS sets the box's height between a floor and a ceiling, and
+  // the view takes the units that height needs (ADR-0165 §1). Every other
+  // chart keeps the fixed 240-unit view.
+  fluidHeight?: boolean;
+  // The bucket under the pointer, or null when it leaves: Live's legend reads
+  // its figures at that moment (ADR-0165 §4).
+  onHoverIndex?: (index: number | null) => void;
 };
 
 type Hover = { index: number; clientX: number; clientY: number };
@@ -94,9 +103,10 @@ const RESIZE_SETTLE_MS = 150;
 
 function useChartViewWidth(
   enabled: boolean,
-): [React.RefObject<HTMLDivElement | null>, number | null, boolean] {
+  fluidHeight: boolean,
+): [React.RefObject<HTMLDivElement | null>, ChartView | null, boolean] {
   const ref = useRef<HTMLDivElement | null>(null);
-  const [w, setW] = useState<number | null>(null);
+  const [w, setW] = useState<ChartView | null>(null);
   const [resizing, setResizing] = useState(false);
   useLayoutEffect(() => {
     let settle: ReturnType<typeof setTimeout> | undefined;
@@ -112,20 +122,22 @@ function useChartViewWidth(
       setResizing(false);
       return clearSettle;
     }
-    // The last view width this effect published, kept locally rather than read
-    // back off state: `read` must know whether the width MOVED (a plateau drag
-    // is not a resize) without depending on the state it sets.
-    let last: number | null = null;
+    // The last view this effect published, kept locally rather than read back
+    // off state: `read` must know whether the view MOVED (a plateau drag is not
+    // a resize) without depending on the state it sets.
+    let last: string | null = null;
     // `live` false is the mount measurement below — nothing has geometry to
     // morph yet, so it must not raise the flag (and so must not schedule a
     // second render 150ms later on every mount).
-    const read = (box: number, live: boolean): void => {
+    const read = (box: number, boxH: number, live: boolean): void => {
       const px = Math.round(box);
       if (px <= 0) return;
-      const next = chartViewWidth(px);
-      if (next === last) return;
-      last = next;
-      setW(next);
+      const view =
+        fluidHeight && boxH > 0 ? chartViewFluid(px, boxH) : chartViewAt(chartViewWidth(px));
+      const key = `${view.w}x${view.h}`;
+      if (key === last) return;
+      last = key;
+      setW(view);
       if (!live) return;
       // Same batch as setW, so the class and the geometry land in one commit.
       setResizing(true);
@@ -135,17 +147,18 @@ function useChartViewWidth(
         setResizing(false);
       }, RESIZE_SETTLE_MS);
     };
-    read(el.getBoundingClientRect().width, false);
+    const box = el.getBoundingClientRect();
+    read(box.width, box.height, false);
     const ro = new ResizeObserver((entries) => {
       const e = entries[0];
-      if (e) read(e.contentRect.width, true);
+      if (e) read(e.contentRect.width, e.contentRect.height, true);
     });
     ro.observe(el);
     return () => {
       ro.disconnect();
       clearSettle();
     };
-  }, [enabled]);
+  }, [enabled, fluidHeight]);
   return [ref, w, resizing];
 }
 
@@ -154,6 +167,8 @@ export function GlassChart({
   compact,
   labelMode,
   span,
+  fluidHeight = false,
+  onHoverIndex,
 }: GlassChartProps): React.ReactElement {
   const [hover, setHover] = useState<Hover | null>(null);
 
@@ -161,15 +176,24 @@ export function GlassChart({
   // Compact strips are deliberately excluded: fluid makes them worse — the
   // 22-unit bar cap starves them where preserveAspectRatio="none" already fills
   // — so they never observe and keep COMPACT_VIEW.
-  const [boxRef, viewW, resizing] = useChartViewWidth(!compact);
-  // One object per distinct view width, so an unchanged width can never
-  // invalidate the layout memo below (300 buckets × up to 64 path strings).
-  const viewOverride = useMemo(() => (viewW === null ? undefined : chartViewAt(viewW)), [viewW]);
+  // One object per distinct view, so an unchanged box can never invalidate the
+  // layout memo below (300 buckets × up to 64 path strings).
+  const [boxRef, measuredView, resizing] = useChartViewWidth(!compact, fluidHeight && !compact);
+  const viewOverride = measuredView ?? undefined;
 
   const layout = useMemo(
     () =>
-      model ? buildChartLayout(model, { compact, labelMode, span, view: viewOverride }) : null,
-    [model, compact, labelMode, span, viewOverride],
+      model
+        ? buildChartLayout(model, {
+            compact,
+            labelMode,
+            span,
+            view: viewOverride,
+            // Live's chart holds its widest tick label (`fitTickGutter`).
+            fitGutter: fluidHeight && !compact,
+          })
+        : null,
+    [model, compact, labelMode, span, viewOverride, fluidHeight],
   );
   const view: ChartView = layout?.view ?? viewOverride ?? (compact ? COMPACT_VIEW : CHART_VIEW);
   // Stable per-render: seg rects key by series id (morph stability — the same
@@ -185,7 +209,12 @@ export function GlassChart({
     const vx = ((e.clientX - rect.left) / rect.width) * view.w;
     const raw = Math.floor((vx - view.x0) / layout.clusterWidth);
     const index = Math.min(model.buckets.length - 1, Math.max(0, raw));
+    if (index !== hover?.index) onHoverIndex?.(index);
     setHover({ index, clientX: e.clientX, clientY: e.clientY });
+  };
+  const handleLeave = (): void => {
+    if (hover !== null) onHoverIndex?.(null);
+    setHover(null);
   };
 
   // The hover index CLAMPED against the model as it stands NOW. handleMove
@@ -206,7 +235,10 @@ export function GlassChart({
     // `boxRef` is the measured element, and it is this wrapper rather than the
     // svg: the svg is width:100% of it at height:auto, so observing the svg
     // would feed its own height back into the measurement.
-    <div ref={boxRef} className={cn("relative", compact && "h-full")}>
+    <div
+      ref={boxRef}
+      className={cn("relative", compact && "h-full", fluidHeight && !compact && "chart-box-fluid")}
+    >
       {/* The accessible name lives on cost-chart's wrapper (role="img"
           aria-label); the svg is decoration to AT and its clusters are
           pointer-only — focusable clusters inside an aria-hidden tree were
@@ -223,7 +255,7 @@ export function GlassChart({
         // `layout` meant leaving the chart in one of those states never cleared
         // the hover — a stale tooltip then revived at the old cursor position
         // the moment data came back.
-        onMouseLeave={() => setHover(null)}
+        onMouseLeave={handleLeave}
       >
         {layout && model ? (
           <>
@@ -233,7 +265,7 @@ export function GlassChart({
             {layout.gridLines.map((g, i) => (
               <g key={i}>
                 <line className="grid-line" x1={view.x0} x2={view.x1} y1={g.y} y2={g.y} />
-                <text className="tick" x={view.x0 - 6} y={g.y + 3} textAnchor="end">
+                <text className="tick" x={view.x0 - TICK_GAP} y={g.y + 3} textAnchor="end">
                   {g.label}
                 </text>
               </g>
@@ -241,14 +273,23 @@ export function GlassChart({
 
             {/* The marks layer: keyed by shapeKey, so a shape change remounts
                 and runs the CSS rise; a same-shape update morphs in place. */}
-            <g key={layout.shapeKey} className="bars-layer">
+            <g
+              key={layout.shapeKey}
+              className={cn("bars-layer", layout.lines ? "enter-wipe" : "enter-grow")}
+            >
               {layout.ghostSilhouette !== null ? (
                 <path className="ghost-silhouette" d={layout.ghostSilhouette} />
               ) : null}
               {layout.bands ? <DenseBands bands={layout.bands} /> : null}
               {layout.clusters
                 ? layout.clusters.map((c) => (
-                    <BarCluster key={c.index} cluster={c} view={view} seriesIds={seriesIds} />
+                    <BarCluster
+                      key={c.index}
+                      cluster={c}
+                      view={view}
+                      seriesIds={seriesIds}
+                      count={layout.clusters?.length ?? 1}
+                    />
                   ))
                 : null}
               {layout.lines ? <LinesMark lines={layout.lines} /> : null}
@@ -337,23 +378,28 @@ const DenseBands = memo(function DenseBands({
   );
 });
 
-// One bar cluster: the full-width hover hit, the ghost twin, and the stacked
+// One bar cluster: the full-width hover hit, the comparison's cap, and the stacked
 // segments under a rounded-top clip. Segment/clip geometry rides CSS style
 // properties so the globals.css 0.45s transitions morph same-shape updates.
 const BarCluster = memo(function BarCluster({
   cluster,
   view,
   seriesIds,
+  count,
 }: {
   cluster: ClusterLayout;
   view: ChartView;
   seriesIds: string[];
+  count: number;
 }): React.ReactElement {
   // React 19's useId yields «rN» — strip to the alphanumeric core so the
   // clip-path url(#…) fragment stays a plain CSS identifier.
   const clipId = `clip${useId().replace(/[^a-zA-Z0-9_-]/g, "")}-${cluster.index}`;
+  // The staggered grow (ADR-0161 §11): each bar a beat after the one to its
+  // left, the whole entrance inside ~400ms however many bars there are.
+  const delay = Math.round((cluster.index / Math.max(1, count)) * 400);
   return (
-    <g className="cluster">
+    <g className="cluster" style={{ animationDelay: `${delay}ms` }}>
       <rect
         className="hit"
         x={cluster.hitX}
@@ -361,15 +407,6 @@ const BarCluster = memo(function BarCluster({
         width={cluster.hitW}
         height={view.y1 - view.y0}
       />
-      {cluster.ghost ? (
-        <GhostBar
-          x={cluster.ghost.x}
-          w={cluster.ghost.w}
-          yTop={cluster.ghost.yTop}
-          r={cluster.ghost.r}
-          y1={view.y1}
-        />
-      ) : null}
       <clipPath id={clipId}>
         <rect className="clip-rect" rx={cluster.clip.rx} style={rectStyle(cluster.clip)} />
       </clipPath>
@@ -382,6 +419,10 @@ const BarCluster = memo(function BarCluster({
           />
         ))}
       </g>
+      {/* Over the bar, so a cap below the stack's top still shows. */}
+      {cluster.ghost ? (
+        <GhostCap x={cluster.ghost.x} w={cluster.ghost.w} yTop={cluster.ghost.yTop} />
+      ) : null}
     </g>
   );
 });
@@ -414,33 +455,24 @@ const LinesMark = memo(function LinesMark({ lines }: { lines: LineLayout[] }): R
   );
 });
 
-// The ghost bar: a rounded-top <path> whose `d` is written imperatively.
-// React never renders `d` here — the first layout effect sets it before
-// paint, and same-shape yTop changes rAF-tween it through GLASS_EASE so the
-// hand-run morph matches the CSS-run segment morphs (T9: the tween writes the
-// d ATTRIBUTE; there is no `transition: d` rule anywhere).
-function GhostBar({
-  x,
-  w,
-  yTop,
-  r,
-  y1,
-}: {
-  x: number;
-  w: number;
-  yTop: number;
-  r: number;
-  y1: number;
-}): React.ReactElement {
+// The comparison's cap (ADR-0165 §4): a dashed line across the bar at the
+// previous period's total, a <path> whose `d` is written imperatively. React
+// never renders `d` here — the first layout effect sets it before paint, and
+// same-shape yTop changes rAF-tween it through GLASS_EASE so the hand-run morph
+// matches the CSS-run segment morphs (T9: the tween writes the d ATTRIBUTE;
+// there is no `transition: d` rule anywhere).
+function capPath(x: number, w: number, y: number): string {
+  return `M${x.toFixed(2)} ${y.toFixed(2)}H${(x + w).toFixed(2)}`;
+}
+
+function GhostCap({ x, w, yTop }: { x: number; w: number; yTop: number }): React.ReactElement {
   const ref = useRef<SVGPathElement | null>(null);
   // The last-applied geometry + the in-flight tween (raf 0 = none). Tweens
   // start from yCur — the currently DISPLAYED yTop — so interrupts stay
   // continuous.
-  const anim = useRef<{ x: number; w: number; r: number; y1: number; yCur: number; raf: number }>({
+  const anim = useRef<{ x: number; w: number; yCur: number; raf: number }>({
     x: NaN,
     w: NaN,
-    r: NaN,
-    y1: NaN,
     yCur: NaN,
     raf: 0,
   });
@@ -455,17 +487,18 @@ function GhostBar({
     if (!el) return cancel;
     cancel();
     const apply = (yv: number, raf = 0): void => {
-      el.setAttribute("d", roundTopPath(x, w, yv, r, y1));
-      anim.current = { x, w, r, y1, yCur: yv, raf };
+      el.setAttribute("d", capPath(x, w, yv));
+      anim.current = { x, w, yCur: yv, raf };
     };
     const prev = anim.current;
-    const sameShape = prev.x === x && prev.w === w && prev.r === r && prev.y1 === y1;
+    const sameShape = prev.x === x && prev.w === w;
     const reduced =
       typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (!sameShape || reduced || prev.yCur === yTop || Number.isNaN(prev.yCur)) {
-      // First run after mount, an x/w/r reshape, or reduced motion: land
-      // instantly. (x/w/r only change with the cluster count, which is a
-      // shapeKey remount anyway — this branch is the mount path in practice.)
+      // First run after mount, an x/w reshape, or reduced motion: land
+      // instantly. (x/w only change with the cluster count or the view, which
+      // is a shapeKey remount or a resize — this branch is the mount path in
+      // practice.)
       apply(yTop);
     } else {
       const from = prev.yCur;
@@ -478,8 +511,8 @@ function GhostBar({
       apply(from, requestAnimationFrame(step));
     }
     return cancel;
-  }, [x, w, yTop, r, y1]);
-  return <path ref={ref} className="ghost-bar" />;
+  }, [x, w, yTop]);
+  return <path ref={ref} className="ghost-cap" />;
 }
 
 // The glass tooltip: the model's structured entries as JSX, mirroring the old
@@ -534,10 +567,10 @@ function ChartTip({
         <span className="num font-semibold">{tip.total.value}</span>
       </div>
       {tip.cachePct !== null ? (
-        <div className="mt-1 text-[11px] text-soft">cache {tip.cachePct}% of total</div>
+        <div className="mt-1 text-[12px] text-soft">cache {tip.cachePct}% of total</div>
       ) : null}
       {delta ? (
-        <div className="mt-1.5 text-[11px] text-soft">
+        <div className="mt-1.5 text-[12px] text-soft">
           {delta.label}: {delta.prev} · Δ {delta.delta >= 0 ? "+" : "−"}
           {delta.deltaAbs}
           {delta.pct === null ? "" : ` (${delta.pct >= 0 ? "+" : ""}${delta.pct.toFixed(0)}%)`}

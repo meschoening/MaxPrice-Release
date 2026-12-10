@@ -7,7 +7,15 @@ import { z } from "zod";
 // selection is a SET of these, kept in canonical PRIORITY order (the order
 // below): the first selected axis carries segment hue, the second the
 // lightness ramp, any further axis rides stack order + tooltip only.
-export const GROUP_BY_AXES = ["machine", "model", "project", "tokenType"] as const;
+//
+// #801 (ADR-0168 §6) adds the provider axis second: under machine, whose
+// palette ADR-0041 lets outrank everything (and whose untrimmed count would
+// make an unreadable ramp inside two hues), and over model. A Provider is
+// coarser than a model, every family belongs to one Provider, so provider
+// carries hue and its families shade within it: Claude's families read as
+// orange steps and ChatGPT's as text-colour steps, rather than a Provider
+// being a shade of eight model hues where it would cut nothing in half.
+export const GROUP_BY_AXES = ["machine", "provider", "model", "project", "tokenType"] as const;
 export type GroupByAxis = (typeof GROUP_BY_AXES)[number];
 export const groupByAxisSchema = z.enum(GROUP_BY_AXES);
 
@@ -22,6 +30,7 @@ export function normalizeAxes(axes: readonly GroupByAxis[]): GroupByAxis[] {
 // item labels in the Live chart card (one source of truth for both).
 export const AXIS_LABELS: Record<GroupByAxis, string> = {
   machine: "by machine",
+  provider: "by provider",
   model: "by model",
   project: "by project",
   tokenType: "by token type",
@@ -30,6 +39,7 @@ export const AXIS_LABELS: Record<GroupByAxis, string> = {
 // camelCase axis key in UI copy.
 const AXIS_SHORT: Record<GroupByAxis, string> = {
   machine: "machine",
+  provider: "provider",
   model: "model",
   project: "project",
   tokenType: "token type",
@@ -52,6 +62,18 @@ export function selectionLabel(axes: readonly GroupByAxis[]): string {
 // selection — without the project axis there is no top-N to cap.
 export function projectTopN(axes: readonly GroupByAxis[]): number {
   return axes.length > 1 ? 3 : 5;
+}
+
+// The axes a selection draws with, given which are offered (#801): provider
+// only while the Scope spans both Providers and the Provider switch is on
+// All, the Today tile's Providers half's own condition (ADR-0168 §6). A
+// remembered provider axis drops out of the drawn selection otherwise, as the
+// tile falls back from a remembered Providers half; the store keeps it.
+export function offeredAxes(
+  axes: readonly GroupByAxis[],
+  offered: { providers: boolean },
+): GroupByAxis[] {
+  return axes.filter((a) => a !== "provider" || offered.providers);
 }
 
 // Log scale applies to selections whose series magnitudes span orders: any

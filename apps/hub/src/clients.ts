@@ -13,6 +13,9 @@ export type ClientRegistry = {
   // Called by /api/stream on subscribe / unsubscribe.
   markLive: (machineId: string) => void;
   markOffline: (machineId: string) => void;
+  // Whether the machine holds a live subscription now: in the roster, as the
+  // Hub's ChatGPT side counts a machine's homes (#831).
+  isLive: (machineId: string) => boolean;
   // Live first, then by lastSeenAt desc. Returns copies so callers can't mutate
   // the internal rows.
   list: () => HubClient[];
@@ -90,6 +93,7 @@ export function createClientRegistry(opts?: { nowImpl?: () => string }): ClientR
       entry.live = count > 0;
       entry.lastSeenAt = now();
     },
+    isLive: (machineId) => (liveCount.get(machineId) ?? 0) > 0,
     list: () =>
       [...clients.values()]
         .map((e) => ({ ...e }))

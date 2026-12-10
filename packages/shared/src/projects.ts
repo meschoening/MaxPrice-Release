@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { modelBreakdownSchema } from "./models";
+import { providerSchema } from "./provider";
 
 // The projects report is produced by the engine's `aggregateProjects`
 // (`apps/sidecar/src/engine/projects.ts`), which folds stored events directly:
@@ -53,6 +54,11 @@ const projectRowSchema = z.object({
   sessions: z.number(),
   // The one all-time field (ADR-0068). Optional per ADR-0006's additive rule.
   firstActivity: z.string().optional(),
+  // ADR-0156 §6–§7: the Providers with usage on this row IN THE WINDOW, in the
+  // canonical order (`PROVIDERS`), ABSENT while all of it is Claude's, so a
+  // Claude-only install's rows never change. A checkout used by both Claude
+  // Code and Codex is one row naming both; folding stays by path alone.
+  providers: z.array(providerSchema).optional(),
 });
 
 export const projectsResponseSchema = z.object({

@@ -1,5 +1,5 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import type { HubStatus } from "@maxprice/shared";
+import { hubAppStatus, type HubAppStatus } from "@maxprice/shared";
 import { fetchHubStatus, hubStatusQueryKey } from "@/lib/hub-api";
 
 // The query's options, apart from the hook for their test: the two load-bearing
@@ -46,6 +46,9 @@ export function hubStatusQueryOptions() {
   } as const;
 }
 
-export function useHubStatus(): UseQueryResult<HubStatus> {
-  return useQuery(hubStatusQueryOptions());
+// The status with its Accounts split by Provider (`hubAppStatus`, ADR-0168
+// §8): every card, the Popout's rows and the tray tooltip read it here,
+// Claude's in `accounts` and ChatGPT's in `chatgpt`.
+export function useHubStatus(): UseQueryResult<HubAppStatus> {
+  return useQuery({ ...hubStatusQueryOptions(), select: hubAppStatus });
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "MaxPrice",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "identifier": "com.maxprice.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -26,8 +26,8 @@
       {
         "title": "MaxPrice",
         "label": "popout",
-        "width": 236,
-        "height": 260,
+        "width": 248,
+        "height": 267,
         "resizable": false,
         "decorations": false,
         "alwaysOnTop": true,

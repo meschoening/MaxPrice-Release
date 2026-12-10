@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ANTHROPIC_PROVIDER, OPENAI_PROVIDER, type Provider, PROVIDERS } from "./provider";
 
 // The per-model token + cost breakdown row. Every report — daily, sessions,
 // projects — carries an identical `modelBreakdowns` array, so the schema +
@@ -35,19 +36,35 @@ export type ModelBreakdown = z.infer<typeof modelBreakdownSchema>;
 // 2026-06-09, ~2x Opus) leads, then Opus, Sonnet, Haiku. The derived orderings
 // below — legend, draw order, markLine anchor — all key off this order.
 
-export const MODEL_FAMILIES = ["Fable", "Opus", "Sonnet", "Haiku", "Unknown"] as const;
+// Claude's families, dearest first: what `normalizeModelName` names and what
+// `--model` takes for Claude (ADR-0157 §4).
+export const CLAUDE_MODEL_FAMILIES = ["Fable", "Opus", "Sonnet", "Haiku"] as const;
+export type ClaudeModelFamily = (typeof CLAUDE_MODEL_FAMILIES)[number];
+
+// ChatGPT's families, dearest first (ADR-0157 §1).
+export const CODEX_MODEL_FAMILIES = ["Astra", "Sol", "Terra", "Luna"] as const;
+export type CodexModelFamily = (typeof CODEX_MODEL_FAMILIES)[number];
+
+// Every family the Desktop client draws, Claude's then ChatGPT's, each
+// Provider's dearest first, then `Unknown` (#801: the Desktop draws ChatGPT
+// since Map 11, ADR-0168 §6).
+export const MODEL_FAMILIES = [
+  ...CLAUDE_MODEL_FAMILIES,
+  ...CODEX_MODEL_FAMILIES,
+  "Unknown",
+] as const;
 export type ModelFamily = (typeof MODEL_FAMILIES)[number];
 
 // The drawn-family orderings for the cost chart, derived from MODEL_FAMILIES so
 // the canonical family order has a single home (legends, swatches, chart draw
-// order, and the filter rail's model list all read these instead of inlining
-// their own literal arrays). Both deliberately EXCLUDE the `Unknown` family:
+// order, and Filters' Models list all read these instead of inlining their
+// own literal arrays). Both deliberately EXCLUDE the `Unknown` family:
 // unrecognized-model spend is intentionally never charted — the legend shows
-// only Fable/Opus/Sonnet/Haiku per ADR-0021 — so a window that contains unknown
+// only the named families per ADR-0021 — so a window that contains unknown
 // models can have drawn lines that don't sum to the tooltip's Total.
 //   - MODEL_LEGEND_ORDER — canonical legend / axis-assignment / return order
-//     (Fable → Opus → Sonnet → Haiku).
-//   - MODEL_DRAW_ORDER   — bottom→top stacking / draw order (Haiku → Fable), so
+//     (Fable → Opus → Sonnet → Haiku → Astra → Sol → Terra → Luna).
+//   - MODEL_DRAW_ORDER   — bottom→top stacking / draw order (Luna → Fable), so
 //     the dearest model (Fable) is drawn last and reads on top.
 export const MODEL_LEGEND_ORDER: readonly ModelFamily[] = MODEL_FAMILIES.filter(
   (f) => f !== "Unknown",
@@ -65,6 +82,13 @@ export const MODEL_COLORS: Record<ModelFamily, string> = {
   Opus: "var(--opus)",
   Sonnet: "var(--sonnet)",
   Haiku: "var(--haiku)",
+  // ChatGPT's families (#801; ADR-0168 left their colours to it), measured
+  // as Claude's were (ADR-0161 §8–§10): each 3:1 on a Container and on a
+  // selected row in every Theme, and apart from Claude's and each other.
+  Astra: "var(--astra)",
+  Sol: "var(--sol)",
+  Terra: "var(--terra)",
+  Luna: "var(--luna)",
   Unknown: "var(--model-unknown)",
 };
 
@@ -144,11 +168,97 @@ export function isCacheCategory(category: TokenCategory): boolean {
 // Match by family prefix. Model strings are kebab-case with `-N` version
 // segments; we only care about the family token between `claude-` and the
 // first digit. Case-insensitive to survive any future capitalization shifts.
-export function normalizeModelName(raw: string): ModelFamily {
+export function normalizeModelName(raw: string): ClaudeModelFamily | "Unknown" {
   const lowered = raw.toLowerCase();
   if (lowered.includes("fable")) return "Fable";
   if (lowered.includes("opus")) return "Opus";
   if (lowered.includes("sonnet")) return "Sonnet";
   if (lowered.includes("haiku")) return "Haiku";
   return "Unknown";
+}
+
+// --- Model families per Provider (ADR-0157) ----------------------------------
+//
+// Each Model family belongs to one Provider. Claude's are the four above,
+// matched by `normalizeModelName`'s substring rule, which its goldens pin.
+// ChatGPT's are Astra, Sol, Terra and Luna, dearest first (§1), each matched
+// when one of a Codex model's hyphen-separated name parts equals its name,
+// case-insensitively, so `gpt-6.2-sol`, `gpt-sol-latest` and a later
+// `gpt-6.3-sol` are all Sol; bare `gpt-5.6` is Sol's alias. A Codex model
+// outside the four has no family (§2), and reads by its recorded name (§3).
+//
+// Since Map 11 (#801) the Desktop draws both Providers' families: Filters'
+// Models list, legends, chart series and `MODEL_COLORS` read
+// `MODEL_FAMILIES`, which holds both, through `modelFamily`.
+// `normalizeModelName` stays Claude's, so the Headless client's output never
+// moves; it reads both lists.
+
+// A Codex model name that is a family by itself rather than by a name part.
+const CODEX_FAMILY_ALIASES: Readonly<Record<string, CodexModelFamily>> = { "gpt-5.6": "Sol" };
+
+// The family a Codex model is in, or null for one in none (ADR-0157 §1–§2).
+export function codexModelFamily(raw: string): CodexModelFamily | null {
+  const lowered = raw.toLowerCase();
+  if (Object.hasOwn(CODEX_FAMILY_ALIASES, lowered)) return CODEX_FAMILY_ALIASES[lowered]!;
+  const parts = new Set(lowered.split("-"));
+  return CODEX_MODEL_FAMILIES.find((family) => parts.has(family.toLowerCase())) ?? null;
+}
+
+// Every Provider's families, in the canonical Provider order, each list
+// dearest first: what `--model` takes (ADR-0157 §4).
+export const PROVIDER_MODEL_FAMILIES: Readonly<Record<Provider, readonly string[]>> = {
+  anthropic: CLAUDE_MODEL_FAMILIES,
+  openai: CODEX_MODEL_FAMILIES,
+};
+
+// A family by its name in any case, with the Provider it belongs to, or null
+// for a word that names none. There is no `Unknown` family to name.
+export function modelFamilyNamed(name: string): { family: string; provider: Provider } | null {
+  const lowered = name.toLowerCase();
+  for (const provider of PROVIDERS) {
+    const family = PROVIDER_MODEL_FAMILIES[provider].find((f) => f.toLowerCase() === lowered);
+    if (family !== undefined) return { family, provider };
+  }
+  return null;
+}
+
+// What a report names a model by (ADR-0157 §3): its family, or for a Codex
+// model in none, the name Codex recorded; for a Claude model in none,
+// `Unknown`, as before Map 10.
+export function modelReportName(raw: string, provider: Provider): string {
+  if (provider === OPENAI_PROVIDER) return codexModelFamily(raw) ?? raw;
+  return normalizeModelName(raw);
+}
+
+// A model's family as the Desktop client draws it (#801): Claude's by
+// `normalizeModelName`, else ChatGPT's by `codexModelFamily`, else `Unknown`.
+// A Claude model never names a ChatGPT family as a name part, so Claude's
+// families are unchanged.
+export function modelFamily(raw: string): ModelFamily {
+  const claude = normalizeModelName(raw);
+  if (claude !== "Unknown") return claude;
+  return codexModelFamily(raw) ?? "Unknown";
+}
+
+// The Provider a family belongs to, null for `Unknown`.
+export function familyProvider(family: ModelFamily): Provider | null {
+  if ((CLAUDE_MODEL_FAMILIES as readonly string[]).includes(family)) return "anthropic";
+  if ((CODEX_MODEL_FAMILIES as readonly string[]).includes(family)) return OPENAI_PROVIDER;
+  return null;
+}
+
+// The Provider a model's spend is ChatGPT's or Claude's by, from its raw name
+// alone, since a row's model breakdown names no Provider (#801): a family's
+// Provider; else, in no family, Claude's for a name starting `claude` (in any
+// case) or the literal `<synthetic>`, the only names Claude Code's logs
+// record, and ChatGPT's for every other name (`gpt-5-codex`, `o4-mini`).
+// The Desktop's chart splits money by Provider with it, so its two series
+// agree with the Today tile's Providers half, which asks the store per
+// Provider.
+export function modelProvider(raw: string): Provider {
+  const provider = familyProvider(modelFamily(raw));
+  if (provider !== null) return provider;
+  return raw.toLowerCase().startsWith("claude") || raw === "<synthetic>"
+    ? ANTHROPIC_PROVIDER
+    : OPENAI_PROVIDER;
 }

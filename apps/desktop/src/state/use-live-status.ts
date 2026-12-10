@@ -11,21 +11,37 @@ import { nextSettledHub } from "@/lib/foot-status";
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";
 
 export type LiveStatusState = {
-  // SSE connection health — the single source for the status-bar dot, the
-  // streaming pulse badge, and the refresh pill's warn state. No component
-  // reads connection state from anywhere else.
+  // SSE connection health — the single source for the top bar's status and
+  // Connections' This machine row. No component reads connection state from
+  // anywhere else.
   connectionState: ConnectionState;
+  // Epoch-ms of the last moment the stream stopped being connected: until
+  // then the figures on screen were live, so the Offline strip names it as the
+  // time they are from (ADR-0166 §11). `null` until a connection has dropped.
+  connectionLostAt: number | null;
+  // Whether this outage has reached Offline: set when the state turns
+  // `disconnected`, kept through the `reconnecting` a Reconnect starts, and
+  // cleared only once the stream is connected again, so the Offline strip
+  // goes when the connection returns rather than with each retry.
+  offline: boolean;
   watchedPaths: string[];
   // `$CLAUDE_CONFIG_DIR`'s projects directories that `claudePaths` leaves out
   // (#679): Settings › Claude data paths offers to add each.
   unlistedConfigDirRoots: string[];
+  // The Codex homes the sidecar reads, and a `$CODEX_HOME` that `codexPaths`
+  // leaves out (ADR-0153 §7): Settings › Codex data paths lists the first and
+  // offers to add the second (#801). Null homes while ChatGPT is not tracked,
+  // or before a status names them.
+  codexHomes: string[] | null;
+  unlistedCodexHome: string | null;
   // Pricing provenance + last-attempt outcome (ADR-0053). `null` means the
   // renderer has no answer yet — either no `status:changed` frame has arrived,
   // or the frame carried no `pricing` at all (a stale sidecar binary, the case
   // the schema's `.optional()` exists for). Both render as "unknown", never as a
   // guessed timestamp; Settings' App info row owns that copy.
   pricing: PricingStatus | null;
-  // Epoch-ms of the most recent usage:new event — drives the refresh pill.
+  // Epoch-ms of the most recent usage:new event — drives Connections'
+  // "Updated …" line.
   lastEventAt: number | null;
   engineVersion: string | null;
   // Whether the engine holds any usage events at all (range-independent).
@@ -55,7 +71,7 @@ export type LiveStatusState = {
   // SidecarStatus::Failed message, recorded by live-stream when the URL
   // resolution fails hard before `ready` ever arrived. Cleared when a
   // connection opens. Only the boot splash's error card reads it — post-ready
-  // connection loss is the StatusBar's story.
+  // connection loss is the top bar's story.
   bootFailure: string | null;
   // Engine stop (ADR-0112): the same Failed message, recorded instead when the
   // terminal URL failure lands after `ready` has been true — the sidecar
@@ -74,8 +90,8 @@ export type LiveStatusState = {
   hubConnection: HubConnection;
   // The last SETTLED hub state (anything but `connecting`), feeding
   // foot-status' sticky rule. Derived in the store rather than in a component
-  // ref so it is complete from the FIRST frame a consumer renders — StatusBar
-  // mounts only after BootGate opens, by which time the sidecar may already
+  // ref so it is complete from the FIRST frame a consumer renders — the top
+  // bar mounts only after BootGate opens, by which time the sidecar may already
   // have cycled connecting/fallback several times. `off` IS recorded here; the
   // presenter decides what to do with it.
   lastSettledHubConnection: HubConnection | null;
@@ -99,6 +115,11 @@ export type LiveStatusState = {
   // renderer branches ONLY on `.saturated`; the trip threshold lives with the
   // sidecar's sampler.
   saturation: NonNullable<StatusSnapshot["saturation"]> | null;
+  // ChatGPT's tracked Memberships' limits and connections, and the Codex
+  // binary they are read with (ADR-0152 §5, §6; #801). Empty and null while
+  // ChatGPT is not tracked.
+  chatgpt: NonNullable<StatusSnapshot["chatgpt"]>;
+  codexBinary: NonNullable<StatusSnapshot["codexBinary"]> | null;
   setConnectionState: (state: ConnectionState) => void;
   setBootFailure: (reason: string | null) => void;
   setEngineStop: (reason: string) => void;
@@ -110,8 +131,12 @@ export type LiveStatusState = {
 // — connection health and event timing are meaningless across launches.
 export const useLiveStatus = create<LiveStatusState>((set) => ({
   connectionState: "reconnecting",
+  connectionLostAt: null,
+  offline: false,
   watchedPaths: [],
   unlistedConfigDirRoots: [],
+  codexHomes: null,
+  unlistedCodexHome: null,
   pricing: null,
   lastEventAt: null,
   engineVersion: null,
@@ -130,13 +155,26 @@ export const useLiveStatus = create<LiveStatusState>((set) => ({
   localArchiveDegraded: false,
   watcherDegraded: false,
   saturation: null,
-  setConnectionState: (state) => set({ connectionState: state }),
+  chatgpt: [],
+  codexBinary: null,
+  setConnectionState: (state) =>
+    set((s) => ({
+      connectionState: state,
+      offline: state === "disconnected" || (state === "reconnecting" && s.offline),
+      // Stamped on the edge out of `connected` only: reconnecting → offline is
+      // the same outage, and its figures are still the ones from the drop.
+      ...(s.connectionState === "connected" && state !== "connected"
+        ? { connectionLostAt: Date.now() }
+        : {}),
+    })),
   setBootFailure: (reason) => set({ bootFailure: reason }),
   setEngineStop: (reason) => set({ engineStop: reason }),
   applyStatusSnapshot: (snapshot) =>
     set((s) => ({
       watchedPaths: snapshot.watchedPaths,
       unlistedConfigDirRoots: snapshot.unlistedConfigDirRoots ?? [],
+      codexHomes: snapshot.codexHomes ?? null,
+      unlistedCodexHome: snapshot.unlistedCodexHome ?? null,
       // `?? null` for the same reason `hubEventsDegraded` has a fallback: the
       // field is optional on the wire, and absent must land as an explicit
       // "unknown" rather than `undefined` leaking into the store.
@@ -155,7 +193,7 @@ export const useLiveStatus = create<LiveStatusState>((set) => ({
       hubConnection: snapshot.hubConnection,
       // The last SETTLED hub state, feeding foot-status' sticky rule. Derived
       // here rather than in a component ref so it is complete from the FIRST
-      // frame — StatusBar mounts only after BootGate opens, by which time the
+      // frame — the top bar mounts only after BootGate opens, by which time the
       // sidecar may already have cycled connecting/fallback several times.
       lastSettledHubConnection: nextSettledHub(s.lastSettledHubConnection, snapshot.hubConnection),
       hubSeed: snapshot.hubSeed,
@@ -163,6 +201,8 @@ export const useLiveStatus = create<LiveStatusState>((set) => ({
       localArchiveDegraded: snapshot.localArchiveDegraded ?? false,
       watcherDegraded: snapshot.watcherDegraded ?? false,
       saturation: snapshot.saturation ?? null,
+      chatgpt: snapshot.chatgpt ?? [],
+      codexBinary: snapshot.codexBinary ?? null,
     })),
   markEvent: (at) => set({ lastEventAt: at }),
 }));

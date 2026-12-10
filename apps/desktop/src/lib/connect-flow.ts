@@ -332,7 +332,7 @@ function mismatchName(entry: AccountEntry | undefined, label: string): string {
 // --- The deep link (#638's D3) -------------------------------------------------
 
 // Settings › Accounts' anchor: `settingsSectionId("Accounts")`
-// (settings-sections.ts), the cluster's id.
+// (settings-sections.ts), the Accounts section's id.
 export const SETTINGS_ACCOUNTS_ANCHOR = "settings-accounts";
 export const SETTINGS_CONNECT_PARAM = "connect";
 

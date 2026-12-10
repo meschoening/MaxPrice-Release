@@ -1,26 +1,22 @@
-import { useMemo } from "react";
-import { CostChart, CostChartLegend } from "@/components/cost-chart";
+import { useMemo, useState } from "react";
+import { CostChart } from "@/components/cost-chart";
 import { GlassToggle } from "@/components/glass-toggle";
 import type { Composed } from "@/lib/composed-series";
-import { logScaleApplies, type GroupByAxis } from "@/lib/group-by";
-import { applyMute, type MutedComposed } from "@/lib/mute";
-import {
-  useFilters,
-  type ChartStyle,
-  type Metric,
-  type MutedState,
-  type Span,
-} from "@/state/filters";
+import { entryFigure, figureAt, figureText, providerEntryTexts } from "@/lib/chart-readout";
+import { AXIS_LABELS, logScaleApplies, selectionLabel, type GroupByAxis } from "@/lib/group-by";
+import { applyMute } from "@/lib/mute";
+import { useFilters, type ChartStyle, type Metric, type Span } from "@/state/filters";
+import { cn } from "@/lib/utils";
 
-// The cost-chart render tail — the <CostChart> plus its <ChartFoot> (legend +
-// summary). `CostChartCard` (components/cost-chart-card.tsx) resolves the
-// active span × axes combo's data through `useChartSource` and hands the
-// finished inputs here — the one place the chart + foot are wired. It is not
-// purely presentational: beyond those props it reads the chart-local mute
-// state (muted / toggleMute) from the filters store and applies applyMute HERE
-// — the single shared application point (ADR-0042), so the Live chart gets
-// muting and nothing else (the compact strip charts call CostChart directly)
-// ever does.
+// The cost-chart render tail — the <CostChart> plus its legend, which is the
+// chart's readout (ADR-0165 §4). `CostChartCard` (components/cost-chart-card.tsx)
+// resolves the active span × axes combo's data through `useChartSource` and
+// hands the finished inputs here — the one place the chart and its legend are
+// wired. It is not purely presentational: it reads the chart-local mute state
+// (muted / toggleMute) from the filters store and applies applyMute HERE — the
+// single shared application point (ADR-0042), so the Live chart gets muting and
+// nothing else (the compact strip charts call CostChart directly) ever does. It
+// also holds the bucket under the pointer, which the legend's figures follow.
 export type ChartCardBodyProps = {
   composed: Composed;
   // X-axis labels for the current window (the compose input's `rows[i].date`).
@@ -34,7 +30,7 @@ export type ChartCardBodyProps = {
   chartStyle: ChartStyle;
   ghostOverlay: boolean;
   onToggleGhost: () => void;
-  // Log scale (ADR-0032/0033) — the legend gates the toggle on the model axis.
+  // Log scale (ADR-0032/0033) — the legend gates the switch on the model axis.
   logScale: boolean;
   onToggleLogScale: () => void;
   // Query state — scoped to the ONE query whose rows this combo draws, never the
@@ -43,6 +39,7 @@ export type ChartCardBodyProps = {
   isLoading: boolean;
   isError: boolean;
   errorMessage?: string;
+  onRetry: () => void;
   prevRangeLabel: string;
 };
 
@@ -61,16 +58,28 @@ export function ChartCardBody({
   isLoading,
   isError,
   errorMessage,
+  onRetry,
   prevRangeLabel,
 }: ChartCardBodyProps): React.ReactElement {
-  // Mute (ADR-0042) — applied HERE, the one shared render tail, so every Live
-  // data-source component gets it and nothing else (the compact strip charts
-  // call CostChart directly) ever does. A pure post-compose pass: muted series
-  // drop from the draw, the summary/tooltip totals subtract them, and the
-  // legend below stays on the FULL entry set so a muted value can be unmuted.
+  // Mute (ADR-0042) — applied HERE, the one shared render tail. A pure
+  // post-compose pass: muted series drop from the draw, the tooltip totals
+  // subtract them, and the legend below stays on the FULL entry set so a muted
+  // value can be shown again.
   const muted = useFilters((s) => s.muted);
   const toggleMute = useFilters((s) => s.toggleMute);
   const applied = useMemo(() => applyMute(composed, muted), [composed, muted]);
+  // The bucket under the pointer, null off the plot: the legend's figures read
+  // the moment or bar there, else the whole Span.
+  const [hover, setHover] = useState<number | null>(null);
+  const at = hover !== null && hover < labels.length ? hover : null;
+  const fmt = (n: number): string => figureText(n, metric);
+  const logApplies = logScaleApplies(axes);
+  const isMuted = (axis: GroupByAxis, value: string): boolean => muted[axis].includes(value);
+  const showAxisLabels = applied.legendGroups.length > 1;
+  // The comparison's figure: the previous period's total, or its value at the
+  // moment under the pointer. Only while it is fetched, which is while it is on.
+  const prev =
+    ghostOverlay && applied.prevTotals ? figureAt(applied.prevTotals, at, chartStyle) : null;
   return (
     <>
       <CostChart
@@ -87,73 +96,80 @@ export function ChartCardBody({
         allMuted={applied.allMuted}
         isError={isError}
         errorMessage={errorMessage}
+        onRetry={onRetry}
         prevRangeLabel={prevRangeLabel}
+        fluidHeight
+        onHoverIndex={setHover}
       />
-      <ChartFoot
-        composed={applied}
-        metric={metric}
-        axes={axes}
-        ghostOverlay={ghostOverlay}
-        onToggleGhost={onToggleGhost}
-        prevRangeLabel={prevRangeLabel}
-        logScale={logScale}
-        onToggleLogScale={onToggleLogScale}
-        muted={muted}
-        onToggleMute={toggleMute}
-      />
-    </>
-  );
-}
-
-// The legend row (glass chips + the dashed ghost-key pill, which IS the
-// ghost toggle) and the chart-foot — a hairline-topped strip with the
-// Total/Peak/Avg summary on the left and the Log scale glass switch on the
-// right (the foot's Ghost switch was replaced by the legend pill). The one
-// shared foot rendered for every span × group-by combo, so it is identical
-// regardless of span kind / group-by. The legend renders for EVERY selection
-// (ADR-0034), the ghost pill with it; Log scale is disabled — dimmed, tooltip
-// explains — unless a model/token-type axis is selected (ADR-0040,
-// ADR-0088). The summary computes over `composed.totals` — exactly
-// what is drawn.
-function ChartFoot({
-  composed,
-  metric,
-  axes,
-  ghostOverlay,
-  onToggleGhost,
-  prevRangeLabel,
-  logScale,
-  onToggleLogScale,
-  muted,
-  onToggleMute,
-}: {
-  composed: MutedComposed;
-  metric: Metric;
-  axes: GroupByAxis[];
-  ghostOverlay: boolean;
-  onToggleGhost: () => void;
-  prevRangeLabel: string;
-  logScale: boolean;
-  onToggleLogScale: () => void;
-  // Mute (ADR-0042) — every legend entry toggles its value's series.
-  muted: MutedState;
-  onToggleMute: (axis: GroupByAxis, value: string) => void;
-}): React.ReactElement {
-  const logApplies = logScaleApplies(axes);
-  return (
-    <>
-      <CostChartLegend
-        legendGroups={composed.legendGroups}
-        axes={axes}
-        ghostOverlay={ghostOverlay}
-        onToggleGhost={onToggleGhost}
-        prevRangeLabel={prevRangeLabel}
-        muted={muted}
-        onToggleMute={onToggleMute}
-      />
-      <div className="chart-foot">
-        <ChartSummary values={composed.totals} metric={metric} />
-        <div className="foot-toggles">
+      <div className="live-legend" aria-label={`Legend: ${selectionLabel(axes)}`}>
+        {at !== null ? <span className="live-when num">{labels[at]}</span> : null}
+        {/* Ungrouped, the one series is the total, read out like an entry. */}
+        {applied.legendGroups.length === 0 ? (
+          <span className="live-lg">
+            <i className="live-sq" style={{ background: "var(--accent)" }} aria-hidden />
+            Total
+            <b className="num">{fmt(figureAt(applied.totals, at, chartStyle))}</b>
+          </span>
+        ) : null}
+        {applied.legendGroups.map((group) => {
+          // The Providers' figures sum to the drawn total to the cent (#801).
+          const providerTexts =
+            group.axis === "provider"
+              ? providerEntryTexts(
+                  applied.series,
+                  group.entries.map((e) => e.value),
+                  applied.totals,
+                  at,
+                  chartStyle,
+                  metric,
+                )
+              : null;
+          return (
+            <span key={group.axis} className="live-lgroup">
+              {showAxisLabels ? (
+                <span className="live-laxis">{AXIS_LABELS[group.axis]}</span>
+              ) : null}
+              {group.entries.map((e) => {
+                const off = isMuted(group.axis, e.value);
+                return (
+                  <button
+                    key={e.value}
+                    type="button"
+                    className={cn("live-lg", off && "off")}
+                    aria-pressed={off}
+                    title={off ? `Show ${e.label}` : `Hide ${e.label}`}
+                    onClick={() => toggleMute(group.axis, e.value)}
+                  >
+                    {"color" in e ? (
+                      <i className="live-sq" style={{ background: e.color }} aria-hidden />
+                    ) : null}
+                    {e.label}
+                    <b className="num">
+                      {off
+                        ? ""
+                        : (providerTexts?.[e.value] ??
+                          fmt(entryFigure(applied.series, group.axis, e.value, at, chartStyle)))}
+                    </b>
+                  </button>
+                );
+              })}
+            </span>
+          );
+        })}
+        {/* The comparison's key IS its toggle (ADR-0034, ADR-0165 §4): pressed
+            means drawn, unlike the entries, whose pressed means hidden. */}
+        <button
+          type="button"
+          className={cn("live-lg", !ghostOverlay && "off")}
+          aria-pressed={ghostOverlay}
+          title={`Compare with ${prevRangeLabel.toLowerCase()}`}
+          onClick={onToggleGhost}
+        >
+          <i className="live-dash" aria-hidden />
+          {prevRangeLabel}
+          <b className="num">{prev !== null ? fmt(prev) : ""}</b>
+        </button>
+        <span className="live-legend-end">
           <GlassToggle
             label="Log scale"
             checked={logScale && logApplies}
@@ -161,42 +177,12 @@ function ChartFoot({
             disabled={!logApplies}
             title={
               logApplies
-                ? "Log scale — y-axis in decades so small series stay legible (draws lines)"
-                : "Log scale needs a model or token-type axis in the group-by"
+                ? "Log scale: the y axis in decades, so small series stay legible (draws lines)"
+                : "Log scale needs a grouping by model or token type"
             }
           />
-        </div>
+        </span>
       </div>
     </>
-  );
-}
-
-// The Total/Peak/Avg chart summary. Takes the metric-resolved per-bucket
-// totals (`composed.totals` — already in the active metric's unit), so it
-// computes over exactly what the chart draws.
-function ChartSummary({
-  values,
-  metric,
-}: {
-  values: number[];
-  metric: Metric;
-}): React.ReactElement {
-  if (values.length === 0) return <span className="summary">—</span>;
-  const total = values.reduce((s, v) => s + v, 0);
-  const peak = Math.max(...values);
-  const avg = total / values.length;
-  const fmt = (n: number) =>
-    metric === "cost"
-      ? `$${n.toFixed(2)}`
-      : n >= 1_000_000
-        ? `${(n / 1_000_000).toFixed(1)}M`
-        : n >= 1_000
-          ? `${(n / 1_000).toFixed(0)}K`
-          : String(Math.round(n));
-  return (
-    <span className="summary">
-      Total <b className="num">{fmt(total)}</b> · Peak <b className="num">{fmt(peak)}</b> · Avg{" "}
-      <b className="num">{fmt(avg)}</b>
-    </span>
   );
 }

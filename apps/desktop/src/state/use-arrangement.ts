@@ -1,16 +1,19 @@
 import { useSyncExternalStore } from "react";
-import { arrangementFor, type Arrangement } from "@/lib/arrangement";
+import { LIVE_THREE_UP_MIN_CONTENT } from "@/lib/arrangement";
 
-/* The arrangement, published into React (map #151 / T13 #164, ADR-0073).
+/* Live's Arrangement, published into React (map #151 / T13 #164, ADR-0073,
+   ADR-0165 §1). Every other page arranges itself in CSS alone; Live's three
+   columns also show more rows and a second list, which only TypeScript can
+   decide.
 
    ONE ResizeObserver for the whole app — the app's second, after the chart's —
-   held at module scope rather than per component, because three list pages and
-   the session timeline all ask the same question and four observers on one
-   element would answer it four times per resize frame.
+   held at module scope rather than per component, because every page that asks
+   the same question would otherwise answer it once per observer per resize
+   frame.
 
-   The state is the derived ARRANGEMENT, never the measured width: the pages
-   re-render only when the band changes, so dragging a window across 900px of
-   medium sets no state and renders nothing. (The same shape the chart's
+   The state is the derived band, never the measured width: Live re-renders
+   only when the band changes, so dragging a window across 900px sets no
+   state and renders nothing. (The same shape the chart's
    observer settled on for its view width — see ADR-0073's T12 note.)
 
    The observed element is `.app-content`, which is the `content` query
@@ -22,13 +25,14 @@ import { arrangementFor, type Arrangement } from "@/lib/arrangement";
 
 let observer: ResizeObserver | null = null;
 let pendingRaf: number | null = null;
-let snapshot: Arrangement = "medium";
+// Live's three-column Arrangement (ADR-0165 §1).
+let liveWide = false;
 const listeners = new Set<() => void>();
 
 function publish(width: number): void {
-  const next = arrangementFor(width);
-  if (next === snapshot) return;
-  snapshot = next;
+  const nextWide = width >= LIVE_THREE_UP_MIN_CONTENT;
+  if (nextWide === liveWide) return;
+  liveWide = nextWide;
   for (const listener of listeners) listener();
 }
 
@@ -85,21 +89,22 @@ function subscribe(listener: () => void): () => void {
       // across the gap would be asserted as truth about a window that may have
       // been resized in it. Safe only because `attach` re-measures
       // synchronously — on its own this would re-render every navigation.
-      snapshot = "medium";
+      liveWide = false;
     }
   };
 }
 
-// Before the first measurement lands — and again in the gap after the last
-// listener leaves — the answer is `medium`, the arrangement that writes no
-// rules, so an unmeasured frame can only ever under-decorate, never draw a wide
-// bar into a narrow window. In the app neither is observable: `attach` measures
-// synchronously as it subscribes, and the observer's later callbacks run after
-// layout and before paint.
-function getSnapshot(): Arrangement {
-  return snapshot;
+// Before the first measurement lands, and again in the gap after the last
+// listener leaves, the answer is two columns, the Arrangement that shows
+// fewer rows, so an unmeasured frame can only ever under-fill. In the app
+// neither is observable: `attach` measures synchronously as it subscribes, and
+// the observer's later callbacks run after layout and before paint.
+function getLiveWide(): boolean {
+  return liveWide;
 }
 
-export function useArrangement(): Arrangement {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+// Whether Live stands in three columns: nine rows a list, and Models as a
+// second list (ADR-0165 §5). The CSS draws the columns on the same literal.
+export function useLiveThreeColumns(): boolean {
+  return useSyncExternalStore(subscribe, getLiveWide, getLiveWide);
 }

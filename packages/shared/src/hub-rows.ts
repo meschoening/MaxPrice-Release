@@ -1,30 +1,89 @@
 import { accountLabel, type LabelEntry } from "./accounts";
+import { chatgptWorkspaceFallback } from "./chatgpt-phrase";
 import { formatRelativeTime } from "./relative-time";
 import { isLoopbackHost } from "./tailnet";
 import {
+  hubAnthropicAccounts,
   hubKeyCounts,
+  hubOpenaiAccounts,
+  type HubChatgptLogins,
   hubKeyHeld,
   type HubAccount,
   type HubMembership,
   type HubClient,
   type HubKeyCounts,
+  type HubKeyProvider,
   type HubKeys,
-  type HubProvider,
+  type HubOpenaiAccount,
   type HubRowStatus,
+  type HubStatus,
 } from "./hub";
 import { mostUsedWindow, usageTone, windowTag } from "./membership-rank";
 import type { UsageConnection } from "./usage-limits";
 import { usageConnectionDot } from "./usage-status";
 
 // The Hub rows (ADR-0124 §4/§7, route #458 Q9): the pure derivation from a Hub
-// status to the hub Popout's three rows (Hub, claude.ai, Access) and its
-// clients line, so the hub tray app's Popout, the Hub page
+// status to the Hub's state, a key row per Provider, Access and the clients
+// line, so the hub tray app's Popout, the Hub page
 // (apps/hub-desktop/src/page/) and `maxprice-hub status` (apps/hub/src/
-// status.ts, #498) derive them once. The console's cards read the same
-// helpers, and the console's Key row (`hubKeyProvenance`) is `status`'s too. The
-// dot helpers keep their load-bearing `bg-*` class names (see
-// usage-status.ts's header); `status` reads them as its glyphs. No React
-// here: the rows' one markup is the hub tray app's HubStatusRows component.
+// status.ts, #498) derive them once and say them in the same words. The
+// console's cards read the same helpers, and the console's Key row
+// (`hubKeyProvenance`) is `status`'s too. The dot helpers keep their
+// load-bearing `bg-*` class names (see usage-status.ts's header); `status`
+// reads them as its glyphs. No React here: since ADR-0163 each surface has
+// its own markup, the Popout's Headline (§2) and the page's Facts (§4).
+
+// The status as the hub tray app reads it (ADR-0155 §7, ADR-0168 §8): its
+// Accounts split by Provider, Claude's in `accounts` and ChatGPT's in
+// `chatgpt`, so every key and limit surface that reads Claude reads exactly
+// what it read before Map 11, and the surfaces that show ChatGPT (the
+// console's Accounts and Needs attention, the hub Popout) read its entries
+// beside them. Nothing is dropped (#801).
+export type HubAppStatus = Omit<HubStatus, "accounts"> & {
+  accounts: HubAccount[];
+  chatgpt: HubOpenaiAccount[];
+};
+export function hubAppStatus(status: HubStatus): HubAppStatus {
+  return {
+    ...status,
+    accounts: hubAnthropicAccounts(status.accounts),
+    chatgpt: hubOpenaiAccounts(status.accounts),
+  };
+}
+
+// ── ChatGPT on a Hub (ADR-0168 §8, #801) ─────────────────────────────────────
+
+// The ChatGPT word every Hub surface names the Provider by.
+export const HUB_CHATGPT_NAME = "ChatGPT";
+
+// How many ChatGPT Accounts every machine using them reports signed out of
+// Codex (signed out, an expired login or an API-key login, one state,
+// ADR-0152 §6). The Hub cannot name the machine (ADR-0155's residual).
+export function hubChatgptSignedOut(
+  accounts: ReadonlyArray<Pick<HubOpenaiAccount, "connection">>,
+): number {
+  return accounts.filter((account) => account.connection === "signed-out").length;
+}
+
+// The Hub page's ChatGPT fact (ADR-0168 §8): logins counted, never keys.
+// Any signed out leads, `1 signed out`; then any with no Codex to read limits
+// with, `No Codex` when every login has none, else `1 no Codex`; then those
+// signed in, `1 signed in`; and an Account no connected machine reports
+// reads `Logs only`. Each counts only its own logins, never `of` the total,
+// so the fact holds one line in a fifth of a 1280-wide page (#873). `dot` is
+// a load-bearing `bg-*` class name, null for the soft dot.
+export function hubChatgptFact(logins: HubChatgptLogins): { words: string; dot: string | null } {
+  const total = logins.connected + logins.signedOut + logins.noCodex + logins.logsOnly;
+  if (logins.signedOut > 0) return { words: `${logins.signedOut} signed out`, dot: "bg-warn" };
+  if (logins.noCodex > 0) {
+    return {
+      words: logins.noCodex === total ? "No Codex" : `${logins.noCodex} no Codex`,
+      dot: "bg-warn",
+    };
+  }
+  if (logins.connected > 0) return { words: `${logins.connected} signed in`, dot: "bg-good" };
+  return { words: "Logs only", dot: null };
+}
 
 // The three firewall verdicts the check_firewall Tauri command can return
 // (ADR-0038). Shared here so hubDaemonState, the console's firewall-warning
@@ -33,7 +92,7 @@ export type FirewallVerdict = "allowed" | "blocked" | "unsupported";
 
 // The address clients reach the daemon at: the first bound host that is not
 // loopback, in the daemon's order, or undefined when it bound none or does
-// not say (a pre-0038 daemon). One rule for the hub Popout's Listening row
+// not say (a pre-0038 daemon). One rule for the hub console's Address row
 // (ADR-0038) and the Headless Hub setup's join address (ADR-0128 §5). The
 // loopback rule is tailnet.ts's `isLoopbackHost`, the same one the daemon's
 // bind warning uses — a hand-edited `bind: "localhost"` must not read as
@@ -52,7 +111,7 @@ export function hasNonLoopbackBind(bindHosts: string[] | undefined): boolean {
 
 // ── Hub status chip (ADR-0049) ───────────────────────────────────────────────
 //
-// The Hub status card answers ONE question: can the fleet reach this daemon,
+// The Hub's state answers ONE question: can the fleet reach this daemon,
 // and is it serving both its jobs. It used to render the hub's claude.ai
 // connection instead — the same value the Claude account card carries a few
 // pixels below — so the two chips said the same thing and neither said whether
@@ -239,6 +298,14 @@ export function connectedClientsNoun(count: number | null): string {
   return count === 1 ? "connected client" : "connected clients";
 }
 
+// The Hub page's Machines fact's noun (#873): `1 client`, `3 clients`, `—
+// clients`. Its title says Machines and connected is what it counts, so the
+// value drops `connected` and holds one line beside four other facts at 1280
+// wide. The hub Popout and `maxprice-hub status` keep `connectedClientsNoun`.
+export function hubPageClientsNoun(count: number | null): string {
+  return count === 1 ? "client" : "clients";
+}
+
 // The clients line, or null where it gives way: a stopped daemon has no
 // clients to count (ADR-0112 §6). `count` is the figure the line leads with,
 // null for the dimmed em dash: while the daemon gives no fresh reading the
@@ -255,9 +322,13 @@ export function hubClientsLine(
 
 // ── The key rows (ADR-0139 §10, #614 §8–§12) ────────────────────────────────
 
-// The host a Provider's key row is named by: `claude.ai` (#614 §8). v7
-// carries one Provider (ADR-0136 §1), so one row.
-export const HUB_PROVIDER_HOST: Readonly<Record<HubProvider, string>> = { anthropic: "claude.ai" };
+// The host a Provider's key row is named by: `claude.ai` (#614 §8). A Hub
+// holds keys for Anthropic alone (ADR-0155 §9), so one row, whatever ChatGPT
+// Accounts the status lists: a ChatGPT Account is shown by its login, never a
+// key (ADR-0168 §8, `hubChatgptFact`).
+export const HUB_PROVIDER_HOST: Readonly<Record<HubKeyProvider, string>> = {
+  anthropic: "claude.ai",
+};
 
 // One Provider's keys, as its row reads them (#614 §8): how many Accounts are
 // in each connection, and what the row says of them. It counts and never
@@ -277,7 +348,7 @@ export const HUB_PROVIDER_HOST: Readonly<Record<HubProvider, string>> = { anthro
 //   read from a missing one, so it counts as needing a key here.
 // - `healthy`: whether the row is good, so the tray tooltip carries it not.
 export type HubKeyRow = {
-  provider: HubProvider;
+  provider: HubKeyProvider;
   counts: HubKeyCounts;
   state: UsageConnection;
   words: string;
@@ -328,15 +399,17 @@ function keyRowWords(
 
 // From the status's Accounts (the console, the Popout, `status`'s report
 // keys), or from the Hub page view's counts, which carry no Account
-// (ADR-0139 §9): one row per Provider, every Provider present, so a Hub that
-// knows no Account still shows `claude.ai` as `No key`.
-export function hubKeyRow(
-  input: ReadonlyArray<Pick<HubAccount, "provider" | "connection">> | HubKeys,
-): HubKeyRow[] {
+// (ADR-0139 §9): one row per Provider that holds keys, every one present, so a
+// Hub that knows no Account still shows `claude.ai` as `No key`. An `openai`
+// entry holds no key and adds no row (`hubKeyCounts`).
+type KeyRowAccount =
+  | Pick<HubAccount, "provider" | "connection">
+  | Pick<HubOpenaiAccount, "provider">;
+export function hubKeyRow(input: ReadonlyArray<KeyRowAccount> | HubKeys): HubKeyRow[] {
   const keys: HubKeys = Array.isArray(input)
-    ? hubKeyCounts(input as ReadonlyArray<Pick<HubAccount, "provider" | "connection">>)
+    ? hubKeyCounts(input as ReadonlyArray<KeyRowAccount>)
     : (input as HubKeys);
-  return (Object.keys(keys) as HubProvider[]).map((provider) => {
+  return (Object.keys(keys) as HubKeyProvider[]).map((provider) => {
     const counts = keys[provider];
     const state = STATE_ORDER.find((s) => counts[s] > 0) ?? "disconnected";
     return { provider, counts: { ...counts }, state, ...keyRowWords(counts, state) };
@@ -364,6 +437,14 @@ export function hubKeyClause(row: HubKeyRow): string | null {
 // limits`; a Membership of an Account with no key `Not connected`.
 export type HubMembershipState = { text: string; dot: string | null; stale: boolean };
 
+// The words a line says with no percent to show, shared by a Claude line and
+// a ChatGPT workspace's one figure on the console (#873).
+export const HUB_LINE_WORDS = {
+  notRead: "Not read yet",
+  idle: "Idle",
+  noLimits: "No limits",
+} as const;
+
 export function hubMembershipState(
   connection: UsageConnection,
   membership: Pick<HubMembership, "limits" | "current">,
@@ -380,15 +461,17 @@ export function hubMembershipState(
   }
   switch (membership.limits) {
     case null:
-      return { text: "Not read yet", dot: null, stale: false };
+      return { text: HUB_LINE_WORDS.notRead, dot: null, stale: false };
     case "forbidden":
       return { text: "Can't read limits", dot: null, stale: false };
     case "error":
       return { text: "Error", dot: "bg-warn", stale: false };
     case "none":
-      return { text: "No limits", dot: "bg-good", stale: false };
+      return { text: HUB_LINE_WORDS.noLimits, dot: "bg-good", stale: false };
     case "windows": {
-      if (used === null || percent === null) return { text: "Idle", dot: "bg-good", stale: false };
+      if (used === null || percent === null) {
+        return { text: HUB_LINE_WORDS.idle, dot: "bg-good", stale: false };
+      }
       const tone = usageTone(used.utilizationPct);
       return { text: percent, dot: tone === null ? "bg-good" : `bg-${tone}`, stale: false };
     }
@@ -428,4 +511,16 @@ export function hubAccountLabel(
   if (accountUuid === null) return HUB_LEGACY_KEY_LABEL;
   const entry = Object.hasOwn(labels, accountUuid) ? labels[accountUuid] : undefined;
   return accountLabel(accountUuid, null, entry?.label ?? null);
+}
+
+// The name a Hub surface gives a ChatGPT workspace (ADR-0169 §1, §2): its
+// Label directory label where a user set one, else `Workspace <first 8>`,
+// since a Hub is told no plan. `labels` is the directory's `organizations`
+// map, which holds workspaces beside Claude's Organizations.
+export function hubWorkspaceLabel(
+  organizationUuid: string,
+  labels: Readonly<Record<string, LabelEntry>> = {},
+): string {
+  const entry = Object.hasOwn(labels, organizationUuid) ? labels[organizationUuid] : undefined;
+  return entry?.label ?? chatgptWorkspaceFallback(organizationUuid);
 }

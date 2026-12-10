@@ -1,5 +1,5 @@
 // The multi-select chip's checkbox semantics, extracted pure so they pin under
-// plain bun tests (the table-tree precedent — this repo has no component rig,
+// plain bun tests (this repo has no component rig,
 // and the membership rules below are exactly the kind of subtlety that once
 // hid a bug inside component internals).
 //
@@ -51,11 +51,11 @@ export function toggleOption(
 // same distinction toggleOption's All reset makes.
 //
 // The uncovered ("orphan") term is what keeps the count honest in the other
-// direction: the rail's options come from its date-range-scoped project rows,
-// so a persisted selection for a project with no rows in range is not among
-// them. Counting checked options alone would report zero for a selection the
-// rail is visibly rendering as a raw slug — so every stored value no option
-// covers counts as itself.
+// direction: Filters' project options come from the page's period's project
+// rows, so a persisted selection for a project with no rows in that period is
+// not among them. Counting checked options alone would report zero for a
+// selection Filters is visibly rendering as a raw slug — so every stored value
+// no option covers counts as itself.
 export function selectedOptionCount(
   options: readonly MultiSelectOption[],
   selected: readonly string[],
@@ -63,4 +63,19 @@ export function selectedOptionCount(
   const covered = new Set(options.flatMap((o) => [...optionMembers(o)]));
   const checked = options.filter((o) => isOptionSelected(o, selected)).length;
   return checked + selected.filter((s) => !covered.has(s)).length;
+}
+
+// A filter's summary: nothing while it is All, else the one checked option's
+// label or how many are checked. It counts CHECKBOXES, not stored values
+// (F35): under Repo identity one option stands for several member slugs.
+export function selectionSummary(
+  options: readonly (MultiSelectOption & { label: string })[],
+  selected: readonly string[],
+): string | null {
+  if (selected.length === 0) return null;
+  const count = selectedOptionCount(options, selected);
+  if (count === 1) {
+    return options.find((o) => isOptionSelected(o, selected))?.label ?? selected[0] ?? null;
+  }
+  return String(count);
 }

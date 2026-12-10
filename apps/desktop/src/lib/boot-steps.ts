@@ -29,22 +29,18 @@ export type BootStepState = "done" | "active" | "pending";
 
 export type BootStepView = {
   key: BootStepKey;
-  // The breadcrumb's label. Short because the long name is already in the stat
-  // line directly above it, and repeating it makes the row wider than the bar.
-  short: string;
   state: BootStepState;
 };
 
 export type BootProgressView = {
-  // 0–1, and 0–100 rounded. Both, because the bar wants the ratio and the
-  // readout wants the integer, and rounding twice from different places is how
-  // a bar and its label end up disagreeing.
+  // 0–1, and 0–100 rounded: the bar's width and its progressbar value. The
+  // splash prints no percentage (ADR-0166 §6).
   overall: number;
   percent: number;
-  // The active step's full name, for the stat line.
+  // The active step's full name, the line under the bar.
   activeName: string;
-  // The active step's live count, or null when it has none to give. Only the
-  // scan has one — this is where the "live counts" half of the contract lives.
+  // The active step's live count, `825 / 1,253`, or null when it has none to
+  // give. Only the scan has one, so the count is always of session files.
   count: string | null;
   steps: BootStepView[];
 };
@@ -74,13 +70,6 @@ const WEIGHTS: Record<BootStepKey, number> = {
   scan: 62,
   fleet: 8,
   paint: 22,
-};
-
-const SHORT: Record<BootStepKey, string> = {
-  engine: "Engine",
-  scan: "Files",
-  fleet: "Fleet",
-  paint: "Renderer",
 };
 
 function longName(key: BootStepKey, progress: BootProgress | null): string {
@@ -152,8 +141,8 @@ export function bootProgressView(input: BootProgressInput): BootProgressView | n
     // The first incomplete step is the active one; everything after it is
     // pending even if it somehow reports progress. Steps are sequential — the
     // scan cannot start before the sidecar answers, the replica load cannot
-    // start before the scan ends — and a breadcrumb that lights two rows at
-    // once is describing a boot that is not happening.
+    // start before the scan ends — and naming two at once would describe a
+    // boot that is not happening.
     let state: BootStepState = "pending";
     // Parsing the last file produces a legitimate 1.0 fraction before the
     // sidecar has ingested the parsed records into the event store. The phase,
@@ -166,7 +155,7 @@ export function bootProgressView(input: BootProgressInput): BootProgressView | n
       state = "active";
       active = key;
     }
-    return { key, short: SHORT[key], state };
+    return { key, state };
   });
 
   // Everything done ⇒ the last step is what we name. The splash is about to go.
@@ -183,7 +172,7 @@ export function bootProgressView(input: BootProgressInput): BootProgressView | n
 
 function scanCount(progress: BootProgress | null): string | null {
   if (progress === null || progress.filesTotal === 0) return null;
-  return `${progress.filesParsed.toLocaleString()} / ${progress.filesTotal.toLocaleString()} files`;
+  return `${progress.filesParsed.toLocaleString()} / ${progress.filesTotal.toLocaleString()}`;
 }
 
 // The payoff of having steps at all: when a boot fails or times out, the error
@@ -194,8 +183,11 @@ export function bootStoppedWhere(view: BootProgressView | null): string | null {
   // No active step means every step completed — a boot that got all the way
   // through has nothing to blame, and the card's own copy is the whole story.
   if (!view.steps.some((s) => s.state === "active")) return null;
-  // `activeName` / `count` verbatim off the view, never recomputed: the card
-  // and the stat line above it must never name different steps for one instant.
+  // `activeName` / `count` verbatim off the view, never recomputed: the stop
+  // screen and the splash under it must never name different steps for one
+  // instant. The count is the scan's, so its unit is files.
   const name = view.activeName.toLowerCase();
-  return view.count !== null ? `Stopped while ${name} — ${view.count}.` : `Stopped while ${name}.`;
+  return view.count !== null
+    ? `Stopped while ${name} — ${view.count} files.`
+    : `Stopped while ${name}.`;
 }

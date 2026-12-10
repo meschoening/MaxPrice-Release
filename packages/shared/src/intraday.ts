@@ -71,7 +71,7 @@ export const INTRADAY_SPANS: Record<IntradaySpan, { bucketCount: number; bucketM
 //
 // The bars [[Chart style]] keeps the ADR-0013 model above: the three intraday
 // spans bucket at `INTRADAY_SPANS` sizes, `week`/`30d` are daily-bucketed by
-// `/api/daily`. The LINE styles (`cumulative`/`trend`) instead want a fixed
+// `/api/daily`. The LINE style (`cumulative`) instead wants a fixed
 // 15-minute bucket on every span where that is finer, served by `/api/intraday`
 // for all five spans. That requires two things `INTRADAY_SPANS` can't express:
 // a window length for `week`/`30d`, and a bucket size decoupled from the span.

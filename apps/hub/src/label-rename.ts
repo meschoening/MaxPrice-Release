@@ -1,6 +1,7 @@
 import {
   checkLabel,
   hubAccountLabel,
+  hubWorkspaceLabel,
   LABEL_MAX,
   labelTaken,
   organizationUuidKeySchema,
@@ -45,24 +46,38 @@ export function checkedLabel(raw: string): { label: string } | LabelRefusal {
 }
 
 // What an entry is checked against. An Organization's: the roster, whose
-// rows (with the directory's) GET /api/organizations answers. An Account's:
-// the Accounts its editor knows beside the directory's own account keys, the
-// running Hub's status's, or, offline, those secrets.json holds a key or a
-// removal time for.
+// rows (with the directory's) GET /api/organizations answers, and the ChatGPT
+// workspaces its editor knows (ADR-0169 §1, #801), the running Hub's
+// status's, or, offline, those its Usage history names: a workspace takes a
+// label in the same `organizations` map. An Account's: the Accounts its
+// editor knows beside the directory's own account keys, the running Hub's
+// status's, or, offline, those secrets.json holds a key or a removal time
+// for.
 export type LabelTarget =
-  | { kind: "organizations"; uuid: string; roster: ReadonlyArray<HubRosterEntry> }
+  | {
+      kind: "organizations";
+      uuid: string;
+      roster: ReadonlyArray<HubRosterEntry>;
+      workspaces?: readonly string[];
+    }
   | { kind: "accounts"; uuid: string; accounts: Iterable<string> };
 
+// The 409 for a workspace label another workspace shows.
+export const WORKSPACE_LABEL_TAKEN = "another workspace already uses that label";
+
 // One rename, `label` already checked (checkedLabel) or null to clear it.
-// An Organization is known when the roster lists it or the directory holds
-// its entry, and its id is one a directory key could hold: stored, any other
-// would fail every client's parse of the union. An Account is known when its
-// editor knows it or the directory holds its entry. A label is unique among
-// the OTHER rows of its kind as the Hub resolves them, case-insensitively
-// (`labelTaken`): an Organization's against hubOrganizationRows' labels, an
-// Account's against `hubAccountLabel`'s. A clear is never refused on that
-// ground. A union the edit would take past its cap is refused whole. A write
-// that fails throws, the directory keeping its previous union.
+// An Organization is known when the roster lists it, its editor knows it as a
+// ChatGPT workspace, or the directory holds its entry, and its id is one a
+// directory key could hold: stored, any other would fail every client's parse
+// of the union. An Account is known when its editor knows it or the directory
+// holds its entry. A label is unique among the OTHER rows of its kind as the
+// Hub resolves them, case-insensitively (`labelTaken`), within one Provider
+// (ADR-0169 §6): a ChatGPT workspace's against the other workspaces' names
+// (`hubWorkspaceLabel`), a Claude Organization's against hubOrganizationRows'
+// labels less the workspaces', an Account's against `hubAccountLabel`'s. A
+// clear is never refused on that ground. A union the edit would take past its
+// cap is refused whole. A write that fails throws, the directory keeping its
+// previous union.
 export function applyLabelRename(
   directory: LabelDirectory,
   target: LabelTarget,
@@ -71,17 +86,24 @@ export function applyLabelRename(
   const labels = directory.labels();
   const { uuid } = target;
   if (target.kind === "organizations") {
+    const workspaces = new Set(target.workspaces ?? []);
     if (
       (!target.roster.some((entry) => entry.id === uuid) &&
+        !workspaces.has(uuid) &&
         !Object.hasOwn(labels.organizations, uuid)) ||
       !organizationUuidKeySchema.safeParse(uuid).success
     ) {
       return { status: 404, error: "unknown organization" };
     }
-    if (label !== null) {
-      const rows = hubOrganizationRows(target.roster, labels.organizations, LEGACY_KEY).map(
-        (row) => [row.uuid, row.label] as const,
+    if (label !== null && workspaces.has(uuid)) {
+      const rows = [...workspaces].map(
+        (id) => [id, hubWorkspaceLabel(id, labels.organizations)] as const,
       );
+      if (labelTaken(rows, uuid, label)) return { status: 409, error: WORKSPACE_LABEL_TAKEN };
+    } else if (label !== null) {
+      const rows = hubOrganizationRows(target.roster, labels.organizations, LEGACY_KEY)
+        .filter((row) => !workspaces.has(row.uuid))
+        .map((row) => [row.uuid, row.label] as const);
       if (labelTaken(rows, uuid, label)) {
         return { status: 409, error: "another organization already uses that label" };
       }

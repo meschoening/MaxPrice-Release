@@ -2,6 +2,7 @@ import type { DailyRow } from "./daily";
 import type { IdentityIndex } from "./project-identity-index";
 import { parentProjectPath, parentProjectSlug, slugToPath } from "./project-path";
 import type { ProjectRow } from "./projects";
+import { ANTHROPIC_PROVIDER, canonicalProviders } from "./provider";
 import { mergeBreakdowns, mergeRows, unionInOrder } from "./rollup";
 
 // ADR-0061 — the client-side project-identity toolbox (ADR-0118): a repository and every
@@ -174,14 +175,26 @@ function absorb(into: ProjectRow, m: ProjectRow): ProjectRow {
     ...(minDefined(into.firstActivity, m.firstActivity) !== undefined
       ? { firstActivity: minDefined(into.firstActivity, m.firstActivity) }
       : {}),
+    ...foldedProviders(into, m),
   };
+}
+
+// The Providers of two folded rows (ADR-0156 §6): a row with none is all
+// Claude's, and the union stays absent while it is Claude's alone.
+function foldedProviders(a: ProjectRow, b: ProjectRow): Pick<ProjectRow, "providers"> {
+  if (a.providers === undefined && b.providers === undefined) return {};
+  const union = canonicalProviders([
+    ...(a.providers ?? [ANTHROPIC_PROVIDER]),
+    ...(b.providers ?? [ANTHROPIC_PROVIDER]),
+  ]);
+  return union.length === 1 && union[0] === ANTHROPIC_PROVIDER ? {} : { providers: union };
 }
 
 // Fold a project list so each repository appears once, carrying its worktrees'
 // spend. Groups come back in first-appearance order of their parent slug;
-// callers sort (the tables by column, the rail by cost). With an identity
-// context, a second stage then merges parents sharing a Repo identity
-// (ADR-0062); `undefined` is exactly today's stage-1 behavior.
+// callers sort (the tables by column, Filters' Projects list by cost). With
+// an identity context, a second stage then merges parents sharing a Repo
+// identity (ADR-0062); `undefined` is exactly today's stage-1 behavior.
 export function foldProjectRows(
   rows: readonly ProjectRow[],
   identity?: IdentityIndex,
@@ -319,9 +332,9 @@ export function groupChildren(g: ProjectGroup): { lead: ProjectRow[]; rest: Proj
 }
 
 // Whether a row has enough children to be worth disclosing. The single source
-// of this rule: the Desktop's tree flatten (`table-tree.ts`) decides whether
-// to emit children, its table decides whether to draw a disclosure control,
-// and the Headless client's `projects` report decides whether to print child
+// of this rule: the Desktop's Projects list (`projects-list.ts`) decides
+// whether a row has folders to open and so draws a chevron, and the
+// Headless client's `projects` report decides whether to print child
 // lines, and they MUST agree — disagreement renders either a control that
 // opens nothing or children with no control to close them.
 //
@@ -331,8 +344,8 @@ export function groupChildren(g: ProjectGroup): { lead: ProjectRow[]; rest: Proj
 //     repeating its own name beneath it.
 //   - The count is of the FULL child set, never the search-filtered one.
 //     "This project has no worktrees" is a property of the project, not of what
-//     the current search happened to match. Counting the filtered set is the
-//     bug `table-tree.ts` was extracted for: a search matching exactly one
+//     the current search happened to match. Counting the filtered set was a
+//     bug of the Desktop's retired tree table: a search matching exactly one
 //     worktree left one child, looked identical to a worktree-less project, and
 //     shut the row on the very search that should have opened it.
 export function hasDisclosableChildren(children: {

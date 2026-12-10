@@ -27,7 +27,7 @@ if (label === "popout") {
 
 // The popout tree is the one branch that gets an error boundary: it is a
 // frameless tray window with no titlebar, no menu and no reload, so an
-// uncaught render error would strand the user with a blank 224x224 square.
+// uncaught render error would strand the user with a blank square.
 // <TrayStatus/> sits OUTSIDE the boundary as a render-nothing sibling — the
 // tray's tooltip and icon are the only hub UI while both windows are hidden,
 // and they must keep writing even if the popout's own tree is down (see

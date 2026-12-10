@@ -1,14 +1,14 @@
 import { cn } from "@/lib/utils";
 
 // The console's `pairs` grammar — a label on the left, its value on the right —
-// shared by every card that has one. It lived as a local `Row` inside
-// HubStatusCard until the App info card (map #143) needed a second copy; lifted
-// here rather than forked, which is the whole reason this file exists.
+// shared by every card that has one. It lived as a local `Row` inside the Hub
+// status card (gone since ADR-0163) until the App info card (map #143) needed
+// a second copy; lifted here rather than forked.
 
 /**
  * A label/value pair. `title` carries detail the value must not print; `warn`
  * tints a value that states a problem (ADR-0051's "Starts at login: No — not
- * registered"), the quieter register beneath an `inset warn` block.
+ * registered"), the quieter register beneath a Needs attention item.
  */
 export function Row(props: {
   label: string;

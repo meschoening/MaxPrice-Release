@@ -1,6 +1,6 @@
 {
   "name": "@maxprice/usage-core",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -9,6 +9,9 @@
     ".": "./src/index.ts",
     "./fake-claude": "./src/fake-claude.ts",
     "./fake-cliproxyapi": "./src/fake-cliproxyapi.ts",
+    "./fake-codex": "./src/fake-codex.ts",
+    "./codex-app-server": "./src/codex-app-server.ts",
+    "./codex-binary": "./src/codex-binary.ts",
     "./self-update": "./src/self-update.ts",
     "./flock": "./src/flock.ts",
     "./secrets-file": "./src/secrets-file.ts",

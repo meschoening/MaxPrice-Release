@@ -5,9 +5,9 @@ import {
   orgLimitsAnswerSchema,
   usageConnectionSchema,
   usageReadingSchema,
-  usageSampleSchema,
   windowStatesSchema,
   type HubKeyState,
+  type MembershipReadability,
   type UsageConnection,
   type UsageHubKeysResponse,
   type UsageOrganizations,
@@ -22,6 +22,17 @@ import {
   sessionIdKeySchema,
 } from "./organizations";
 import { hubGatewaySchema } from "./gateway";
+import {
+  chatgptClearedSchema,
+  chatgptConnectionSchema,
+  chatgptLimitsAnswerSchema,
+  chatgptLiveReadingSchema,
+  chatgptUserIdSchema,
+  chatgptWorkspaceIdSchema,
+  historySampleSchema,
+} from "./chatgpt-limits";
+import { ANTHROPIC_PROVIDER, OPENAI_PROVIDER, PROVIDERS, type EventProvider } from "./provider";
+import { CODEX_SERVICE_TIERS } from "./pricing/snapshot";
 
 // Hub wire protocol (ADR-0035): the contract between the standalone always-on
 // hub (apps/hub) and each sidecar's hub-client. Crosses MACHINE boundaries —
@@ -42,7 +53,13 @@ import { hubGatewaySchema } from "./gateway";
 // v8 (ADR-0145 §4): a Usage sample may omit its five-hour window (a plan with
 // none, such as a verified Ultra plan, or one idle beside a weekly window in
 // flight), which a v7 peer's sample schema rejects.
-export const HUB_PROTOCOL_VERSION = 8;
+// v9 (ADR-0155 §1): the OpenAI Provider. A Codex event row carries `provider:
+// "openai"` as part of its identity, a ChatGPT Usage sample has its own shape
+// beside Claude's, the status's Accounts gain `openai` entries with their own
+// connection and Limits answer, and the Machine directory's Home memberships
+// an `openai` entry. A v8 client would ingest Codex rows as Claude usage and
+// reject a ChatGPT sample, stalling its whole batch. One bump across Map 10.
+export const HUB_PROTOCOL_VERSION = 9;
 
 // The hub's fixed default port. Unlike the sidecar (ADR-0002's dynamic port +
 // stdout handshake — only possible with a parent process), remote clients must
@@ -122,14 +139,16 @@ export type HubMembership = z.infer<typeof hubMembershipSchema>;
 // and `source` are when and by whom its key was set or healed ("local" for
 // the console's or the terminal's push, else the healing machine's id), never
 // any part of the key. No email and no label: a label is resolved where it is
-// shown (`accountLabel`).
-export const HUB_PROVIDERS = ["anthropic"] as const;
+// shown (`accountLabel`). Since v9 this is an `anthropic` entry: a ChatGPT
+// Account's entry (`hubOpenaiAccountSchema`) holds no key (ADR-0155 §9).
+export const HUB_PROVIDERS = PROVIDERS;
 export const hubProviderSchema = z.enum(HUB_PROVIDERS);
 export type HubProvider = z.infer<typeof hubProviderSchema>;
-// The one Provider v7 carries (ADR-0136 §1): every key the Hub holds is one.
-export const ANTHROPIC_PROVIDER: HubProvider = "anthropic";
+// The Provider whose keys a Hub holds (ADR-0136 §1, ADR-0155 §9): Anthropic
+// alone, since MaxPrice holds no ChatGPT credential (ADR-0152 §1).
+export type HubKeyProvider = typeof ANTHROPIC_PROVIDER;
 export const hubAccountSchema = z.object({
-  provider: hubProviderSchema,
+  provider: z.literal(ANTHROPIC_PROVIDER),
   accountUuid: z.string().min(1).nullable(),
   connection: usageConnectionSchema,
   setAt: z.string().nullable(),
@@ -138,6 +157,74 @@ export const hubAccountSchema = z.object({
   memberships: z.array(hubMembershipSchema),
 });
 export type HubAccount = z.infer<typeof hubAccountSchema>;
+
+// One ChatGPT Membership the Hub knows (ADR-0155 §10, §11): its workspace,
+// its Limits answer (null while it shows only its Logged readings, or nothing
+// has answered), and its live reading, each item with its own read time;
+// missing when no reading reached the Hub. Unreadable is derived, never
+// stored.
+export const hubOpenaiMembershipSchema = z.object({
+  organizationUuid: z.string().min(1),
+  limits: chatgptLimitsAnswerSchema.nullable(),
+  current: chatgptLiveReadingSchema.optional(),
+});
+export type HubOpenaiMembership = z.infer<typeof hubOpenaiMembershipSchema>;
+
+// One ChatGPT Account the Hub knows (ADR-0155 §9): the ChatGPT user id as
+// `accountUuid`, the connection its connected machines' homes report
+// combined, null for an Account no home reports, known only from logs.
+// `selected` is what those homes report of its workspaces (#831): each one a
+// connected home has selected, by code unit, empty unless connected, from
+// which a Membership's readability is derived (`hubOpenaiReadability`),
+// never stored (§10). No `setAt`, `source` or `removedAt`: no key exists. A
+// key field on one is refused, so a Claude entry's shape never reads as one.
+export const hubOpenaiAccountSchema = z.object({
+  provider: z.literal(OPENAI_PROVIDER),
+  accountUuid: chatgptUserIdSchema,
+  connection: chatgptConnectionSchema.nullable(),
+  selected: z.array(z.string().min(1)),
+  memberships: z.array(hubOpenaiMembershipSchema),
+  setAt: z.never().optional(),
+  source: z.never().optional(),
+  removedAt: z.never().optional(),
+});
+export type HubOpenaiAccount = z.infer<typeof hubOpenaiAccountSchema>;
+
+// A ChatGPT Membership's readability on the Hub (ADR-0152 §6, ADR-0155 §10):
+// Readable while its Account is connected and a connected home has its
+// workspace selected, Unreadable while connected and none has, and neither
+// (null) while its Account is not connected or is known only from logs.
+export function hubOpenaiReadability(
+  account: Pick<HubOpenaiAccount, "connection" | "selected">,
+  organizationUuid: string,
+): MembershipReadability | null {
+  if (account.connection !== "connected") return null;
+  return account.selected.includes(organizationUuid) ? "readable" : "unreadable";
+}
+
+// An entry of the status's `accounts`, of either Provider.
+export const hubStatusAccountSchema = z.discriminatedUnion("provider", [
+  hubAccountSchema,
+  hubOpenaiAccountSchema,
+]);
+export type HubStatusAccount = z.infer<typeof hubStatusAccountSchema>;
+
+// The status's Anthropic entries, the ones every key surface of a client, the
+// hub tray app and the Hub page reads (ADR-0155 §9); the ChatGPT entries are
+// `hubOpenaiAccounts`' (ADR-0168 §8).
+export function hubAnthropicAccounts(accounts: readonly HubStatusAccount[]): HubAccount[] {
+  return accounts.filter(
+    (account): account is HubAccount => account.provider === ANTHROPIC_PROVIDER,
+  );
+}
+
+// The status's OpenAI entries (ADR-0155 §9): what a Headless client tracking
+// ChatGPT and `maxprice-hub status` read, and nothing else.
+export function hubOpenaiAccounts(accounts: readonly HubStatusAccount[]): HubOpenaiAccount[] {
+  return accounts.filter(
+    (account): account is HubOpenaiAccount => account.provider === OPENAI_PROVIDER,
+  );
+}
 
 // The Hub's last successful read of any limits (ADR-0145 §6): the newest
 // `lastReadAt` of its Accounts' Memberships, which both Hub console cards show
@@ -152,7 +239,9 @@ export function hubLastReadAt(accounts: readonly HubAccount[]): string | null {
 // rather than misparsing. `accounts` (v7, ADR-0139 §1) is every Account the
 // Hub knows with its Memberships, sorted by provider, then account uuid (the
 // legacy entry first), its Memberships by Organization; a connected sidecar
-// projects its per-Organization state from it (`hubMembershipProjection`).
+// projects its per-Organization state from its Anthropic entries
+// (`hubMembershipProjection`). Since v9 it may hold `openai` entries
+// (ADR-0155 §9), which only the surfaces of a Tracked provider read.
 // `usageLastSampleAt` is the newest line of the Hub's Usage history, the
 // sample sync's cursor and nothing else (ADR-0145 §6).
 // `samplesStampedAt` (ADR-0139 §8) is when the Hub's history last gained an
@@ -160,7 +249,7 @@ export function hubLastReadAt(accounts: readonly HubAccount[]): string | null {
 export const hubStatusSchema = z.object({
   service: z.literal("maxprice-hub"),
   protocolVersion: z.number().int(),
-  accounts: z.array(hubAccountSchema),
+  accounts: z.array(hubStatusAccountSchema),
   samplesStampedAt: z.string().nullable(),
   usageLastSampleAt: z.string().nullable(),
   sampleCount: z.number().int().nonnegative(),
@@ -178,7 +267,7 @@ export const hubStatusSchema = z.object({
   // hub re-resolves its bind every 10s and patches this field when the set
   // changes, so a hub that started before Tailscale reports loopback first and
   // the full set moments later. Optional — additive; protocol stayed v1 when introduced.
-  // Consumed by the operator console: the Listening row shows what clients can
+  // Consumed by the operator console: the Address row shows what clients can
   // really connect to, and the Windows firewall warning gates on a
   // non-loopback host being present (no inbound is expected of a
   // loopback-only hub).
@@ -252,10 +341,12 @@ export function hubKeyPending(
 //   outage, which a local poll would fail identically (#284).
 //
 // An entry with no key (removed, or named only by an event tag) counts for
-// nothing either way. The one predicate: the client's fallback, its heal of
+// nothing either way, and so does every `openai` entry (ADR-0155 §9): a
+// connected ChatGPT Account never keeps a Claude client on a Hub with no
+// working claude.ai key. The one predicate: the client's fallback, its heal of
 // a legacy key, and every surface read it.
 export function hubKeyless(status: Pick<HubStatus, "accounts">): boolean {
-  return !status.accounts.some(
+  return !hubAnthropicAccounts(status.accounts).some(
     (account) =>
       account.connection === "connected" ||
       hubKeyPending(account) ||
@@ -276,8 +367,8 @@ export function hubWantsKey(
   localSetAt: string | null,
 ): boolean {
   if (accountUuid === null) return hubKeyless(status);
-  const entry = status.accounts.find(
-    (account) => account.provider === ANTHROPIC_PROVIDER && account.accountUuid === accountUuid,
+  const entry = hubAnthropicAccounts(status.accounts).find(
+    (account) => account.accountUuid === accountUuid,
   );
   if (entry !== undefined && entry.connection !== "disconnected" && entry.connection !== "expired")
     return false;
@@ -309,8 +400,7 @@ export function hubKeysReport(accounts: readonly HubAccount[] | null): UsageHubK
   return {
     accounts: accounts
       .filter(
-        (account): account is HubAccount & { accountUuid: string } =>
-          account.provider === ANTHROPIC_PROVIDER && account.accountUuid !== null,
+        (account): account is HubAccount & { accountUuid: string } => account.accountUuid !== null,
       )
       .map((account) => ({ accountUuid: account.accountUuid, state: hubKeyState(account) })),
   };
@@ -400,8 +490,10 @@ export function hubMembershipProjection(
 
 // The Hub page's key counts (ADR-0139 §9): how many of the Hub's Accounts per
 // Provider are in each connection, and nothing else of them, no uuid, label
-// or reading (ADR-0124 §4). Every Provider is present, all zeros on a Hub that
-// knows no Account.
+// or reading (ADR-0124 §4). Every Provider that holds keys is present, all
+// zeros on a Hub that knows no Account: Anthropic alone, so the counts stay
+// Claude's whatever ChatGPT Accounts the Hub knows (ADR-0155 §9); the page
+// counts ChatGPT's logins apart (`hubChatgptLogins`, ADR-0168 §8).
 export const hubKeyCountsSchema = z.object({
   connected: z.number().int().nonnegative(),
   expired: z.number().int().nonnegative(),
@@ -412,13 +504,60 @@ export type HubKeyCounts = z.infer<typeof hubKeyCountsSchema>;
 export const hubKeysSchema = z.object({ anthropic: hubKeyCountsSchema });
 export type HubKeys = z.infer<typeof hubKeysSchema>;
 export function hubKeyCounts(
-  accounts: ReadonlyArray<Pick<HubAccount, "provider" | "connection">>,
+  accounts: ReadonlyArray<
+    Pick<HubAccount, "provider" | "connection"> | Pick<HubOpenaiAccount, "provider">
+  >,
 ): HubKeys {
   const keys: HubKeys = {
     anthropic: { connected: 0, expired: 0, error: 0, disconnected: 0 },
   };
-  for (const account of accounts) keys[account.provider][account.connection] += 1;
+  for (const account of accounts) {
+    if (account.provider === ANTHROPIC_PROVIDER) keys.anthropic[account.connection] += 1;
+  }
   return keys;
+}
+
+// The Hub page's ChatGPT fact (ADR-0168 §8, #801): how many of the ChatGPT
+// Accounts the Hub knows are in each state its clients' homes report, and
+// nothing else of them, no user id, workspace or reading. It counts logins,
+// never keys: the Hub holds no ChatGPT key (ADR-0155 §9). `logsOnly` is an
+// Account no connected machine's home reports (`connection: null`).
+export const hubChatgptLoginsSchema = z.object({
+  connected: z.number().int().nonnegative(),
+  signedOut: z.number().int().nonnegative(),
+  noCodex: z.number().int().nonnegative(),
+  logsOnly: z.number().int().nonnegative(),
+});
+export type HubChatgptLogins = z.infer<typeof hubChatgptLoginsSchema>;
+
+// The counts of the status's ChatGPT Accounts, or null when it lists none,
+// so a Hub that knows no ChatGPT Account serves the view it always served.
+export function hubChatgptLogins(
+  accounts: ReadonlyArray<
+    Pick<HubAccount, "provider"> | Pick<HubOpenaiAccount, "provider" | "connection">
+  >,
+): HubChatgptLogins | null {
+  const logins: HubChatgptLogins = { connected: 0, signedOut: 0, noCodex: 0, logsOnly: 0 };
+  let any = false;
+  for (const account of accounts) {
+    if (account.provider !== OPENAI_PROVIDER) continue;
+    any = true;
+    switch ((account as Pick<HubOpenaiAccount, "connection">).connection) {
+      case "connected":
+        logins.connected += 1;
+        break;
+      case "signed-out":
+        logins.signedOut += 1;
+        break;
+      case "no-codex":
+        logins.noCodex += 1;
+        break;
+      case null:
+        logins.logsOnly += 1;
+        break;
+    }
+  }
+  return any ? logins : null;
 }
 
 // The status fields ADR-0124 §4 picks: four the Hub rows read, plus
@@ -438,11 +577,15 @@ export type HubRowStatus = Pick<HubStatus, keyof typeof HUB_ROW_FIELDS>;
 // status. A visitor learns the bound addresses,
 // the bind warning, the event-archive counters and the key counts
 // (`hubKeyCounts`), never an Organization id, an Account, a usage reading or
-// credential provenance. `liveClients` is the Hub's own count
-// of live clients, never the roster (hostnames and remote addresses stay off
-// the page); `version` is the Hub's package version.
+// credential provenance. `chatgptLogins` (ADR-0168 §8, #801) is the ChatGPT
+// fact's counts (`hubChatgptLogins`), present only while the Hub knows a
+// ChatGPT Account, so a Claude-only Hub's view is as it was. `liveClients` is
+// the Hub's own count of live clients, never the roster (hostnames and
+// remote addresses stay off the page); `version` is the Hub's package
+// version.
 export const hubPageViewSchema = hubStatusSchema.pick(HUB_ROW_FIELDS).extend({
   keys: hubKeysSchema,
+  chatgptLogins: hubChatgptLoginsSchema.optional(),
   liveClients: z.number().int().nonnegative(),
   version: z.string(),
 });
@@ -472,7 +615,7 @@ const hubStatusReportDaemon = {
   inUnit: z.boolean(),
 };
 export const hubStatusReportKeySchema = z.object({
-  provider: hubProviderSchema,
+  provider: z.literal(ANTHROPIC_PROVIDER),
   accountUuid: z.string().min(1).nullable(),
   label: z.string().min(1),
   connection: usageConnectionSchema,
@@ -481,10 +624,15 @@ export const hubStatusReportKeySchema = z.object({
   removedAt: z.string().nullable(),
 });
 export type HubStatusReportKey = z.infer<typeof hubStatusReportKeySchema>;
+// `chatgpt` (ADR-0154's note of 2026-11-29, #831): the status's `openai`
+// entries as the Hub serves them, present only once a client has reported a
+// ChatGPT Account, so a Claude-only Hub's report is as it was. The page's
+// `chatgptLogins` stays off the report: `chatgpt` says more (#801).
 export const hubStatusReportSchema = z.discriminatedUnion("state", [
-  hubPageViewSchema.extend({
+  hubPageViewSchema.omit({ chatgptLogins: true }).extend({
     state: z.enum(["online", "local-only", "events-down"]),
     keys: z.array(hubStatusReportKeySchema),
+    chatgpt: z.array(hubOpenaiAccountSchema).optional(),
     ...hubStatusReportDaemon,
   }),
   z.object({
@@ -513,9 +661,9 @@ export type HubClientsResponse = z.infer<typeof hubClientsResponseSchema>;
 
 // GET /api/samples?since=<ISO> response. The producer emits capturedAt-
 // ascending as a courtesy; consumers must not rely on it (merge() is
-// order-independent).
+// order-independent). Since v9 it carries both Providers' lines (ADR-0155 §6).
 export const hubSamplesResponseSchema = z.object({
-  samples: z.array(usageSampleSchema),
+  samples: z.array(historySampleSchema),
 });
 export type HubSamplesResponse = z.infer<typeof hubSamplesResponseSchema>;
 
@@ -535,7 +683,7 @@ export type HubSamplesResponse = z.infer<typeof hubSamplesResponseSchema>;
 // present — callers must ALWAYS probe via 404 (degrade to down-sync-only); the
 // version gate does not cover optional additive endpoints.
 export const hubSamplesPushRequestSchema = z.object({
-  samples: z.array(usageSampleSchema),
+  samples: z.array(historySampleSchema),
 });
 export type HubSamplesPushRequest = z.infer<typeof hubSamplesPushRequestSchema>;
 
@@ -543,6 +691,60 @@ export const hubSamplesPushResponseSchema = z.object({
   added: z.number().int().nonnegative(),
 });
 export type HubSamplesPushResponse = z.infer<typeof hubSamplesPushResponseSchema>;
+
+// ── A client's ChatGPT readings (ADR-0155 §5, #831) ─────────────────────────
+
+// POST /api/chatgpt-report: a client's report of its ChatGPT readings, sent
+// after a read by either reader and again on each connect, only by a client
+// that tracks ChatGPT (or tracked it earlier in this process, whose last
+// report is empty), so a Claude-only fleet's wire is as it was. Inside v9:
+// every v9 Hub serves the route.
+export const HUB_CHATGPT_REPORT_PATH = "/api/chatgpt-report";
+
+// Its bounds, which keep one peer from making the Hub hold or serve
+// megabytes: far above a machine's Codex homes and the Memberships they read.
+export const CHATGPT_REPORT_HOMES_MAX = 64;
+export const CHATGPT_REPORT_MEMBERSHIPS_MAX = 256;
+export const CHATGPT_REPORT_WINDOWS_MAX = 32;
+
+// One `CODEX_HOME` on the reporting machine: the ChatGPT Account it stands
+// for (signed in to it, or last read there), its login state, and the
+// workspace it has selected, null unless connected. No path: the Hub needs
+// none.
+export const hubChatgptHomeSchema = z.object({
+  accountUuid: chatgptUserIdSchema,
+  connection: chatgptConnectionSchema,
+  organizationUuid: chatgptWorkspaceIdSchema.nullable(),
+});
+export type HubChatgptHome = z.infer<typeof hubChatgptHomeSchema>;
+
+// One Membership the reporting machine read: its reading, each item with its
+// own read time; its Limits answer, null while only Logged readings have
+// read it; and when a reading last took its Credit limit or balance away
+// (`cleared`), so a Hub joining machines' readings drops what one of them saw
+// removed.
+export const hubChatgptReportMembershipSchema = z.object({
+  accountUuid: chatgptUserIdSchema,
+  organizationUuid: chatgptWorkspaceIdSchema,
+  limits: chatgptLimitsAnswerSchema.nullable(),
+  reading: chatgptLiveReadingSchema.refine(
+    (r) => r.windows.length <= CHATGPT_REPORT_WINDOWS_MAX,
+    "too many windows",
+  ),
+  cleared: chatgptClearedSchema.optional(),
+});
+export type HubChatgptReportMembership = z.infer<typeof hubChatgptReportMembershipSchema>;
+
+// The whole report: every home the machine lists, replacing the homes it
+// reported last, and every Membership it read in this process, each joined
+// into the Hub's reading of it newest per item, so a reading it no longer
+// carries is never taken away. An empty report retracts its homes, as a
+// client that excluded ChatGPT sends.
+export const hubChatgptReportSchema = z.object({
+  homes: z.array(hubChatgptHomeSchema).max(CHATGPT_REPORT_HOMES_MAX),
+  memberships: z.array(hubChatgptReportMembershipSchema).max(CHATGPT_REPORT_MEMBERSHIPS_MAX),
+});
+export type HubChatgptReport = z.infer<typeof hubChatgptReportSchema>;
 
 // ── Fleet event sync (ADR-0041, M4). Additive at v1: a pre-event-sync client
 //    never sends these; a pre-event-sync hub 404s the endpoints (probe, never
@@ -585,6 +787,22 @@ export const storedEventWireSchema = z
     // `organizationUuid`, only when present; opaque to the Hub like it, and it
     // enters only the merge rule.
     accountUuid: z.string().min(1).optional(),
+    // v9 (ADR-0155 §4): the Provider, absent for Claude and "openai" for
+    // Codex. Identity, not evidence: it joins the dedup key (`fleetRowKey`),
+    // so rows of two Providers never merge and a copy with a `provider` never
+    // supersedes one without. "anthropic" is refused, so a Claude row has one
+    // spelling and stays byte-identical. The Hub stores it, and every other
+    // optional field a later slice adds, verbatim.
+    provider: z.literal(OPENAI_PROVIDER).optional(),
+    // v9 (ADR-0151 §3–§4, ADR-0155 §4; named by #825): a Codex row's own two
+    // fields, each only when present, after `provider`. `serviceTier` is the
+    // Service tier the thread last requested before the response (its
+    // `thread_settings_applied`), absent when the thread recorded none, which
+    // prices at the model's catalog default. `reasoningTokens` is the part of
+    // `outputTokens` the model spent reasoning: already inside it, never
+    // priced a second time. A Claude row carries neither.
+    serviceTier: z.enum(CODEX_SERVICE_TIERS).optional(),
+    reasoningTokens: z.number().finite().nonnegative().optional(),
   })
   .passthrough();
 export type StoredEventWire = z.infer<typeof storedEventWireSchema>;
@@ -606,9 +824,12 @@ export const hubEventsPushRequestSchema = z.object({
 export type HubEventsPushRequest = z.infer<typeof hubEventsPushRequestSchema>;
 
 // Ack — returned only after fsync. Losers are stamped with the incumbent's seq.
+// A stamp names its row by the row's dedup identity, its `provider` included
+// (absent for Claude, ADR-0155 §4).
 export const hubEventStampSchema = z.object({
   messageId: z.string(),
   requestId: z.string().optional(),
+  provider: z.literal(OPENAI_PROVIDER).optional(),
   seq: z.number().int().positive(),
 });
 export type HubEventStamp = z.infer<typeof hubEventStampSchema>;
@@ -645,27 +866,58 @@ export const EVENT_FORGET_SESSIONS_MAX = 5000;
 // to exactly this pair), it is readable in a log and a dialog, and it is
 // independent of the replica being caught up — a stale replica names FEWER
 // sessions, never the wrong rows.
+//
+// `provider` names the pair's Provider as a row does (ADR-0155 §4, §13):
+// absent for a Claude session, `openai` for a Codex thread, and part of the
+// pair's identity, so a Claude pair's forget never takes a Codex row with the
+// same project and id, nor a Codex pair's a Claude row. A Claude ref carries
+// none, so its bytes are what they always were.
 export const forgetSessionRefSchema = z
-  .object({ projectSlug: z.string().min(1), sessionId: z.string().min(1) })
+  .object({
+    projectSlug: z.string().min(1),
+    sessionId: z.string().min(1),
+    provider: z.literal(OPENAI_PROVIDER).optional(),
+  })
   .passthrough();
 export type ForgetSessionRef = z.infer<typeof forgetSessionRefSchema>;
+
+// A pair's ref with no other field: its Provider only when it has one.
+export function forgetSessionRef(pair: {
+  projectSlug: string;
+  sessionId: string;
+  provider?: EventProvider | undefined;
+}): ForgetSessionRef {
+  return pair.provider === undefined
+    ? { projectSlug: pair.projectSlug, sessionId: pair.sessionId }
+    : { projectSlug: pair.projectSlug, sessionId: pair.sessionId, provider: pair.provider };
+}
 
 // Rows per POST /api/events/forget, over every pair's `rows` (#777, ADR-0149):
 // the same cap as the pairs, enforced the same way.
 export const EVENT_FORGET_ROWS_MAX = 5000;
 
-// A row a forget names, by its dedup identity (the `fleetDedupKey` pair).
+// A row a forget names, by its dedup identity (`fleetDedupKey`): its ids and,
+// for a row of another Provider than Anthropic's, that Provider (ADR-0155
+// §13), absent for a Claude row.
 export const forgetRowRefSchema = z.object({
   messageId: z.string(),
   requestId: z.string().optional(),
+  provider: z.literal(OPENAI_PROVIDER).optional(),
 });
 export type ForgetRowRef = z.infer<typeof forgetRowRefSchema>;
 
-// A row's dedup identity as a forget names it, with no other field.
-export function forgetRowRef(row: { messageId: string; requestId?: string }): ForgetRowRef {
-  return row.requestId === undefined
-    ? { messageId: row.messageId }
-    : { messageId: row.messageId, requestId: row.requestId };
+// A row's dedup identity as a forget names it, with no other field. A Claude
+// row's ref is what it always was.
+export function forgetRowRef(row: {
+  messageId: string;
+  requestId?: string | undefined;
+  provider?: EventProvider | undefined;
+}): ForgetRowRef {
+  return {
+    messageId: row.messageId,
+    ...(row.requestId === undefined ? {} : { requestId: row.requestId }),
+    ...(row.provider === undefined ? {} : { provider: row.provider }),
+  };
 }
 
 // One pair a forget names (#777, ADR-0149 §3). With `rows`, only the caller's
@@ -712,9 +964,12 @@ export type HubEventsForgetResponse = z.infer<typeof hubEventsForgetResponseSche
 
 // ADR-0100: complete transactions, never individual operations, are the unit
 // of replay. Event seq identifies a version; cursor identifies a transaction.
+// A deletion names its row by its dedup identity, `provider` included
+// (absent for Claude, ADR-0155 §4).
 export const fleetDeletionSchema = z.object({
   messageId: z.string(),
   requestId: z.string().optional(),
+  provider: z.literal(OPENAI_PROVIDER).optional(),
   seq: z.number().int().positive(),
 });
 export type FleetDeletion = z.infer<typeof fleetDeletionSchema>;
@@ -757,10 +1012,18 @@ export const hubHomeMembershipSchema = z.object({
   accountUuid: accountUuidSchema.nullable(),
 });
 export type HubHomeMembership = z.infer<typeof hubHomeMembershipSchema>;
-// A machine's Home memberships by Provider: at most one each, and v7 carries
-// only Anthropic's (ADR-0136 §5). An empty map publishes no Home.
+// OpenAI's (ADR-0155 §4): its workspace, and its ChatGPT Account, named by a
+// ChatGPT user id rather than an account uuid, capped alike.
+export const hubOpenaiHomeMembershipSchema = z.object({
+  organizationUuid: organizationUuidKeySchema,
+  accountUuid: chatgptUserIdSchema.nullable(),
+});
+// A machine's Home memberships by Provider: at most one each (ADR-0136 §5).
+// Since v9 OpenAI's too (ADR-0155 §4), absent while that Provider is excluded
+// on the machine (ADR-0153 §1). An empty map publishes no Home.
 export const hubHomeMembershipsSchema = z.object({
   anthropic: hubHomeMembershipSchema.optional(),
+  openai: hubOpenaiHomeMembershipSchema.optional(),
 });
 export type HubHomeMemberships = z.infer<typeof hubHomeMembershipsSchema>;
 

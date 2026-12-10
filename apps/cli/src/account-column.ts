@@ -2,6 +2,9 @@ import {
   ACCOUNT_NOT_KNOWN,
   accountLabel,
   buildReportUrl,
+  type EventProvider,
+  providerOf,
+  providerNamed,
   formatMembershipToken,
   normalize,
   type ReportQueryInput,
@@ -31,17 +34,49 @@ export type AccountProbe = { label: string; memberships: string[] };
 // The extra requests, in the order the cell lists their labels: each Account
 // in the Scope's Membership order (Home's first), then `Account not known`.
 // Null while the column is hidden.
+//
+// While the Scope spans both Providers (#828) its Memberships are both
+// Providers' (`accountMemberships`), and each label carries its Account's
+// Provider, as the header names it (ADR-0156 §5): `Alex (Claude)`.
 export function accountProbes(
-  request: Pick<ReportRequest, "memberships" | "scope" | "scopeState" | "accountLabels">,
+  request: Pick<
+    ReportRequest,
+    | "accountMemberships"
+    | "scope"
+    | "scopeState"
+    | "accountLabels"
+    | "accountProviders"
+    | "unknownOrganizations"
+  >,
 ): AccountProbe[] | null {
-  const { memberships, scope, scopeState, accountLabels } = request;
+  const {
+    accountMemberships: memberships,
+    scope,
+    scopeState,
+    accountLabels,
+    accountProviders,
+    unknownOrganizations,
+  } = request;
   if (!spansAccounts(memberships)) return null;
   const keys = [...new Set(memberships.map((m) => m.accountKey))];
-  const probes = keys.map((key) => ({
-    label: accountLabels.get(key) ?? accountLabel(key, null),
-    memberships: memberships.filter((m) => m.accountKey === key).map((m) => m.token),
-  }));
-  if (scope.unknownAccount) {
+  const probes = keys.map((key) => {
+    const label = accountLabels.get(key) ?? accountLabel(key, null);
+    const provider = accountProviders.get(key);
+    return {
+      label: provider === undefined ? label : providerNamed(label, provider),
+      memberships: memberships.filter((m) => m.accountKey === key).map((m) => m.token),
+    };
+  });
+  if (unknownOrganizations !== null) {
+    // Both Providers' (#828): each one's Organizations whose Account-not-known
+    // usage the Scope holds.
+    if (unknownOrganizations.length > 0) {
+      probes.push({
+        label: ACCOUNT_NOT_KNOWN,
+        memberships: unknownOrganizations.map((uuid) => formatMembershipToken(uuid, null)),
+      });
+    }
+  } else if (scope.unknownAccount) {
     // The Organization axis as resolved; left any, every tracked one.
     const organizations =
       scope.organizations.length > 0
@@ -56,6 +91,12 @@ export function accountProbes(
     });
   }
   return probes;
+}
+
+// A session row's key in the column's cells: its Provider and its id, since
+// a Claude and a Codex session are two rows whatever their ids (ADR-0158).
+export function sessionRowKey(session: { sessionId: string; provider?: EventProvider }): string {
+  return JSON.stringify([providerOf(session), session.sessionId]);
 }
 
 // The column's cells: the probes' labels, and each row key's probes, by
@@ -79,13 +120,15 @@ export async function rowAccounts<T>(
   const byKey = new Map<string, number[]>();
   for (const [i, probe] of probes.entries()) {
     // A `membership` param names the Scope alone; the axes are left out, as
-    // the Desktop's Account filter sends a Membership list.
+    // the Desktop's Account filter sends a Membership list, and so is the
+    // Provider axis, which its Memberships already hold to.
     const url = buildReportUrl(
       path,
       normalize({
         ...input,
         account: undefined,
         organization: undefined,
+        provider: undefined,
         memberships: probe.memberships,
       }),
     );

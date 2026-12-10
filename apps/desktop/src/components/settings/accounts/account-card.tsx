@@ -1,28 +1,43 @@
-import { useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Ellipsis } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   accountCardId,
+  accountMenu,
   STALE_RECONNECT,
   UNASSIGN,
   type AccountCardView,
   type MembershipRowView,
 } from "@/lib/accounts-view";
 import { cn } from "@/lib/utils";
-import { AccountAvatar, ConnectionState, HomeBadge, LabelField, Pill, TrackSwitch } from "./atoms";
+import {
+  AccountAvatar,
+  ChatgptFixLine,
+  ConnectionState,
+  HomeBadge,
+  LabelField,
+  Pill,
+  TrackSwitch,
+} from "./atoms";
 
-// One Account's card in Settings › Accounts (#621 variant A; ADR-0136 §3–§7,
-// ADR-0138 §3–§8, ADR-0141 §8): its head (avatar, title over its sub line,
-// connection state, Connect or Reconnect, the Account's Track switch), its
-// tool line (Rename or Label, Disconnect, "key set ‹date›", the local key's
-// fact), its "Seen through" line, and its Memberships, each with the
+// One Account in its Provider's Container in Settings › Accounts (#621;
+// ADR-0136 §3–§7, ADR-0138 §3–§8, ADR-0141 §8; ADR-0164 §3): a group of rows,
+// not a card inside the Container. Its head shows the avatar, the title over
+// its sub line and its key facts ("key set ‹date›", the local key's fact),
+// then its connection state, Connect or Reconnect, a menu button holding
+// Rename (or Label) and Disconnect, and the Account's Track switch. Then its
+// "Seen through" line and its Memberships, indented, each with the
 // Organization's own Track switch and, while sessions are assigned to it,
-// "N sessions assigned · Unassign" (#672). Past six Accounts it folds to one line
-// behind a chevron. A Not tracked row is compact: its head and Label, no
-// Memberships. The Connect flow opens inside it, in place of its Memberships.
-// Pure: the view and every action come in, so static rendering tests it.
+// "N sessions assigned · Unassign" (#672). Past six Accounts it folds to one
+// line behind a chevron. A Not tracked row is compact: its head, no
+// Memberships or key facts. The Connect flow opens inside it, in place of its
+// Memberships. A ChatGPT Account (#801, ADR-0168 §2) is the same rows with its
+// Codex connection's words, no Connect, no menu, and under a signed-out
+// Codex its fix line, always in view, folded or not. Pure: the view and every
+// action come in, so static rendering tests it.
 
 export interface AccountCardActions {
-  // Open this card's Connect (its Connect, Reconnect, or a stale reading's
+  // Open this Account's Connect (its Connect, Reconnect, or a stale reading's
   // Reconnect).
   onConnect: (card: AccountCardView) => void;
   onToggleAccount: (card: AccountCardView) => void;
@@ -49,11 +64,11 @@ export function AccountCard({
   initialEditing,
 }: {
   card: AccountCardView;
-  // Unfolded: its tool line and Memberships show.
+  // Unfolded: its key facts and Memberships show.
   expanded: boolean;
   compact?: boolean;
   onToggleOpen: () => void;
-  // The Connect flow open in this card, else null.
+  // The Connect flow open under this Account, else null.
   flow: React.ReactNode;
   // The note after a Disconnect while the Hub holds a key.
   note: string | null;
@@ -68,10 +83,12 @@ export function AccountCard({
   const open = compact || !folded;
   const flowOpen = flow !== null && flow !== undefined && flow !== false;
 
+  const facts = compact ? [] : [card.tools.keySet, card.tools.localKey].filter((f) => f !== null);
+
   return (
     <div
       id={accountCardId(card.key)}
-      className={cn("acct-card", compact && "compact", folded && "folded", !card.track.on && "off")}
+      className={cn("acct", compact && "compact", folded && "folded", !card.track.on && "off")}
       role="group"
       aria-label={card.title}
     >
@@ -102,7 +119,16 @@ export function AccountCard({
           ) : (
             <>
               <b className="acct-title">{card.title}</b>
-              {card.sub !== null ? <span className="acct-sub">{card.sub}</span> : null}
+              {card.sub !== null || facts.length > 0 ? (
+                <span className="acct-sub">
+                  {card.sub !== null ? <span>{card.sub}</span> : null}
+                  {facts.map((fact) => (
+                    <span key={fact} className="acct-fact">
+                      {fact}
+                    </span>
+                  ))}
+                </span>
+              ) : null}
             </>
           )}
         </span>
@@ -119,6 +145,13 @@ export function AccountCard({
               {card.action}
             </button>
           ) : null}
+          <AccountMenu
+            card={card}
+            compact={compact}
+            busy={busy}
+            onLabel={() => setEditing("label")}
+            onDisconnect={() => actions.onDisconnect(card)}
+          />
           <TrackSwitch
             on={card.track.on}
             canToggle={card.track.canToggle}
@@ -129,15 +162,6 @@ export function AccountCard({
         </span>
       </div>
 
-      {open ? (
-        <CardTools
-          card={card}
-          compact={compact}
-          busy={busy}
-          onLabel={() => setEditing("label")}
-          onDisconnect={() => actions.onDisconnect(card)}
-        />
-      ) : null}
       {open && !compact && card.seenThrough !== null ? (
         <p className="acct-seen">{card.seenThrough}</p>
       ) : null}
@@ -164,11 +188,12 @@ export function AccountCard({
           ))}
         </ul>
       ) : null}
+      {card.fix !== null ? <ChatgptFixLine fix={card.fix} /> : null}
     </div>
   );
 }
 
-function CardTools({
+function AccountMenu({
   card,
   compact,
   busy,
@@ -181,27 +206,85 @@ function CardTools({
   onLabel: () => void;
   onDisconnect: () => void;
 }): React.ReactElement | null {
-  const { tools } = card;
-  const facts = compact ? [] : [tools.keySet, tools.localKey].filter((f) => f !== null);
-  const disconnect = !compact && tools.disconnect !== null;
-  if (tools.rename === null && !disconnect && facts.length === 0) return null;
+  const [open, setOpen] = useState(false);
+  // Label opens an editor that takes focus; closing must not hand it back to
+  // the menu button.
+  const keepFocus = useRef(false);
+  const items = accountMenu(card, compact);
+  if (items === null) return null;
+  const choose = (act: () => void, editor: boolean) => () => {
+    keepFocus.current = editor;
+    // A new editor takes focus as it mounts (autoFocus); one already open,
+    // its refusal showing, takes it here.
+    if (editor) {
+      document
+        .getElementById(accountCardId(card.key))
+        ?.querySelector<HTMLInputElement>('input[aria-label="Account label"]')
+        ?.focus();
+    }
+    setOpen(false);
+    act();
+  };
   return (
-    <div className="acct-tools">
-      {tools.rename !== null ? (
-        <button type="button" className="acct-link" onClick={onLabel}>
-          {tools.rename}
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        className="chip icon-chip ghost-btn acct-menu-btn"
+        aria-label={`More for ${card.title}`}
+        title="More"
+      >
+        <Ellipsis aria-hidden />
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={6}
+        className="menu w-auto min-w-[150px] gap-0 p-[5px] ring-0"
+        onCloseAutoFocus={(e) => {
+          if (keepFocus.current) e.preventDefault();
+          keepFocus.current = false;
+        }}
+      >
+        <AccountMenuItems
+          rename={items.rename}
+          disconnect={items.disconnect}
+          busy={busy}
+          onLabel={choose(onLabel, true)}
+          onDisconnect={choose(onDisconnect, false)}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+// The menu's items: plain buttons, reached by Tab (no menu role, so no
+// arrow-key promise), apart from the Popover so static rendering tests them.
+// Actions carry no mark; Disconnect, destructive, sits below a separator in
+// the danger colour (ADR-0166 §4).
+export function AccountMenuItems({
+  rename,
+  disconnect,
+  busy,
+  onLabel,
+  onDisconnect,
+}: {
+  rename: "Rename" | "Label" | null;
+  disconnect: boolean;
+  busy: boolean;
+  onLabel: () => void;
+  onDisconnect: () => void;
+}): React.ReactElement {
+  return (
+    <div className="flex flex-col">
+      {rename !== null ? (
+        <button type="button" className="opt w-full" onClick={onLabel}>
+          {rename}
         </button>
       ) : null}
+      {rename !== null && disconnect ? <div className="opt-sep" aria-hidden /> : null}
       {disconnect ? (
-        <button type="button" className="acct-link" disabled={busy} onClick={onDisconnect}>
+        <button type="button" className="opt danger w-full" disabled={busy} onClick={onDisconnect}>
           Disconnect
         </button>
       ) : null}
-      {facts.map((fact) => (
-        <span key={fact} className="acct-fact">
-          {fact}
-        </span>
-      ))}
     </div>
   );
 }

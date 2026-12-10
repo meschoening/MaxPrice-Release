@@ -1,3 +1,4 @@
+import { CHATGPT_NO_READING } from "./chatgpt-phrase";
 import { abbreviate } from "./figure-format";
 import { corpusIsEmpty } from "./corpus-empty";
 import type { CostMode } from "./cost-mode";
@@ -5,12 +6,11 @@ import type { DailyResponse } from "./daily";
 import { isoFromYmd, ymdShift } from "./dates";
 import type { StatusSnapshot } from "./live";
 import {
-  limitWindowWords,
+  LIMIT_STATE_WORDS,
   membershipLimitState,
   membershipWindows,
   mostUsedWindow,
   noFiveHourLimitWords,
-  planWord,
   rankMemberships,
   resetIn,
   USE_BAD_PCT,
@@ -19,12 +19,10 @@ import {
   type LiveWindowKind,
   type MembershipLimitState,
   type RankableMembership,
-  type WindowStateOf,
 } from "./membership-rank";
 import {
   liveReadable,
   membershipNameText,
-  RANKED_POPOUT_TOP,
   type MembershipName,
   type ScopeMembershipReading,
 } from "./membership-readout";
@@ -34,8 +32,24 @@ import {
   organizationLabelParts,
   type OrganizationEntry,
 } from "./organizations";
+import { ANTHROPIC_PROVIDER, OPENAI_PROVIDER, type Provider } from "./provider";
+import { formatRelativeTime } from "./relative-time";
 import type { ReportQueryInput } from "./report-url";
 import type { ScopeQueryParams } from "./scope-params";
+import {
+  chatgptCreditsFigure,
+  chatgptTrayWindowName,
+  chatgptTrayWindows,
+  rankTray,
+  trayDrives,
+  trayLiveDrivers,
+  trayTopWindow,
+  trayWindowTag,
+  type ChatgptTrayMembership,
+  type TrayMembership,
+  type TrayWindow,
+  type TrayWindowKind,
+} from "./tray-membership";
 import {
   membershipReadability,
   type OrgLimitsAnswer,
@@ -45,86 +59,114 @@ import {
   type WindowStates,
 } from "./usage-limits";
 
-// Pure view-state for the tray popout mini-dashboard (map #168 M3; the T3
-// "leaf" contract, ADR-0050). Extracted from the component so the state
-// ladder — sidecar down / first launch / the dash with its head + rows — and
-// every formatted string are pinnable without a DOM.
+// Pure view-state for the tray Popout (map #168 M3; ADR-0050, rebuilt by
+// ADR-0163 §1). Extracted from the component so the state ladder — sidecar
+// down / first launch / the dash with its head + rows — and every formatted
+// string are pinnable without a DOM.
 //
-// The head is the most used window, whatever its kind (ADR-0142 §2, the
-// prototype's Popout a on #693): its ring and percent, its reset, and the
-// Membership it belongs to while there are several. It reads the Readout's
-// rule (`liveReadable`), so the Popout's head and the tray's figure name the
-// same window. With one Membership a row per window its plan reports
-// follows; with several, #610's ranked rows (`rankedPopoutView`). Today
-// closes the dash.
+// The head is the most used window, whatever its kind (ADR-0142 §2): its
+// Membership's name, its percent as a figure, its window and reset, and a
+// meter. It reads the Readout's rule (`liveReadable`), so the Popout's head
+// and the tray's figure name the same window. The head's line is never
+// repeated in the rows (ADR-0163 §1): with one Membership the rows are its
+// other windows; with several, the next three most used Memberships
+// (`rankedPopoutView`). Today closes the dash.
 
-// The head's note where the plan has no 5-hour limit: `Ultra: no 5-hour
-// limit`, the plan word without its "plan"; `no 5-hour limit` with no plan
-// word.
-export function noFiveHourLimitMeta(plan: string | null): string {
-  const name = planWord(plan);
-  return name === null ? "no 5-hour limit" : `${name}: no 5-hour limit`;
+// The window the one-Membership head stands for, which the rows leave out
+// (ADR-0163 §1): the live window it shows, else the first window the plan
+// reports, the 5-hour one, then the weekly one. The idle head and the inset
+// stand for one too, so a window that resets or a key that expires leaves
+// the rows' count, which the shell sized the window by, as it was.
+export function popoutHeadWindow(
+  windowStates: WindowStates | null | undefined,
+  shown: LiveWindowKind | null,
+): LiveWindowKind | null {
+  if (shown !== null) return shown;
+  if (windowStates?.fiveHour !== "absent") return "fiveHour";
+  if (windowStates?.weekly !== "absent") return "weekly";
+  return null;
 }
 
-// The one-Membership Popout's 5-hour and weekly rows: one where the
-// Organization has no weekly limit (`popoutView` draws no weekly row). The
-// sidecar sends it as `/api/readout`'s `popoutLimitRows`, which the shell
-// sizes the window by; its model row is `hasModelWindow`'s.
-export function popoutLimitRowsOf(windowStates: WindowStates | null | undefined): number {
-  return windowStates?.weekly === "absent" ? 1 : 2;
+// The one-Membership Popout's rows: the 5-hour row (its note where the plan
+// has no 5-hour limit) and the weekly one unless the Organization has no
+// weekly limit, less the row of the head's window (`popoutHeadWindow`) when
+// it is one of them. The sidecar sends it as `/api/readout`'s
+// `popoutLimitRows`, which the shell sizes the window by; its model row is
+// `hasModelWindow`'s, which is false while the head is the model window.
+export function popoutLimitRowsOf(
+  windowStates: WindowStates | null | undefined,
+  headWindow: LiveWindowKind | null,
+): number {
+  const kinds: LiveWindowKind[] =
+    windowStates?.weekly === "absent" ? ["fiveHour"] : ["fiveHour", "weekly"];
+  return kinds.length - (headWindow !== null && kinds.includes(headWindow) ? 1 : 0);
 }
 
 export type PopoutHead =
   | {
-      // The most used window's ring.
-      kind: "ring";
-      // Its percent used, 0..1.
-      ringFrac: number;
-      // "64%" in the ring, "64% used" beside it.
-      centerLabel: string;
-      valueText: string;
-      // The eyebrow names the Membership while the Popout names one
-      // (`Most used · Personal`), else the window (`Most used · weekly`):
-      // the 236px Popout has no room for both in its letter-spaced eyebrow.
-      // The Membership: several Memberships, or one while more than one
-      // Organization is tracked. Null otherwise.
-      name: MembershipName | null;
-      // The ranked Popout's: the Membership's full name, for the eyebrow's
+      // The most used window, as a figure over a meter.
+      kind: "figure";
+      // The Membership it belongs to: its Organization's label with one
+      // Membership (`Claude` while that is not known), its Popout name
+      // (`popoutNames`) with several.
+      name: MembershipName;
+      // The ranked Popout's: the Membership's full name, for the name's
       // title, where `name` is briefer (`popoutNames`, #746).
       title?: string;
-      // The window: `5-hour`, `weekly` or `weekly · Fable`.
-      window: string;
-      // "resets in 2d 3h", led by the window ("weekly · resets in 2d 3h",
-      // a model window by its model, "Fable · resets in 2d 3h") while the
-      // eyebrow names the Membership in its place.
+      // The Membership's key, which the ranked rows leave out.
+      key: string;
+      // The window, which the one-Membership rows leave out: a ChatGPT
+      // Credit limit or other window too (#801).
+      window: TrayWindowKind;
+      // Its percent used, rounded: the meter's fill, and `64%` as the figure.
+      pct: number;
+      valueText: string;
+      // The window and its reset: `Weekly limit, resets in 1d 19h`.
       metaText: string;
-      // `Ultra: no 5-hour limit` where the Membership's plan has no 5-hour
-      // limit, on a line of its own; null otherwise.
-      note: string | null;
+      // The meter's tone (`usageTone`); the figure stays in the text colour
+      // (ADR-0163 §1).
+      tone: "bad" | "warn" | null;
+      // Its Provider, whose mark leads the name while the Popout shows both
+      // Providers' Memberships (ADR-0168 §6, §7); absent otherwise.
+      provider?: Provider;
     }
-  // A Readable membership with no window in flight: an empty ring with "—",
-  // `Nothing used`. An idle window is a limit with nothing used (ADR-0142 §2).
-  | { kind: "idle"; name: MembershipName | null; title?: string }
-  // No Membership whose limits can be read: the inset `No limits read —
-  // connect an Account in Settings.`
+  // A Readable membership with no window in flight: an em dash over an empty
+  // meter and `Nothing used`. An idle window is a limit with nothing used
+  // (ADR-0142 §2). A ChatGPT Membership says why in `note` (#801):
+  // `Credits only`, `Weekly reset 2h ago, no reading since`, `Not readable
+  // now` or `No reading yet` (`chatgptIdleNote`).
+  | {
+      kind: "idle";
+      name: MembershipName;
+      title?: string;
+      key: string;
+      note?: string;
+      provider?: Provider;
+    }
+  // No Membership whose limits can be read: the inset `No limits read` over
+  // `Connect an account in Settings.`, in the head's place.
   | { kind: "none" };
 
 // One limit row of the one-Membership Popout: a window its plan reports.
 export type PopoutLimitRow = {
-  kind: LiveWindowKind;
+  // A ChatGPT Membership's rows (#801) are its windows of every kind and its
+  // `Credits` line.
+  kind: TrayWindowKind | "credits";
+  // Its key among the rows, where its kind does not tell it apart (a
+  // ChatGPT Membership's windows).
+  key?: string;
   // "5-hour limit", "Weekly limit", "Fable limit".
   label: string;
-  // The percent used, rounded; null draws "—" at 0.55 opacity (ADR-0030: a
-  // fresh reading only, never a stale percent).
+  // The percent used, rounded; null draws a quiet "—" (ADR-0030: a fresh
+  // reading only, never a stale percent). No row has a meter or a tone
+  // (ADR-0163 §1).
   pct: number | null;
-  // An idle window: the "—" keeps the meter's empty track (#320), so the row
-  // keeps its bar without the bar reading as a measured 0%. Never while the
-  // limits cannot be read.
-  emptyTrack: boolean;
-  // Words in the meter's place: `none on Ultra` for a plan with no 5-hour
+  // Words in the percent's place: `none on Ultra` for a plan with no 5-hour
   // limit (ADR-0142 §2).
   note: string | null;
-  tone: "bad" | "warn" | null;
+  // A figure in the percent's place: the `Credits` line's balance, `1,250`
+  // (ADR-0168 §5).
+  valueText?: string;
 };
 
 export type PopoutViewState =
@@ -141,9 +183,9 @@ export type PopoutViewState =
       kind: "dash";
       head: PopoutHead;
       // The 5-hour row, then weekly unless the Organization has no weekly
-      // limit, then the Model-scoped one under its opt-in. The shell sizes
-      // the window by the same rows (/api/readout's `popoutLimitRows` and
-      // `hasModelWindow`).
+      // limit, then the Model-scoped one under its opt-in, less the head's
+      // window. The shell sizes the window by the same rows (/api/readout's
+      // `popoutLimitRows` and `hasModelWindow`).
       rows: PopoutLimitRow[];
       // The Today row's name: "Today", or "Today · all" under All
       // organizations, where its money is the day over every tracked
@@ -192,9 +234,9 @@ export type PopoutViewInput = {
   todayCost: number;
   todayTokens: number;
   now: number;
-  // The head Organization's label while more than one Organization is
-  // tracked, else null (`popoutQuotaTag` below).
-  quotaTag: string | null;
+  // The head Organization's label, which names the head whether or not more
+  // than one Organization is tracked; null while the roster has not answered.
+  organizationName: string | null;
   // The scope is All organizations: the Today row spans every tracked one.
   allOrganizations: boolean;
 };
@@ -215,48 +257,52 @@ function ladder(
   return null;
 }
 
-// The head over the Memberships the Popout reads (ADR-0142 §2): the most
-// used window of the most used Readable membership, as the Readout picks it;
-// an idle head while some Readable membership holds none in flight; the
-// inset while none is Readable.
+// The Membership the head describes (ADR-0142 §2): the most used Readable
+// membership with a window in flight, as the Readout picks it; else a
+// Readable one with none in flight, the idle head; else none, the inset. One
+// with windows, all idle, comes before one with no limits at all, whose `no
+// limits` the ranked rows would otherwise lose to the head.
+function headMembership<T extends RankableMembership>(
+  memberships: readonly T[],
+  now: number,
+): { live: boolean; membership: T } | null {
+  const [top] = liveReadable(memberships, now);
+  if (top !== undefined) return { live: true, membership: top };
+  const isReadable = (m: T): boolean =>
+    membershipReadability(m.connection, m.limits) === "readable";
+  const idle =
+    memberships.find((m) => isReadable(m) && m.limits === "windows") ??
+    memberships.find(isReadable);
+  return idle === undefined ? null : { live: false, membership: idle };
+}
+
+// The head over the Memberships the Popout reads: the most used window of
+// `headMembership`'s, as a figure; the idle head; or the inset.
 function headOf<T extends RankableMembership>(
   memberships: readonly T[],
   now: number,
-  nameOf: (m: T) => MembershipName | null,
-  noFiveHour: (m: T) => string | null,
+  nameOf: (m: T) => MembershipName,
   titleOf: (m: T) => string | undefined = () => undefined,
 ): PopoutHead {
-  const [top] = liveReadable(memberships, now);
-  if (top === undefined) {
-    const readable = memberships.find(
-      (m) => membershipReadability(m.connection, m.limits) === "readable",
-    );
-    return readable === undefined
-      ? { kind: "none" }
-      : { kind: "idle", name: nameOf(readable), title: titleOf(readable) };
-  }
+  const picked = headMembership(memberships, now);
+  if (picked === null) return { kind: "none" };
+  const { membership: top } = picked;
+  if (!picked.live) return { kind: "idle", name: nameOf(top), title: titleOf(top), key: top.key };
   const window = mostUsedWindow(top.reading, now)!;
   const reading = top.reading?.[window.kind];
   const model = window.kind === "weeklyModel" ? (top.reading?.weeklyModel?.model ?? null) : null;
   const pct = Math.round(window.utilizationPct);
-  const name = nameOf(top);
-  const words = limitWindowWords(window.kind, model);
   const reset = reading == null ? null : `resets in ${resetIn(Date.parse(reading.resetAt) - now)}`;
   return {
-    kind: "ring",
-    ringFrac: Math.min(1, Math.max(0, window.utilizationPct / 100)),
-    centerLabel: `${pct}%`,
-    valueText: `${pct}% used`,
-    name,
+    kind: "figure",
+    name: nameOf(top),
     title: titleOf(top),
-    window: words,
-    // A model window leads the meta by its model alone (`Fable · resets in
-    // 23h 55m`): `weekly · Fable` beside a countdown overruns the 236px
-    // Popout's head.
-    metaText: [name === null ? null : (model ?? words), reset]
-      .filter((x) => x !== null)
-      .join(" · "),
-    note: noFiveHour(top),
+    key: top.key,
+    window: window.kind,
+    pct,
+    valueText: `${pct}%`,
+    metaText: [rowLabel(window.kind, model), reset].filter((x) => x !== null).join(", "),
+    tone: usageTone(window.utilizationPct),
   };
 }
 
@@ -268,7 +314,7 @@ function todayRow(input: Pick<PopoutViewInput, "todayCost" | "todayTokens" | "al
   return {
     todayLabel: input.allOrganizations ? "Today · all" : "Today",
     todayText: `$${input.todayCost.toFixed(2)}`,
-    todayTokensText: `${abbreviate(input.todayTokens)} tok`,
+    todayTokensText: `${abbreviate(input.todayTokens)} tokens`,
   };
 }
 
@@ -286,26 +332,20 @@ export function popoutView(input: PopoutViewInput): PopoutViewState {
   const { now, windowStates } = input;
   const membership: RankableMembership = {
     key: "head",
-    label: input.quotaTag ?? "",
+    label: input.organizationName ?? "",
     connection: input.usageConnection,
     limits: input.limits,
     reading: input.reading,
   };
   const readable = membershipReadability(input.usageConnection, input.limits) === "readable";
   const noFiveHour = windowStates?.fiveHour === "absent";
-  const name: MembershipName | null =
-    input.quotaTag === null ? null : { organization: input.quotaTag, account: null };
-  const head = headOf(
-    [membership],
-    now,
-    () => name,
-    () => (noFiveHour ? noFiveHourLimitMeta(input.plan) : null),
-  );
+  const name: MembershipName = { organization: input.organizationName ?? "Claude", account: null };
+  const head = headOf([membership], now, () => name);
 
   // A row per window the plan reports (`membershipWindows`): no weekly row
   // where the Organization has no weekly limit, and the 5-hour row's note
   // where it has no 5-hour one. A reading that cannot be read draws every
-  // window "—", with no empty track (ADR-0030).
+  // window "—" (ADR-0030).
   const windows = membershipWindows(
     readable ? input.reading : null,
     "head",
@@ -318,9 +358,7 @@ export function popoutView(input: PopoutViewInput): PopoutViewState {
       kind: w.kind,
       label: rowLabel(w.kind, w.model),
       pct,
-      emptyTrack: readable && pct === null,
       note: null,
-      tone: usageTone(pct),
     };
   });
   // The model row can be missing from an unreadable reading: it is held, as
@@ -331,9 +369,7 @@ export function popoutView(input: PopoutViewInput): PopoutViewState {
       kind: "weeklyModel",
       label: rowLabel("weeklyModel", model.model),
       pct: null,
-      emptyTrack: false,
       note: null,
-      tone: null,
     });
   }
   if (noFiveHour) {
@@ -341,12 +377,16 @@ export function popoutView(input: PopoutViewInput): PopoutViewState {
       kind: "fiveHour",
       label: "5-hour limit",
       pct: null,
-      emptyTrack: false,
       note: noFiveHourLimitWords(input.plan),
-      tone: null,
     });
   }
-  return { kind: "dash", head, rows, ...todayRow(input) };
+  // The head's window is never repeated beneath it (ADR-0163 §1).
+  const headWindow = popoutHeadWindow(
+    windowStates,
+    head.kind === "figure" ? liveKindOf(head.window) : null,
+  );
+  const shown = rows.filter((r) => r.kind !== headWindow);
+  return { kind: "dash", head, rows: shown, ...todayRow(input) };
 }
 
 // The popout's report window, as its hook (`use-popout-data.ts`) and the
@@ -452,20 +492,19 @@ export function popoutReadings(
   };
 }
 
-// The head eyebrow's tag: the head Organization's label, under every scope,
-// while more than one Organization is tracked. The popout has no scope chip,
-// so the eyebrow is the one place that says whose limit this is. The label is the
-// collision-suffixed one over the whole roster, with the shared fallback for a
-// uuid the roster lacks. The roster is /api/organizations' `organizations`;
-// one not yet loaded, or failed, tags nothing: flashing `Organization <first
-// 8>` before the real label would be worse than an untagged eyebrow for a
-// moment. Pure; shared with the Headless client's `live`.
-export function popoutQuotaTag(
-  multi: boolean,
+// The one-Membership Popout's name: the head Organization's label, under
+// every scope and however many Organizations are tracked (ADR-0163 §1). The
+// Popout has no scope chip, so its head is the one place that says whose
+// limit this is. The label is the collision-suffixed one over the whole
+// roster, with the shared fallback for a uuid the roster lacks. The roster is
+// /api/organizations' `organizations`; one not yet loaded, or failed, names
+// nothing, and the head reads `Claude`: flashing `Organization <first 8>`
+// before the real label would be worse.
+export function popoutOrganizationName(
   quotaOrganization: string | undefined,
   roster: ReadonlyArray<Pick<OrganizationEntry, "uuid" | "label">> | undefined,
 ): string | null {
-  if (!multi || quotaOrganization === undefined || roster === undefined) return null;
+  if (quotaOrganization === undefined || roster === undefined) return null;
   return organizationLabel(organizationLabelMap(roster), quotaOrganization);
 }
 
@@ -485,19 +524,59 @@ export function headOrganizationStatus(
 //
 // The Popout over the Scope's multi-Membership set (`scopeMembershipSet`, two
 // or more Memberships): #610's "head + ranked" (ADR-0136 §6's Popout
-// paragraph, #622 item 6). A head, then the four most used Memberships a row
-// each, then one `+N more` row past four, then Today. The shell sizes the
-// window by the same count (`rankedPopoutLimitRows`). A one-Membership Scope
-// never comes here: `popoutView` draws it, unchanged.
+// paragraph, #622 item 6), as ADR-0163 §1 rebuilt it. A head, then the next
+// three most used Memberships a row each, leaving out the one the head
+// names, then one `N more` row for the rest, then Today: four Memberships are
+// named in all, the first of them in the head. The shell sizes the window by
+// the same count (`rankedPopoutLines`). A one-Membership Scope never comes
+// here: `popoutView` draws it.
+
+// The Memberships the ranked rows name, past the head's.
+export const RANKED_POPOUT_ROWS = 3;
+
+// The Memberships the ranked Popout's rows and `N more` take, most used
+// first, past the one its head names. Shared by the view and the sidecar's
+// row count, so the window the shell sizes is the one the Popout draws.
+function rankedRest<T extends RankableMembership>(
+  memberships: readonly T[],
+  now: number,
+): { rows: T[]; rest: T[] } {
+  const named = headMembership(memberships, now)?.membership.key ?? null;
+  const ranked = rankMemberships(memberships, now).filter((m) => m.key !== named);
+  return { rows: ranked.slice(0, RANKED_POPOUT_ROWS), rest: ranked.slice(RANKED_POPOUT_ROWS) };
+}
+
+// The ranked Popout's lines under its head: a row per Membership it names
+// there, and the `N more` row while any are left. The sidecar sends it as
+// `/api/readout`'s `popoutLimitRows`, which the shell sizes the window by.
+export function rankedPopoutLines(memberships: readonly RankableMembership[], now: number): number {
+  const { rows, rest } = rankedRest(memberships, now);
+  return rows.length + (rest.length > 0 ? 1 : 0);
+}
 
 // A row's state: `membershipLimitState`'s, with a Readable membership that
 // holds no live window split out as `idle` ("—" on an empty bar, #610: an
 // idle 5-hour window is no reading).
-export type RankedPopoutRowState = MembershipLimitState | "idle";
+//
+// A ChatGPT Membership's row (#801, ADR-0168 §7, board 10) adds two:
+// `credits-only` (a balance and no window) and `no-reading` (none yet). An
+// Unreadable one is `unreadable`, and one whose windows all reset with no
+// reading since is `idle`, an em dash.
+export type RankedPopoutRowState = MembershipLimitState | "idle" | "credits-only" | "no-reading";
+
+// What a row with no percent says, in each state that says something.
+export const RANKED_ROW_WORDS: Record<
+  Exclude<RankedPopoutRowState, "readable" | "idle">,
+  string
+> = {
+  ...LIMIT_STATE_WORDS,
+  "credits-only": "credits only",
+  "no-reading": CHATGPT_NO_READING,
+};
 
 export type RankedPopoutRow = {
   key: string;
-  // The Popout is 236px wide: the Organization's label, with the Account's
+  // The Popout is 248px wide: the Organization's label, with the Account's
   // only where another Membership of the set shares that Organization label
   // (the #610 prototype's `shortName`), briefer then (`popoutNames`, #746).
   name: MembershipName;
@@ -508,20 +587,24 @@ export type RankedPopoutRow = {
   // one's last known (drawn greyed). Null for every other state, and for a
   // stale reading whose windows have all reset.
   pct: number | null;
-  // `wk` while that window is not the 5-hour one (#610, `windowTag`).
-  windowTag: "wk" | null;
-  // The meter's tone (`usageTone`), a Readable reading's only: a stale
-  // percent is never coloured as a live one.
+  // `wk` while that window is not the 5-hour one (#610, `windowTag`), and
+  // `credit` for a ChatGPT Credit limit (ADR-0168 §7, `trayWindowTag`).
+  windowTag: "wk" | "credit" | null;
+  // Its tone (`usageTone`), a Readable reading's only, which `N more`
+  // counts hot by: a stale percent is never a live one. No row draws a
+  // meter (ADR-0163 §1).
   tone: "bad" | "warn" | null;
+  // Its Provider, whose mark leads the row while the Popout shows both
+  // Providers' Memberships (ADR-0168 §6, §7); absent otherwise.
+  provider?: Provider;
 };
 
 export type RankedPopoutMore = {
-  // "+3 more": the set's Memberships past the four rows.
+  // "3 more, none above 29%": the set's Memberships past the head and the
+  // three rows, then "2 at 90% or more" while any of them is hot (Readable,
+  // at 90% or more), else "none above 41%" over the highest percent any of
+  // them shows, else nothing past the count when none shows one.
   text: string;
-  // "2 at 90% or more" while any of them is hot (Readable, at 90% or more),
-  // else "none above 41%" over the highest percent any of them shows, else
-  // null when none shows one.
-  note: string | null;
   hot: boolean;
 };
 
@@ -529,8 +612,8 @@ export type RankedPopoutViewState =
   | Extract<PopoutViewState, { kind: "loading" | "down" | "no-data" }>
   | {
       kind: "ranked";
-      // The most used window over the set, its eyebrow naming the
-      // Membership (`PopoutHead`).
+      // The most used window over the set, named by its Membership
+      // (`PopoutHead`).
       head: PopoutHead;
       rows: RankedPopoutRow[];
       more: RankedPopoutMore | null;
@@ -552,10 +635,6 @@ export type RankedPopoutViewInput = Pick<
   | "allOrganizations"
 > & {
   memberships: readonly ScopeMembershipReading[];
-  // Each Organization's plan word off the roster, and its Window states
-  // (#384): the head's `Ultra: no 5-hour limit`.
-  plans: ReadonlyMap<string, string | null>;
-  windowState: WindowStateOf | undefined;
 };
 
 export function rankedPopoutView(input: RankedPopoutViewInput): RankedPopoutViewState {
@@ -565,29 +644,19 @@ export function rankedPopoutView(input: RankedPopoutViewInput): RankedPopoutView
   const { memberships, now } = input;
   const names = popoutNames(memberships);
   const nameOf = (m: ScopeMembershipReading): MembershipName => names.get(m.key)!;
-  const rows = rankMemberships(memberships, now).map((m) => rankedRow(m, nameOf(m), now));
-  const rest = rows.slice(RANKED_POPOUT_TOP);
-  const head = headOf(
-    memberships,
-    now,
-    nameOf,
-    (m) =>
-      input.windowState?.(m.organizationUuid, "fiveHour") === "absent"
-        ? noFiveHourLimitMeta(input.plans.get(m.organizationUuid) ?? null)
-        : null,
-    (m) => m.label,
-  );
+  const head = headOf(memberships, now, nameOf, (m) => m.label);
+  const { rows, rest } = rankedRest(memberships, now);
 
   return {
     kind: "ranked",
     head,
-    rows: rows.slice(0, RANKED_POPOUT_TOP),
-    more: rest.length === 0 ? null : moreOf(rest),
+    rows: rows.map((m) => rankedRow(m, nameOf(m), now)),
+    more: rest.length === 0 ? null : moreOf(rest.map((m) => rankedRow(m, nameOf(m), now))),
     ...todayRow(input),
   };
 }
 
-// The Popout's names, briefer than the set's for its 236px (#746). A
+// The Popout's names, briefer than the set's for its 248px (#746). A
 // Membership is named by its Organization's label alone, unless another
 // Membership of the set shares that label; then by the label's plan word or
 // rename without its collision suffix, and its Account's. The Account half
@@ -596,7 +665,8 @@ export function rankedPopoutView(input: RankedPopoutViewInput): RankedPopoutView
 // part where no other Account of the Organization reads that already, by its
 // own local part or its label: two members of one Team share a domain. Two
 // names that would still read alike are drawn whole (`readsAs`).
-function popoutNames(memberships: readonly ScopeMembershipReading[]): Map<string, MembershipName> {
+type PopoutNamed = Pick<ScopeMembershipReading, "key" | "organizationLabel" | "accountLabel">;
+function popoutNames(memberships: readonly PopoutNamed[]): Map<string, MembershipName> {
   const brief = new Map<string, MembershipName>(
     memberships.map((m) => {
       const sharers = memberships.filter(
@@ -606,7 +676,7 @@ function popoutNames(memberships: readonly ScopeMembershipReading[]): Map<string
         return [m.key, { organization: m.organizationLabel, account: null }];
       const local = emailLocalPart(m.accountLabel);
       const key = local === null ? null : readsAs(local);
-      const taken = (x: ScopeMembershipReading): boolean =>
+      const taken = (x: PopoutNamed): boolean =>
         [x.accountLabel, emailLocalPart(x.accountLabel)].some(
           (a) => a !== null && readsAs(a) === key,
         );
@@ -629,9 +699,10 @@ function popoutNames(memberships: readonly ScopeMembershipReading[]): Map<string
   );
 }
 
-// A name as the head's uppercase eyebrow reads it: canonically equal
-// characters alike (the Kelvin sign is a K), then capitals (`Straße` reads
-// STRASSE).
+// A name as a glance tells it apart: canonically equal characters alike (the
+// Kelvin sign is a K), and case ignored (`Straße` reads as STRASSE does), so
+// two names that differ only by case are drawn whole: a case-only difference
+// is too slight to tell two Memberships apart by.
 function readsAs(text: string): string {
   return text.normalize("NFC").toUpperCase();
 }
@@ -658,8 +729,8 @@ function rankedRow(m: ScopeMembershipReading, name: MembershipName, now: number)
   };
 }
 
-// The `+N more` row over the Memberships past the four: Live's board foot's
-// rule (`restOf`, `restPill`) at the Popout's width.
+// The `N more` row over the Memberships past the rows: Live's board foot's
+// rule (`restOf`, `restPill`) at the Popout's width, on one line.
 function moreOf(rest: readonly RankedPopoutRow[]): RankedPopoutMore {
   const hot = rest.filter((r) => r.tone === "bad").length;
   const read = rest.map((r) => r.pct).filter((p): p is number => p !== null);
@@ -669,5 +740,295 @@ function moreOf(rest: readonly RankedPopoutRow[]): RankedPopoutMore {
       : read.length > 0
         ? `none above ${Math.max(...read)}%`
         : null;
-  return { text: `+${rest.length} more`, note, hot: hot > 0 };
+  const count = `${rest.length} more`;
+  return { text: note === null ? count : `${count}, ${note}`, hot: hot > 0 };
+}
+
+// --- ChatGPT on the Popout (#801, ADR-0168 §7) --------------------------------
+//
+// While the Scope holds a ChatGPT Membership the Popout reads it beside
+// Claude's, by Map 6's rules (`./tray-membership.ts`). Two or more
+// Memberships, either Provider's, are the ranked Popout over both
+// (`trayRankedPopoutView`), each row and the head led by its Provider's mark
+// while both Providers show; a ChatGPT Membership alone is the
+// one-Membership Popout of its windows (`chatgptPopoutView`): `5-hour`,
+// `Astra weekly`, `Credit limit`, then its `Credits` line. Board 10's forms.
+// A Scope that holds none is drawn as before, by `popoutView` and
+// `rankedPopoutView`.
+
+// A tray window's kind as Claude's, or null for a ChatGPT Credit limit or
+// other window, which no Claude row stands for.
+export function liveKindOf(kind: TrayWindowKind): LiveWindowKind | null {
+  return kind === "credit" || kind === "named" ? null : kind;
+}
+
+// The head's window and reset: Claude's words (`Weekly limit`, `Fable
+// limit`), a ChatGPT window's by its name (`Credit limit`, `Astra weekly
+// limit`, `30-day limit`).
+function trayWindowMeta(w: TrayWindow, provider: Provider, now: number): string {
+  const label =
+    provider === ANTHROPIC_PROVIDER && liveKindOf(w.kind) !== null
+      ? rowLabel(liveKindOf(w.kind)!, w.model)
+      : w.kind === "credit"
+        ? chatgptTrayWindowName(w)
+        : `${chatgptTrayWindowName(w)} limit`;
+  return `${label}, resets in ${resetIn(w.resetAtMs - now)}`;
+}
+
+// Why a ChatGPT Membership has no figure to lead with (ADR-0168 §4's words):
+// none read yet, Unreadable, credits alone, or a window whose reset passed
+// with no reading since; else `Nothing used`, as an idle Claude window.
+export function chatgptIdleNote(m: ChatgptTrayMembership, now: number): string {
+  const { reading, readability } = m.status;
+  if (reading === null) return "No reading yet";
+  if (readability === "unreadable") return "Not readable now";
+  if (reading.windows.length === 0 && reading.creditLimit === undefined) {
+    return reading.credits === undefined ? "Nothing used" : "Credits only";
+  }
+  const unread = chatgptTrayWindows(m, now).find(
+    (w) => w.pct === null && w.readAt !== null && Date.parse(w.readAt) < w.resetAtMs,
+  );
+  if (unread !== undefined) {
+    const ago = formatRelativeTime(new Date(unread.resetAtMs).toISOString(), now);
+    return `${chatgptTrayWindowName(unread)} reset ${ago}, no reading since`;
+  }
+  return "Nothing used";
+}
+
+// The Membership a tray head describes: the most used driving one; else an
+// idle one, Claude's by `headMembership`'s rule, then a ChatGPT one that is
+// not Unreadable and holds a reading; else none.
+function trayHeadMembership<T extends TrayMembership>(
+  memberships: readonly T[],
+  now: number,
+): { live: boolean; membership: T } | null {
+  const [top] = trayLiveDrivers(memberships, now);
+  if (top !== undefined) return { live: true, membership: top };
+  const claudeReadable = (m: T): boolean =>
+    m.provider === ANTHROPIC_PROVIDER &&
+    membershipReadability(m.connection, m.limits) === "readable";
+  const idle =
+    memberships.find(
+      (m) => claudeReadable(m) && m.provider === ANTHROPIC_PROVIDER && m.limits === "windows",
+    ) ??
+    memberships.find(claudeReadable) ??
+    memberships.find(
+      (m) =>
+        m.provider === OPENAI_PROVIDER &&
+        m.status.readability !== "unreadable" &&
+        m.status.reading !== null,
+    );
+  return idle === undefined ? null : { live: false, membership: idle };
+}
+
+// Whether a set of tray Memberships shows both Providers: each row and the
+// head then lead with their mark.
+function providersShown(memberships: readonly TrayMembership[]): boolean {
+  return new Set(memberships.map((m) => m.provider)).size > 1;
+}
+
+function trayHeadOf(
+  memberships: readonly TrayMembership[],
+  now: number,
+  nameOf: (m: TrayMembership) => MembershipName,
+  titleOf: (m: TrayMembership) => string | undefined,
+  marked: boolean,
+): PopoutHead {
+  const picked = trayHeadMembership(memberships, now);
+  if (picked === null) return { kind: "none" };
+  const { membership: top } = picked;
+  const mark = marked ? { provider: top.provider } : {};
+  if (!picked.live) {
+    return {
+      kind: "idle",
+      name: nameOf(top),
+      title: titleOf(top),
+      key: top.key,
+      ...(top.provider === OPENAI_PROVIDER ? { note: chatgptIdleNote(top, now) } : {}),
+      ...mark,
+    };
+  }
+  const window = trayTopWindow(top, now)!;
+  const pct = Math.round(window.pct!);
+  return {
+    kind: "figure",
+    name: nameOf(top),
+    title: titleOf(top),
+    key: top.key,
+    window: window.kind,
+    pct,
+    valueText: `${pct}%`,
+    metaText: trayWindowMeta(window, top.provider, now),
+    tone: usageTone(window.pct),
+    ...mark,
+  };
+}
+
+// The Memberships the ranked rows and `N more` take past the head's.
+function trayRankedRest<T extends TrayMembership>(
+  memberships: readonly T[],
+  now: number,
+): { rows: T[]; rest: T[] } {
+  const named = trayHeadMembership(memberships, now)?.membership.key ?? null;
+  const ranked = rankTray(memberships, now).filter((m) => m.key !== named);
+  return { rows: ranked.slice(0, RANKED_POPOUT_ROWS), rest: ranked.slice(RANKED_POPOUT_ROWS) };
+}
+
+// The ranked Popout's lines over both Providers, as `rankedPopoutLines`
+// counts Claude's: the shell sizes the window by it (`/api/readout`'s
+// `popoutLimitRows`).
+export function trayRankedPopoutLines(memberships: readonly TrayMembership[], now: number): number {
+  const { rows, rest } = trayRankedRest(memberships, now);
+  return rows.length + (rest.length > 0 ? 1 : 0);
+}
+
+// A ChatGPT Membership's ranked row (board 10): its most used live window's
+// percent and tag while it drives; else `no reading yet`, `not readable now`,
+// `credits only` or, every window reset with no reading since, an em dash.
+function chatgptRankedRow(
+  m: ChatgptTrayMembership,
+  name: MembershipName,
+  now: number,
+): RankedPopoutRow {
+  const { reading, readability } = m.status;
+  const window = trayTopWindow(m, now);
+  const state: RankedPopoutRowState =
+    reading === null
+      ? "no-reading"
+      : readability === "unreadable"
+        ? "unreadable"
+        : window !== null
+          ? "readable"
+          : reading.windows.length === 0 && reading.creditLimit === undefined
+            ? reading.credits !== undefined
+              ? "credits-only"
+              : "no-limits"
+            : "idle";
+  const shown = state === "readable" ? window : null;
+  return {
+    key: m.key,
+    name,
+    label: m.label,
+    state,
+    pct: shown === null ? null : Math.round(shown.pct!),
+    windowTag: shown === null ? null : trayWindowTag(shown.kind),
+    tone: shown === null ? null : usageTone(shown.pct),
+  };
+}
+
+export type TrayRankedPopoutViewInput = Omit<RankedPopoutViewInput, "memberships"> & {
+  memberships: readonly TrayMembership[];
+};
+
+// The ranked Popout over both Providers' Memberships: `rankedPopoutView`'s
+// head, rows and `N more` by the one most used order, each named within its
+// own Provider (`popoutNames`), its mark telling the two apart.
+export function trayRankedPopoutView(input: TrayRankedPopoutViewInput): RankedPopoutViewState {
+  const settled = ladder(input);
+  if (settled !== null) return settled;
+
+  const { memberships, now } = input;
+  const names = new Map<string, MembershipName>([
+    ...popoutNames(memberships.filter((m) => m.provider === ANTHROPIC_PROVIDER)),
+    ...popoutNames(memberships.filter((m) => m.provider === OPENAI_PROVIDER)),
+  ]);
+  const nameOf = (m: TrayMembership): MembershipName => names.get(m.key)!;
+  const marked = providersShown(memberships);
+  const mark = (m: TrayMembership): { provider?: Provider } =>
+    marked ? { provider: m.provider } : {};
+  const head = trayHeadOf(memberships, now, nameOf, (m) => m.label, marked);
+  const { rows, rest } = trayRankedRest(memberships, now);
+  const row = (m: TrayMembership): RankedPopoutRow => ({
+    ...(m.provider === ANTHROPIC_PROVIDER
+      ? rankedRow(m, nameOf(m), now)
+      : chatgptRankedRow(m, nameOf(m), now)),
+    ...mark(m),
+  });
+  return {
+    kind: "ranked",
+    head,
+    rows: rows.map(row),
+    more: rest.length === 0 ? null : moreOf(rest.map(row)),
+    ...todayRow(input),
+  };
+}
+
+// The one-Membership ChatGPT Popout's rows (board 10): every window and the
+// Credit limit, the head's left out (ADR-0163 §1), then the `Credits` line
+// while a balance shows. An Unreadable Membership's draw `—`, as an
+// unreadable Claude reading's do.
+export function chatgptPopoutRows(m: ChatgptTrayMembership, now: number): PopoutLimitRow[] {
+  const head = trayDrives(m, now) ? trayTopWindow(m, now)!.key : null;
+  const readable = m.status.readability !== "unreadable";
+  const rows: PopoutLimitRow[] = chatgptTrayWindows(m, now)
+    .filter((w) => w.key !== head)
+    .map((w) => ({
+      kind: w.kind,
+      key: w.key,
+      label: chatgptTrayWindowName(w),
+      pct: readable && w.pct !== null ? Math.round(w.pct) : null,
+      note: null,
+    }));
+  const credits = m.status.reading?.credits;
+  if (credits !== undefined) {
+    rows.push({
+      kind: "credits",
+      key: "credits",
+      label: "Credits",
+      pct: null,
+      note: null,
+      valueText: chatgptCreditsFigure(credits),
+    });
+  }
+  return rows;
+}
+
+export type ChatgptPopoutViewInput = Omit<RankedPopoutViewInput, "memberships"> & {
+  membership: ChatgptTrayMembership;
+};
+
+// The Popout of one ChatGPT Membership: its most used window as the head,
+// else an em dash over why (`chatgptIdleNote`: `Credits only` on a
+// credits-only install), then its other windows and its Credits line, then
+// Today. Named by its workspace, as Claude's one-Membership head is by its
+// Organization.
+export function chatgptPopoutView(input: ChatgptPopoutViewInput): PopoutViewState {
+  const settled = ladder(input);
+  if (settled !== null) return settled;
+  const { membership: m, now } = input;
+  const name: MembershipName = { organization: m.organizationLabel, account: null };
+  const picked = trayHeadOf(
+    [m],
+    now,
+    () => name,
+    () => undefined,
+    false,
+  );
+  // Never the `Connect an account` inset, Claude's: a ChatGPT Membership has
+  // no key to connect, so its head always names it and says why.
+  const head: PopoutHead =
+    picked.kind === "none"
+      ? { kind: "idle", name, key: m.key, note: chatgptIdleNote(m, now) }
+      : picked;
+  return { kind: "dash", head, rows: chatgptPopoutRows(m, now), ...todayRow(input) };
+}
+
+// What the first-launch inset waits for, by the Providers tracked: Claude
+// Code's first session, Codex's, or either's.
+export function popoutNoDataWords(providers: readonly Provider[]): string {
+  const claude = providers.includes(ANTHROPIC_PROVIDER);
+  const codex = providers.includes(OPENAI_PROVIDER);
+  const tool = claude && codex ? "Claude Code or Codex" : codex ? "Codex" : "Claude Code";
+  return `No usage yet — MaxPrice is waiting for your first ${tool} session.`;
+}
+
+// The Popout's lines under its head over a tray set (`trayMemberships`): a
+// ChatGPT Membership alone is the Popout of its windows, two or more the
+// ranked Popout. The sidecar sends it as `/api/readout`'s `popoutLimitRows`.
+export function trayPopoutLines(memberships: readonly TrayMembership[], now: number): number {
+  const [only] = memberships;
+  if (memberships.length === 1 && only !== undefined && only.provider === OPENAI_PROVIDER) {
+    return chatgptPopoutRows(only, now).length;
+  }
+  return trayRankedPopoutLines(memberships, now);
 }

@@ -164,7 +164,8 @@ export async function createWatcher(opts: CreateWatcherOptions): Promise<Watcher
   // does not depend on flush serialization — the tail-reader's `inFlight` map
   // keeps offset reads atomic so no event is lost or double-counted, and the
   // store dedups — only the relative ordering of two `onEvent` signals for the
-  // same path is unguaranteed (a cosmetic refresh-pill staleness at worst).
+  // same path is unguaranteed (a moment's staleness in Connections' "Updated …"
+  // line at worst).
   async function flush(path: string): Promise<void> {
     // A subagent transcript carries no Attribution evidence of its own: its
     // Login record is a copy of the parent's raw value at spawn, so its rows

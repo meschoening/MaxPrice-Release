@@ -1,5 +1,6 @@
 import {
   computeCostBreakdownInto,
+  pricedAsOf,
   emptyCostBreakdown,
   type CostMode,
   type SessionSummaryFrame,
@@ -60,7 +61,7 @@ export function aggregateSessionEvents(
 
   for (const event of byTimestamp(events)) {
     if (!isParseableTimestamp(event.timestamp)) continue;
-    computeCostBreakdownInto(cost, event.model, event, mode, event.costUSD);
+    computeCostBreakdownInto(cost, event.model, event, mode, event.costUSD, pricedAsOf(event));
     foldModelUsage(rollup, event, cost);
     frameEvents.push(event);
     eventCosts.push(cost.total);

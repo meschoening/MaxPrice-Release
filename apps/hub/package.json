@@ -1,6 +1,6 @@
 {
   "name": "@maxprice/hub",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -17,7 +17,9 @@
     "./sample-stamps": "./src/sample-stamps.ts",
     "./gateway-drainer": "./src/gateway-drainer.ts",
     "./gateway-records": "./src/gateway-records.ts",
-    "./gateway-registry": "./src/gateway-registry.ts"
+    "./gateway-registry": "./src/gateway-registry.ts",
+    "./clients": "./src/clients.ts",
+    "./chatgpt-reports": "./src/chatgpt-reports.ts"
   },
   "imports": {
     "#page-manifest": {

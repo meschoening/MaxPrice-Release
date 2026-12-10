@@ -8,7 +8,7 @@ import {
 } from "@maxprice/shared";
 import type { ChartStyle, Span } from "@/state/filters";
 
-// ADR-0018: the line chart styles (`cumulative` / `trend`) draw a fine 15-min
+// ADR-0018: the line chart style (`cumulative`) draws a fine 15-min
 // bucket on every span, so they always read from the `/api/intraday` data
 // source — even for `week` / `30d` — at the size `lineBucketMsFor` picks (the
 // 15-min floor, or the adaptive `today` size; ADR-0022). Bars are unchanged:

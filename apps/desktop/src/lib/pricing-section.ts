@@ -20,9 +20,6 @@ import { PricingRefreshTimeoutError } from "./pricing-refresh";
 // The button is ALWAYS available: a newly announced model needs its prices
 // before the ~24h tick would fetch them, which is half the reason it exists.
 
-export const PRICING_SECTION_DESCRIPTION =
-  "Model prices come from LiteLLM; the built-in snapshot is the fallback when it can’t be reached.";
-
 /** Why a refresh failed, as far as the line needs to distinguish. */
 export type PricingSectionFailure =
   // The sidecar never answered inside the ceiling.

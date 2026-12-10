@@ -1296,10 +1296,13 @@ fn toggle_popout(app: &AppHandle, rect: &tauri::Rect) {
     // popout's previous monitor. The macOS adapter owns the coordinate units.
     #[cfg(target_os = "macos")]
     let anchor = macos_popout::capture(rect);
+    // Size by a fresh readout: the rows under the head follow the limits'
+    // state, which a minute-old poll may not (`refresh_popout_sizing`).
+    ambient::refresh_popout_sizing(app);
     let (model_row, update_pending, limit_rows) = {
         let ambient = app.state::<ambient::AmbientState>();
         let model_window = *ambient.model_window.lock();
-        // The popout's limit rows; the base's two before any readout.
+        // The popout's lines under its head; the base's one before any readout.
         let limit_rows = ambient
             .popout_limit_rows
             .lock()

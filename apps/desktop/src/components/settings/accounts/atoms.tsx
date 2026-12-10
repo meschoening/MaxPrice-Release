@@ -1,14 +1,17 @@
 import { useId, useRef, useState } from "react";
 import { HOME_BADGE, type AccountCardView, type Tone } from "@/lib/accounts-view";
+import { copyText } from "@/lib/clipboard";
 import { refusalSentence, renameSubmission } from "@/lib/tracking-confirm";
 import { cn } from "@/lib/utils";
 
 // Settings › Accounts' small parts (#621, #639): the Track switch, the avatar,
-// the Home badge, a connection state and the in-place label editor.
+// the Home badge, a connection state, the in-place label editor and a
+// signed-out Codex's fix line.
 
 // A Track switch: the glass `.toggle` with no visible label, named for what it
-// tracks. One that cannot act stays rendered, dimmed, with its reason as its
-// title (the Home membership's lock, or no Home yet).
+// tracks. One that cannot act stays rendered with its reason as its title
+// (the Home membership's lock, or no Home yet), dimmed while off; a locked one
+// that is on reads as on (#872).
 export function TrackSwitch({
   on,
   canToggle,
@@ -39,7 +42,7 @@ export function TrackSwitch({
   );
 }
 
-// The Account menu's avatar recipe at card scale: the mark's letter, or a
+// The Account menu's avatar recipe at row scale: the mark's letter, or a
 // Pending account's dashed "@".
 export function AccountAvatar({
   avatar,
@@ -197,6 +200,53 @@ export function LabelField({
           {error}
         </span>
       ) : null}
+    </span>
+  );
+}
+
+// A signed-out Codex's fix, one line under its Account and always in view
+// (ADR-0168 §2): what happened and what to run, with the command to copy. No
+// button opens a flow: MaxPrice never signs in to ChatGPT.
+export function ChatgptFixLine({
+  fix,
+}: {
+  fix: NonNullable<AccountCardView["fix"]>;
+}): React.ReactElement {
+  return (
+    <p className="acct-note acct-fix" role="status">
+      <span>
+        {fix.before}
+        <code>{fix.command}</code>
+        {fix.after}
+      </span>
+      <CopyCommand command={fix.command} copy={fix.copy} copied={fix.copied} />
+    </p>
+  );
+}
+
+// The command and its Copy button, which reads Copied once the clipboard took
+// it.
+export function CopyCommand({
+  command,
+  copy,
+  copied,
+}: {
+  command: string;
+  copy: string;
+  copied: string;
+}): React.ReactElement {
+  const [done, setDone] = useState(false);
+  return (
+    <span className="acct-cmd">
+      <code>{command}</code>
+      <button
+        type="button"
+        className="chip"
+        aria-label={`Copy ${command}`}
+        onClick={() => void copyText(command).then(setDone)}
+      >
+        {done ? copied : copy}
+      </button>
     </span>
   );
 }

@@ -1,20 +1,38 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { accessDot, accessLabel, isValidHubPassword } from "@maxprice/shared";
-import { useHubStatus } from "@/state/use-hub-status";
+import { Row } from "@/components/Rows";
+import { DaemonCard } from "@/components/state-lines";
+import { useConsoleIntent } from "@/state/use-console-intent";
+import { cardLook, useHubDaemon } from "@/state/use-hub-daemon";
+import { useHubUrl } from "@/state/use-hub-url";
 import { hubFetch, hubStatusQueryKey } from "@/lib/hub-api";
 import { dotVariant } from "@/lib/dot-variant";
 import { showToast } from "@/lib/toast";
+import { formatListening } from "@/lib/presentation";
 
-// Hub password card (ADR-0037): set / replace / clear the optional password
-// gating fleet clients. The console itself authenticates with the per-launch
+// The Access card (ADR-0037): the address machines join the Hub at, and the
+// optional password gating them, set / replaced / cleared here. The address
+// is the header's too from about 560px wide (ADR-0163 §3); here it shows at
+// every width, the 420-wide window's included. Needs attention's Set
+// password… opens this card's field. The console itself authenticates with the per-launch
 // operator secret, so it keeps working whatever the password state — including
-// recovering from a forgotten password. Write-only: never echoed back.
+// recovering from a forgotten password. Write-only: never echoed back. Until
+// the daemon answers the card claims nothing, no-password warning included,
+// and while it is not responding its rows grey (#873). Its one hint line;
+// what a missing password allows is the User guide's Access section.
 
 export function AccessCard(): React.ReactElement {
-  const { data: status } = useHubStatus();
+  const { daemon, status } = useHubDaemon();
+  const look = cardLook(daemon, status);
+  const { data: hubUrl } = useHubUrl();
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
+  const ref = useConsoleIntent<HTMLElement>((intent) => {
+    if (intent.kind !== "password") return false;
+    setEditing(true);
+    return true;
+  });
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,9 +63,9 @@ export function AccessCard(): React.ReactElement {
   const trimmed = password.trim();
 
   return (
-    <section className="panel card" aria-label="Access">
+    <DaemonCard look={look} daemon={daemon} title="Access" ref={ref}>
       <div className="card-head">
-        <span className="eyebrow">Access</span>
+        <h2 className="ctitle">Access</h2>
         <span className="status">
           {/* Vocabulary lives in @maxprice/shared's hub-rows.ts (ADR-0050):
               the popout's Access row consumes the same source, so the words
@@ -55,6 +73,13 @@ export function AccessCard(): React.ReactElement {
           <span aria-hidden className={`dot ${dotVariant(accessDot(isProtected))}`} />
           {accessLabel(isProtected)}
         </span>
+      </div>
+      <div className="krows">
+        <Row
+          label="Address"
+          value={formatListening(status?.bindHosts, hubUrl)}
+          title="The client-facing tailnet address — what other machines type into Settings"
+        />
       </div>
 
       {editing ? (
@@ -116,16 +141,7 @@ export function AccessCard(): React.ReactElement {
       )}
 
       {error !== null ? <p className="err">{error}</p> : null}
-      {!isProtected ? (
-        <p className="hint">
-          Without a password, any device on your tailnet can read usage data and change hub settings
-          (the claude.ai key and this password). Set one to restrict writes.
-        </p>
-      ) : null}
-      <p className="hint">
-        Clients enter this password in the app&rsquo;s Settings. Leave it unset to allow any machine
-        on your tailnet. This console always has access, password or not.
-      </p>
-    </section>
+      <p className="hint">Clients join with it. This console always has access.</p>
+    </DaemonCard>
   );
 }

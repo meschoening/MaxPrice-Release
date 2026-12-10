@@ -4,7 +4,9 @@ import {
   emailHash,
   legacyReplacedBy,
   type HubAccount,
+  type HubOpenaiAccount,
   type HubStatus,
+  type HubStatusAccount,
 } from "@maxprice/shared";
 import {
   LEGACY_KEY,
@@ -101,6 +103,9 @@ export type HubKeysOptions = {
   // The Accounts the published Homes and the Label directory name
   // (`fleetAccountNames`), or none.
   named?: () => ReadonlyMap<string, ReadonlySet<string>>;
+  // The status's ChatGPT Accounts (chatgpt-reports.ts, ADR-0155 §9, #831),
+  // listed after the keys' own, or none.
+  openai?: () => HubOpenaiAccount[];
   now?: () => number;
   // The least time between two move attempts after reads (the poller's
   // interval).
@@ -151,7 +156,10 @@ export function createHubKeys(opts: HubKeysOptions): HubKeys {
     return opts.pollSet.setKeys(held, relist);
   }
 
-  function accountsNow(): HubAccount[] {
+  function accountsNow(): HubStatusAccount[] {
+    return [...claudeAccountsNow(), ...(opts.openai?.() ?? [])];
+  }
+  function claudeAccountsNow(): HubAccount[] {
     return hubAccounts({
       keys,
       connection: (account) =>

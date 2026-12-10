@@ -1,4 +1,6 @@
-import { isPendingAccountKey } from "./accounts";
+import { isOpenaiPendingAccountKey, isPendingAccountKey } from "./accounts";
+import { ANTHROPIC_PROVIDER, type Provider } from "./provider";
+import { trackedAccountListFor } from "./organization-tracking";
 import { homeMembershipOf, type Settings } from "./settings";
 
 // Choosing the Home membership (ADR-0136 §5; #621's Home select, #639): the
@@ -30,15 +32,33 @@ import { homeMembershipOf, type Settings } from "./settings";
 // machine, and a Home membership is published (ADR-0136 §4's note), so its
 // Account must be an account uuid. Built inside the settings write chain, like
 // `trackPatch`.
+//
+// `provider` (#827): whose Home membership it moves, Anthropic's by default.
+// ChatGPT's moves the same way within the same lists, which hold both
+// Providers' ids, and leaves Claude's Home as it is. A ChatGPT Pending
+// account, a Gateway credential's email (#843), is refused as Claude's is.
 export function homeMembershipPatch(
-  settings: Pick<Settings, "homeMemberships" | "trackedOrganizations" | "trackedAccounts">,
+  settings: Pick<
+    Settings,
+    "homeMemberships" | "trackedOrganizations" | "trackedAccounts" | "claudeAccountsPending"
+  >,
   organizationUuid: string,
   accountUuid: string,
-): Pick<Settings, "homeMemberships" | "trackedOrganizations" | "trackedAccounts"> | null {
-  if (organizationUuid === "" || accountUuid === "" || isPendingAccountKey(accountUuid)) {
+  provider: Provider = ANTHROPIC_PROVIDER,
+):
+  | (Pick<Settings, "homeMemberships" | "trackedOrganizations" | "trackedAccounts"> & {
+      claudeAccountsPending?: true;
+    })
+  | null {
+  if (
+    organizationUuid === "" ||
+    accountUuid === "" ||
+    isPendingAccountKey(accountUuid) ||
+    isOpenaiPendingAccountKey(accountUuid)
+  ) {
     return null;
   }
-  const old = homeMembershipOf(settings);
+  const old = homeMembershipOf(settings, provider);
   if (old === null) return null;
   if (old.organizationUuid === organizationUuid && old.accountUuid === accountUuid) return null;
 
@@ -46,9 +66,12 @@ export function homeMembershipPatch(
   organizations.add(old.organizationUuid);
   organizations.delete(organizationUuid);
 
+  // The list this Provider's edits build on; with none (Claude's seed still
+  // to come), the list stands as it is, whatever ChatGPT's edits put in it.
+  const list = trackedAccountListFor(settings, provider);
   let trackedAccounts = settings.trackedAccounts;
-  if (trackedAccounts !== null) {
-    const accounts = new Set(trackedAccounts);
+  if (list !== null) {
+    const accounts = new Set(list);
     if (old.accountUuid !== null) accounts.add(old.accountUuid);
     accounts.delete(accountUuid);
     trackedAccounts = [...accounts];
@@ -57,9 +80,13 @@ export function homeMembershipPatch(
   return {
     homeMemberships: {
       ...settings.homeMemberships,
-      anthropic: { organizationUuid, accountUuid },
+      [provider]: { organizationUuid, accountUuid },
     },
     trackedOrganizations: [...organizations],
     trackedAccounts,
+    // ChatGPT's move that starts the list leaves Claude's seed to come (#827).
+    ...(settings.trackedAccounts === null && trackedAccounts !== null
+      ? { claudeAccountsPending: true as const }
+      : {}),
   };
 }

@@ -10,9 +10,10 @@
 //
 // The module is also the sole UPDATE-CHECK scheduler (T5 decision 7): a check
 // at boot + every ~6h via the updater plugin's Rust API. The renderer's
-// install flow is untouched — UpdateGate's own `check()` + `downloadAndInstall`
-// run exactly as before, triggered by the `update:available` event (or the
-// `get_pending_update` command at mount) instead of its own mount-time check.
+// install flow is untouched — the top bar's Update button runs its own
+// `check()` + `downloadAndInstall` (use-update-offer.ts), triggered by the
+// `update:available` event (or the `get_pending_update` command at mount)
+// instead of its own mount-time check.
 //
 // Linux never spawns this (T6: no readout, no updater channel on Linux); the
 // code still compiles there — the gate is `cfg!`, like the tray's.
@@ -31,14 +32,20 @@ pub const TRAY_ID: &str = "maxprice-tray";
 /// 1/min granularity plus file events, so faster would only burn cycles.
 pub const READOUT_POLL_MS: u64 = 60_000;
 
+/// How long a Popout open waits for a fresh readout to size its window by
+/// (`refresh_popout_sizing`). The sidecar answers in single-digit ms; past
+/// this the open goes on with the last poll's rows rather than stall the
+/// click.
+pub const POPOUT_READOUT_TIMEOUT_MS: u64 = 250;
+
 /// Update-check cadence (boot + every ~6h). A long-running background app
 /// would otherwise never learn of an update — the old check ran only on
 /// renderer mount.
 pub const UPDATE_CHECK_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
 
 /// The event a completed check with a pending update broadcasts to every
-/// window. Payload: `{ version: string }`. The renderer's UpdateGate listens
-/// for it (apps/desktop/src/components/UpdateGate.tsx — keep in lockstep).
+/// window. Payload: `{ version: string }`. The renderer's Update button listens
+/// for it (apps/desktop/src/lib/update-offer.ts — keep in lockstep).
 pub const UPDATE_AVAILABLE_EVENT: &str = "update:available";
 
 /// One readout response — the wire shape of `GET /api/readout`
@@ -51,7 +58,8 @@ pub struct Readout {
     /// The one-Membership popout's reading carries a Model-scoped weekly
     /// limit, so the popout will draw its `<Model> limit` row — the shell
     /// sizes the window for it (`popout::popout_content_height`) before
-    /// showing. Always false for the ranked popout.
+    /// showing. False while the head shows that window, and always false for
+    /// the ranked popout.
     pub has_model_window: bool,
     /// Present only while the requested Scope holds more than one Membership
     /// (#622 item 4, #637): what the money half sums. Absent under a
@@ -64,9 +72,10 @@ pub struct Readout {
     /// while no Readable membership holds a window in flight: money.
     #[serde(default)]
     pub most_used: Option<MostUsed>,
-    /// The popout's limit rows (`popout::popout_content_height`): the ranked
-    /// popout's Memberships, or the one-Membership popout's 5-hour and weekly
-    /// rows (one when the Organization has no weekly limit).
+    /// The popout's lines under its head (`popout::popout_content_height`):
+    /// the ranked popout's next three Memberships and its `N more`, or the
+    /// one-Membership popout's 5-hour and weekly rows less the head's window
+    /// (ADR-0163 §1).
     pub popout_limit_rows: u32,
 }
 
@@ -84,8 +93,9 @@ pub struct MostUsed {
 
 /// One Membership's most used live window, labelled by the sidecar
 /// (`Org · Account` while the set spans Accounts; None where naming it would
-/// tell nothing apart, one Membership on a one-Organization machine); `pct`
-/// unrounded.
+/// tell nothing apart, one Membership on a one-Organization machine; a name
+/// both Providers' Memberships share carries its Provider in brackets,
+/// `Personal (ChatGPT)`, #801); `pct` unrounded.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadoutMembership {
@@ -93,16 +103,26 @@ pub struct ReadoutMembership {
     pub window: LimitWindow,
     #[serde(default)]
     pub model: Option<String>,
+    /// A ChatGPT window's own words where its kind's alone would not say
+    /// them (`30-day`, `Astra weekly`), for the tooltip (#801); never on a
+    /// Claude window.
+    #[serde(default)]
+    pub name: Option<String>,
     pub pct: f64,
 }
 
-/// Which window a `ReadoutMembership` reads. An unknown one fails the parse.
+/// Which window a `ReadoutMembership` reads (`READOUT_WINDOW_KINDS`). Claude's
+/// three, and ChatGPT's (#801, ADR-0168 §7): its 5-hour and weekly windows
+/// read as Claude's, its Credit limit as `Credit`, and a window of any other
+/// length as `Named`. An unknown one fails the parse.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum LimitWindow {
     FiveHour,
     Weekly,
     WeeklyModel,
+    Credit,
+    Named,
 }
 
 /// The money half's wide Scope (packages/shared/src/readout.ts
@@ -201,38 +221,26 @@ fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-/// `label` within `units` UTF-16 units: as is when it fits, else its start
-/// and its end around a `…`, the end given two thirds of the room. The end
-/// is what tells two Memberships apart (an `Org · Account` label's Account
-/// half, an Organization's id suffix). Never splits a char.
+/// `label` within `units` UTF-16 units: as is when it fits, else its start,
+/// ended with a `…`. A name that does not fit keeps its start (#872); the
+/// tooltip names one Membership, so nothing beside it needs its end to tell
+/// it apart. Never splits a char.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn shorten_label(label: &str, units: usize) -> String {
     if utf16_len(label) <= units {
         return label.to_string();
     }
     let room = units.saturating_sub(1);
-    let head_room = room / 3;
     let mut head = String::new();
     let mut used = 0;
     for c in label.chars() {
-        if used + c.len_utf16() > head_room {
+        if used + c.len_utf16() > room {
             break;
         }
         used += c.len_utf16();
         head.push(c);
     }
-    let tail_room = room - used;
-    let mut tail: Vec<char> = Vec::new();
-    let mut used = 0;
-    for c in label.chars().rev() {
-        if used + c.len_utf16() > tail_room {
-            break;
-        }
-        used += c.len_utf16();
-        tail.push(c);
-    }
-    let tail: String = tail.into_iter().rev().collect();
-    format!("{head}…{tail}")
+    format!("{head}…")
 }
 
 /// `prefix label suffix` within `budget` units, shortening only the label,
@@ -275,24 +283,35 @@ fn fit_tooltip(s: String) -> String {
 }
 
 /// A window's percent as the title and the short lines word it: `91%` for a
-/// 5-hour window, `82% wk` for any other (the title adds its own leading
-/// space).
+/// 5-hour window, `91% credit` for a ChatGPT Credit limit, `82% wk` for any
+/// other (ADR-0168 §7; the title adds its own leading space).
 fn short_pct(m: &ReadoutMembership) -> String {
     let pct = m.pct.round() as i64;
     match m.window {
         LimitWindow::FiveHour => format!("{pct}%"),
-        LimitWindow::Weekly | LimitWindow::WeeklyModel => format!("{pct}% wk"),
+        LimitWindow::Credit => format!("{pct}% credit"),
+        LimitWindow::Weekly | LimitWindow::WeeklyModel | LimitWindow::Named => {
+            format!("{pct}% wk")
+        }
     }
 }
 
+/// A window in the tooltip's words: Claude's as before, a ChatGPT window by
+/// its own words where the sidecar sends them (`30-day limit`, `Astra weekly
+/// limit`), and a Credit limit as `credit limit` (#801).
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn window_name(m: &ReadoutMembership) -> String {
+    if let Some(name) = m.name.as_deref() {
+        return format!("{name} limit");
+    }
     match m.window {
         LimitWindow::FiveHour => "5-hour limit".to_string(),
         LimitWindow::Weekly => "weekly limit".to_string(),
         LimitWindow::WeeklyModel => {
             format!("{} weekly limit", m.model.as_deref().unwrap_or("Model"))
         }
+        LimitWindow::Credit => "credit limit".to_string(),
+        LimitWindow::Named => "limit".to_string(),
     }
 }
 
@@ -603,16 +622,32 @@ pub fn spawn(app: &AppHandle) {
 /// writes the vanish state (T5 decision 6) rather than leaving a stale metric
 /// on the tray.
 fn poll_readout_once(app: &AppHandle) {
-    let readout = fetch_readout(app);
+    let readout = fetch_readout(app, Duration::from_secs(10));
     if let Some(r) = &readout {
-        let ambient = app.state::<AmbientState>();
-        *ambient.model_window.lock() = r.has_model_window;
-        *ambient.popout_limit_rows.lock() = Some(r.popout_limit_rows);
+        store_popout_sizing(app, r);
     }
     write_tray_readout(app, readout);
 }
 
-fn fetch_readout(app: &AppHandle) -> Option<Readout> {
+/// A fresh readout's Popout rows, for the open about to size the window
+/// (#799, ADR-0163 §1). The rows under the Popout's head follow the limits'
+/// state, which can move inside the poll's minute (a 5-hour reset moves the
+/// head), so the open asks again rather than size by a poll that old. A
+/// readout that fails or misses `POPOUT_READOUT_TIMEOUT_MS` leaves the last
+/// poll's rows, sticky as ever. The tray title and tooltip wait for the poll.
+pub fn refresh_popout_sizing(app: &AppHandle) {
+    if let Some(r) = fetch_readout(app, Duration::from_millis(POPOUT_READOUT_TIMEOUT_MS)) {
+        store_popout_sizing(app, &r);
+    }
+}
+
+fn store_popout_sizing(app: &AppHandle, r: &Readout) {
+    let ambient = app.state::<AmbientState>();
+    *ambient.model_window.lock() = r.has_model_window;
+    *ambient.popout_limit_rows.lock() = Some(r.popout_limit_rows);
+}
+
+fn fetch_readout(app: &AppHandle, timeout: Duration) -> Option<Readout> {
     // Port: only a Ready sidecar is reachable; Pending/Failed → vanish.
     let port = {
         let state = app.state::<crate::SidecarState>();
@@ -632,9 +667,7 @@ fn fetch_readout(app: &AppHandle) -> Option<Readout> {
     let params = settings_readout_params(&settings);
     let url = readout_url(port, &params.mode, params.tz.as_deref(), &params.scope);
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(10))
-        .build();
+    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
     let body = agent.get(&url).call().ok()?.into_string().ok()?;
     parse_readout(&body)
 }
@@ -770,6 +803,7 @@ mod tests {
             label: Some(label.to_string()),
             window,
             model: None,
+            name: None,
             pct,
         }
     }
@@ -780,7 +814,16 @@ mod tests {
             label: None,
             window,
             model: None,
+            name: None,
             pct,
+        }
+    }
+
+    /// A ChatGPT window named by its own words (#801).
+    fn named(label: &str, window: LimitWindow, name: &str, pct: f64) -> ReadoutMembership {
+        ReadoutMembership {
+            name: Some(name.to_string()),
+            ..member(label, window, pct)
         }
     }
 
@@ -948,6 +991,85 @@ mod tests {
         );
     }
 
+    // --- ChatGPT's windows (#801, ADR-0168 §7) ---
+
+    #[test]
+    fn a_credit_limit_is_tagged_credit() {
+        let r = most_used(
+            money(1.0, true),
+            7,
+            member("Labs", LimitWindow::Credit, 91.0),
+            Some(member("Northwind", LimitWindow::FiveHour, 78.0)),
+        );
+        assert_eq!(title_text(Some(&r)), " 91% credit");
+        assert_eq!(
+            tooltip_text(Some(&r)),
+            "MaxPrice — Labs credit limit 91%\nNext: Northwind 78%\n+5 more"
+        );
+        // As `Next:` too.
+        let r = most_used(
+            money(1.0, true),
+            2,
+            member("Northwind", LimitWindow::FiveHour, 95.0),
+            Some(member("Labs", LimitWindow::Credit, 91.0)),
+        );
+        assert_eq!(
+            tooltip_text(Some(&r)),
+            "MaxPrice — Northwind 5-hour limit 95%\nNext: Labs 91% credit"
+        );
+    }
+
+    #[test]
+    fn every_other_window_keeps_wk_and_the_tooltip_names_it() {
+        let r = most_used(
+            money(1.0, true),
+            2,
+            named("Tyrell", LimitWindow::Named, "30-day", 33.0),
+            Some(member("Personal", LimitWindow::Weekly, 21.0)),
+        );
+        assert_eq!(title_text(Some(&r)), " 33% wk");
+        assert_eq!(
+            tooltip_text(Some(&r)),
+            "MaxPrice — Tyrell 30-day limit 33%\nNext: Personal 21% wk"
+        );
+        // An extra bucket's weekly window is a weekly one, named.
+        let r = one(named("Labs", LimitWindow::Weekly, "Astra weekly", 22.0));
+        assert_eq!(title_text(Some(&r)), " 22% wk");
+        assert_eq!(
+            tooltip_text(Some(&r)),
+            "MaxPrice — Labs Astra weekly limit 22%"
+        );
+        // An unnamed one-Membership ChatGPT window reads as Claude's do.
+        let r = one(unnamed(LimitWindow::Credit, 40.0));
+        assert_eq!(title_text(Some(&r)), " 40% credit");
+        assert_eq!(tooltip_text(Some(&r)), "MaxPrice — credit limit 40%");
+    }
+
+    #[test]
+    fn two_memberships_named_alike_carry_their_providers() {
+        // The sidecar brackets the Provider (`nameAcrossProviders`); the
+        // shell words the label as it is.
+        let r = most_used(
+            money(1.0, true),
+            2,
+            member("Personal (Claude)", LimitWindow::Weekly, 44.0),
+            Some(member("Personal (ChatGPT)", LimitWindow::Weekly, 41.0)),
+        );
+        assert_eq!(title_text(Some(&r)), " 44% wk");
+        // Whole, `Next:` passes Windows' limit, so it drops first.
+        let t = tooltip_text(Some(&r));
+        assert_eq!(t, "MaxPrice — Personal (Claude) weekly limit 44%\n+1 more");
+        assert!(utf16_len(&t) <= TOOLTIP_MAX);
+        let r = most_used(
+            money(1.0, true),
+            2,
+            member("Personal (Claude)", LimitWindow::FiveHour, 44.0),
+            Some(member("Personal (ChatGPT)", LimitWindow::Weekly, 41.0)),
+        );
+        let t = tooltip_text(Some(&r));
+        assert!(t.starts_with("MaxPrice — Personal (Claude) 5-hour limit 44%"));
+    }
+
     #[test]
     fn next_drops_first_past_the_63_unit_limit() {
         let r = most_used(
@@ -983,11 +1105,13 @@ mod tests {
         assert!(utf16_len(&t) <= TOOLTIP_MAX, "{t}");
         let (head, more) = t.split_once('\n').expect("two lines");
         assert_eq!(more, "+13 more");
-        assert!(head.starts_with("MaxPrice — Team pla…"), "{head}");
+        // The label keeps its start and ends in `…` (#872); the window and
+        // percent stay whole.
         assert!(
-            head.ends_with("Account 0646ffff weekly limit 95%"),
+            head.starts_with("MaxPrice — Team plan · 0646000d · "),
             "{head}"
         );
+        assert!(head.ends_with("… weekly limit 95%"), "{head}");
     }
 
     #[test]
@@ -1003,7 +1127,7 @@ mod tests {
         let t = tooltip_text(Some(&r));
         assert!(utf16_len(&t) <= TOOLTIP_MAX, "{t}");
         assert!(t.starts_with("MaxPrice — 😀"));
-        assert!(t.ends_with("😀 5-hour limit 50%\n+1 more"), "{t}");
+        assert!(t.ends_with("😀… 5-hour limit 50%\n+1 more"), "{t}");
         assert!(!t.contains("Next:"));
         // Exactly 63 units fits untouched.
         let label = "a".repeat(TOOLTIP_MAX - utf16_len("MaxPrice —  5-hour limit 50%"));
@@ -1011,6 +1135,26 @@ mod tests {
         assert_eq!(utf16_len(&fits), TOOLTIP_MAX);
         let r = one(member(&label, LimitWindow::FiveHour, 50.0));
         assert_eq!(tooltip_text(Some(&r)), fits);
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_start_and_ends_in_an_ellipsis() {
+        // The User guide's example (tray.md): the head keeps its window and
+        // percent, and `+2 more` takes the second line (#872).
+        let r = most_used(
+            money(1.0, true),
+            3,
+            member(
+                "Northwind Labs · Account 7b2e4d6f",
+                LimitWindow::FiveHour,
+                91.0,
+            ),
+            Some(member("Personal", LimitWindow::Weekly, 82.0)),
+        );
+        assert_eq!(
+            tooltip_text(Some(&r)),
+            "MaxPrice — Northwind Labs · Account 7… 5-hour limit 91%\n+2 more"
+        );
     }
 
     #[test]
@@ -1027,9 +1171,9 @@ mod tests {
     }
 
     #[test]
-    fn shorten_label_keeps_both_ends_and_never_splits_a_char() {
+    fn shorten_label_keeps_its_start_and_never_splits_a_char() {
         assert_eq!(shorten_label("abcdefghij", 10), "abcdefghij");
-        assert_eq!(shorten_label("abcdefghij", 7), "ab…ghij");
+        assert_eq!(shorten_label("abcdefghij", 7), "abcdef…");
         let s = shorten_label(&"😀".repeat(10), 9);
         assert!(utf16_len(&s) <= 9, "{s}");
         assert!(s.contains('…'));
@@ -1317,6 +1461,19 @@ mod tests {
         assert_eq!(plain.most_used, None);
         let bad = body.replace("weeklyModel", "monthly");
         assert_eq!(parse_readout(&bad), None);
+        // ChatGPT's kinds (#801) and a window's own words.
+        let chatgpt = format!(
+            r#"{base},"mostUsed":{{"count":2,"top":{{"label":"Labs","window":"credit","pct":91}},"next":{{"label":"Tyrell","window":"named","name":"30-day","pct":33}}}}}}"#
+        );
+        let r = parse_readout(&chatgpt).expect("parses");
+        assert_eq!(
+            r.most_used,
+            Some(MostUsed {
+                count: 2,
+                top: member("Labs", LimitWindow::Credit, 91.0),
+                next: Some(named("Tyrell", LimitWindow::Named, "30-day", 33.0)),
+            })
+        );
     }
 
     #[test]

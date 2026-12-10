@@ -10,6 +10,8 @@
 // timeouts, transform validation and the bundled completeness floor.
 
 import {
+  ANTHROPIC_PROVIDER,
+  OPENAI_PROVIDER,
   setActivePricingSnapshot,
   activePricingSnapshot,
   pricingSnapshot,
@@ -21,7 +23,7 @@ import {
   type RefreshPricingOptions,
 } from "@maxprice/shared";
 
-import type { EventStore, StoreChange } from "./engine/store";
+import type { EventStore, StoreChange, StoredEvent } from "./engine/store";
 
 export { type RefreshPricingResult } from "@maxprice/shared";
 import { loadPricingCache, savePricingCache } from "./pricing-cache";
@@ -60,10 +62,24 @@ export async function refreshPricing(
 // It is also correct on the case a result-based branch would get wrong: a failed
 // ~24h tick after a successful boot fetch stays `"fetched"`, because live prices
 // are still active.
+// The models no part of the active snapshot prices, each resolved in its own
+// Provider's part (ADR-0151 §2): Claude's rows' in the Claude part, Codex's
+// in the Codex part (#826). One sorted list, each model once.
+export function unpricedModelsOf(
+  models: Iterable<string>,
+  codexModels: Iterable<string> = [],
+): string[] {
+  const codex = unresolvedModels(codexModels, OPENAI_PROVIDER);
+  const claude = unresolvedModels(models, ANTHROPIC_PROVIDER);
+  if (codex.length === 0) return claude;
+  return [...new Set([...claude, ...codex])].sort();
+}
+
 export function buildPricingStatus(
   result: RefreshPricingResult | null,
   models: Iterable<string>,
   nowImpl: () => string = () => new Date().toISOString(),
+  codexModels: Iterable<string> = [],
 ): PricingStatus {
   const active = activePricingSnapshot();
   return {
@@ -71,9 +87,13 @@ export function buildPricingStatus(
     capturedAt: active.capturedAt,
     // Off the ACTIVE snapshot, so the count includes every key carried forward
     // (ADR-0114) and the ADR-0027 override gap-fill — the honest answer to "how
-    // many models can this app price".
+    // many models can this app price". The Claude part's alone: App info shows
+    // it as Claude's count, which #801 left as it was.
     modelCount: Object.keys(active.models).length,
-    unpricedModels: unresolvedModels(models),
+    // Each row's model resolves in its own Provider's part (ADR-0151 §2):
+    // `models` are Claude rows', `codexModels` Codex rows' (#826), so a
+    // Claude-only install's list is what it was.
+    unpricedModels: unpricedModelsOf(models, codexModels),
     lastAttempt:
       result === null
         ? null
@@ -159,6 +179,9 @@ export type PricingRefresher = PricingRefreshLoop & {
 export function wirePricingRefresh(opts: {
   patch: (partial: { pricing: PricingStatus }) => void;
   models: () => Iterable<string>;
+  // The Codex rows' model strings (#826), resolved in the Codex part. Omitted
+  // = none.
+  codexModels?: () => Iterable<string>;
   refreshImpl?: () => Promise<RefreshPricingResult>;
   cachePath?: string;
   retryBaseMs?: number;
@@ -178,6 +201,7 @@ export function wirePricingRefresh(opts: {
   startupFetch?: boolean;
 }): PricingRefresher {
   const refreshImpl = opts.refreshImpl ?? (() => refreshPricing({ cachePath: opts.cachePath }));
+  const codexModels = opts.codexModels ?? ((): Iterable<string> => []);
   const retryBaseMs = opts.retryBaseMs ?? 60_000;
   const retryMaxMs = opts.retryMaxMs ?? 60 * 60_000;
   const setTimeoutImpl =
@@ -204,7 +228,7 @@ export function wirePricingRefresh(opts: {
     cacheRead = (async () => {
       try {
         await loadPricingCache(cachePath);
-        publishedPricing = buildPricingStatus(null, opts.models());
+        publishedPricing = buildPricingStatus(null, opts.models(), undefined, codexModels());
         opts.patch({ pricing: publishedPricing });
       } finally {
         cacheRead = null;
@@ -240,7 +264,7 @@ export function wirePricingRefresh(opts: {
       .then((result) => {
         const after = Object.keys(activePricingSnapshot().models);
         const newModels = result.ok ? after.filter((key) => !before.has(key)).length : 0;
-        const pricing = buildPricingStatus(result, opts.models());
+        const pricing = buildPricingStatus(result, opts.models(), undefined, codexModels());
         // The ONE patch per attempt. If it throws, the promise rejects — the
         // startup arm and the ticker warn, the route answers 500.
         opts.patch({ pricing });
@@ -272,7 +296,7 @@ export function wirePricingRefresh(opts: {
     if (retryTimer !== null) clearTimeoutImpl(retryTimer);
     retryTimer = null;
     if (stopped || inFlight !== null || cacheRead !== null) return;
-    if (unresolvedModels(opts.models()).length === 0) return;
+    if (unpricedModelsOf(opts.models(), codexModels()).length === 0) return;
     const cooldownUntil = lastSettled === null ? 0 : lastSettled.at + cooldownMs;
     const delay = Math.max(0, nextAutomaticAt - nowImpl(), cooldownUntil - nowImpl());
     retryTimer = setTimeoutImpl(() => {
@@ -309,7 +333,7 @@ export function wirePricingRefresh(opts: {
     },
     refreshNow: attempt,
     republish: () => {
-      const next = unresolvedModels(opts.models());
+      const next = unpricedModelsOf(opts.models(), codexModels());
       if (sameList(publishedPricing.unpricedModels, next)) return;
       const pricing = { ...publishedPricing, unpricedModels: next };
       opts.patch({ pricing });
@@ -334,16 +358,20 @@ export function watchNewModels(
   store: Pick<EventStore, "onChanged">,
   republish: () => void,
 ): () => void {
+  // Keyed by Provider and model (#826): a Codex model and a Claude model of
+  // one name are two models, each resolved in its own part.
   const seen = new Set<string>();
+  const keyOf = (e: StoredEvent): string =>
+    e.provider === undefined ? e.model : `${e.provider}\u0000${e.model}`;
   return store.onChanged((changes: readonly StoreChange[]) => {
     let fresh = false;
     for (const c of changes) {
       if (c.event === null) {
-        seen.delete(c.replaced.model);
+        seen.delete(keyOf(c.replaced));
         fresh = true;
       }
-      if (c.event !== null && !seen.has(c.event.model)) {
-        seen.add(c.event.model);
+      if (c.event !== null && !seen.has(keyOf(c.event))) {
+        seen.add(keyOf(c.event));
         fresh = true;
       }
     }

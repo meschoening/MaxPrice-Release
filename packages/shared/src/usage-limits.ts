@@ -46,7 +46,12 @@ export type WindowStates = z.infer<typeof windowStatesSchema>;
 // `fiveHour` (ADR-0145) were loosened; an older build skips the looser line on
 // load, and a protocol bump (v6, v8) keeps older peers off the Hub wire that
 // carries it.
+//
+// A Claude line names no Provider: `provider` is refused, so a ChatGPT line
+// (`chatgpt-limits.ts`, ADR-0155 §6) is never read as a Claude one, whatever
+// fields the two shapes share, and the absent key is what tells the two apart.
 const usageSampleFields = z.object({
+  provider: z.never().optional(),
   capturedAt: z.string(),
   fiveHour: usageWindowSchema.optional(),
   weekly: usageWindowSchema.optional(),

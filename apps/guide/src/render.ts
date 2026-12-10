@@ -103,6 +103,7 @@ function render(site: Site, page: Page): { html: string; problems: string[] } {
     screenshotAt,
     pair: (target: string) => pairScreenshot(site.root, target),
     problem,
+    landing: page.section === null,
   };
   for (const segment of keptSegments) segment.tokens = shapeBlocks(segment.tokens, shaping, lead);
   const kept = keptSegments.flatMap((s) => s.tokens);
@@ -159,12 +160,27 @@ function render(site: Site, page: Page): { html: string; problems: string[] } {
 
   // Dropped sections are rendered and thrown away, not skipped, so their
   // headings still take their slugs: every later id stays GitHub's, -1
-  // suffixes included. The page's own HTML splits after its lead, where a
-  // narrow window shows "On this page".
+  // suffixes included. The page's own HTML splits after its lead, and then
+  // before each `## ` heading: each section is a Container (ADR-0170 §2).
   resetHeadings();
   const introEnd = kept.find((t) => t.type === "lead") ?? titles[0];
   let intro = "";
-  let body = "";
+  const sections: string[] = [""];
+  const emit = (tokens: readonly Token[]) => {
+    let run: Token[] = [];
+    const flush = () => {
+      if (run.length > 0) sections[sections.length - 1] += marked.parser(run);
+      run = [];
+    };
+    for (const token of tokens) {
+      if (token.type === "heading" && (token as Tokens.Heading).depth === 2) {
+        flush();
+        sections.push("");
+      }
+      run.push(token);
+    }
+    flush();
+  };
   let introDone = introEnd === undefined;
   const headings: Heading[] = [];
   const droppedIds = new Set<string>();
@@ -177,9 +193,9 @@ function render(site: Site, page: Page): { html: string; problems: string[] } {
     const at = introDone ? -1 : segment.tokens.indexOf(introEnd!);
     if (at >= 0) {
       intro += marked.parser(segment.tokens.slice(0, at + 1));
-      body += marked.parser(segment.tokens.slice(at + 1));
+      emit(segment.tokens.slice(at + 1));
       introDone = true;
-    } else if (introDone) body += marked.parser(segment.tokens);
+    } else if (introDone) emit(segment.tokens);
     else intro += marked.parser(segment.tokens);
     for (const h of getHeadingList().slice(before)) {
       if (h.level === 2) headings.push({ id: h.id, text: htmlText(h.text) });
@@ -195,7 +211,7 @@ function render(site: Site, page: Page): { html: string; problems: string[] } {
     pages: site.pages,
     version: site.version,
     intro,
-    body,
+    sections: sections.filter((html) => html.trim() !== ""),
     headings,
   });
   return { html: htmlDocument(page, plainText(titles[0]!), chrome, site.version), problems };

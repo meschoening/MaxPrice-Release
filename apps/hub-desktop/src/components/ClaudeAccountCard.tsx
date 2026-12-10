@@ -8,10 +8,13 @@ import {
   usageConnectionDot,
   usageConnectionLabel,
   type HubAccount,
+  type HubDaemonState,
   type HubOrganization,
 } from "@maxprice/shared";
+import { DaemonCard } from "@/components/state-lines";
 import { useHubOrganizations } from "@/state/use-hub-organizations";
-import { useHubStatus } from "@/state/use-hub-status";
+import { useConsoleIntent } from "@/state/use-console-intent";
+import { cardLook, useHubDaemon, type CardLook } from "@/state/use-hub-daemon";
 import { useNowTick } from "@/state/use-now-tick";
 import { clearCredential, hubStatusQueryKey, saveCredential } from "@/lib/hub-api";
 import { dotVariant } from "@/lib/dot-variant";
@@ -22,13 +25,17 @@ import { accountOrganizationValue, keyOrganizations, organizationLabels } from "
 // Hub that knows no Account yet and for a single Account with at most one
 // Membership (#614 §7, `todayAccountLook`); anything more gets the Accounts
 // card. Save posts the key alone to /api/credentials, where the Hub learns its
-// Account; Clear removes the key by its own route.
+// Account; Clear removes the key by its own route. With no key, Add key… alone
+// (#873): there is nothing to replace or clear. Until the daemon answers it
+// says nothing but a quiet line, and while it is not responding its rows grey.
 export function ClaudeAccountCard(): React.ReactElement {
-  const { data: status } = useHubStatus();
+  const { daemon, status } = useHubDaemon();
   const { data: organizations } = useHubOrganizations();
   const now = useNowTick();
   return (
     <ClaudeAccountCardContent
+      daemon={daemon}
+      look={cardLook(daemon, status)}
       account={status?.accounts[0]}
       rows={organizations?.organizations}
       lastReadAt={hubLastReadAt(status?.accounts ?? [])}
@@ -40,11 +47,15 @@ export function ClaudeAccountCard(): React.ReactElement {
 // Props only, so the tests render it without a Hub. An Account the fleet
 // names only by an event tag holds no key, so the card reads as no key.
 export function ClaudeAccountCardContent({
+  daemon = "online",
+  look = "live",
   account,
   rows,
   lastReadAt,
   now,
 }: {
+  daemon?: HubDaemonState;
+  look?: CardLook;
   // The Hub's one Account, undefined while it knows none.
   account: HubAccount | undefined;
   rows: readonly HubOrganization[] | undefined;
@@ -52,15 +63,28 @@ export function ClaudeAccountCardContent({
   now: number;
 }): React.ReactElement {
   const entry = account !== undefined && hubKeyHeld(account) ? account : undefined;
-  return <AccountCard entry={entry} rows={rows} lastReadAt={lastReadAt} now={now} />;
+  return (
+    <AccountCard
+      daemon={daemon}
+      look={look}
+      entry={entry}
+      rows={rows}
+      lastReadAt={lastReadAt}
+      now={now}
+    />
+  );
 }
 
 function AccountCard({
+  daemon,
+  look,
   entry,
   rows,
   lastReadAt,
   now,
 }: {
+  daemon: HubDaemonState;
+  look: CardLook;
   // The held key this card shows; undefined: no key at all.
   entry: HubAccount | undefined;
   rows: readonly HubOrganization[] | undefined;
@@ -72,6 +96,14 @@ function AccountCard({
   const [sessionKey, setSessionKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Needs attention's key button opens this card's paste (ADR-0163 §3): the
+  // card holds the Hub's one Account, or none.
+  const ref = useConsoleIntent<HTMLElement>((intent) => {
+    if (intent.kind !== "key" && intent.kind !== "add-key") return false;
+    setEditing(true);
+    return true;
+  });
 
   const conn = entry?.connection ?? "disconnected";
   const heading = "Claude account";
@@ -93,9 +125,9 @@ function AccountCard({
   }
 
   return (
-    <section className="panel card" aria-label={heading}>
+    <DaemonCard look={look} daemon={daemon} title={heading} ref={ref}>
       <div className="card-head">
-        <span className="eyebrow">{heading}</span>
+        <h2 className="ctitle">{heading}</h2>
         <span className="status">
           <span aria-hidden className={`dot ${dotVariant(usageConnectionDot(conn))}`} />
           {usageConnectionLabel(conn)}
@@ -149,6 +181,12 @@ function AccountCard({
             </button>
           </div>
         </div>
+      ) : entry === undefined ? (
+        <div className="btnrow">
+          <button type="button" className="chip" onClick={() => setEditing(true)}>
+            Add key…
+          </button>
+        </div>
       ) : (
         <div className="btnrow">
           <button type="button" className="chip" onClick={() => setEditing(true)}>
@@ -157,11 +195,8 @@ function AccountCard({
           <button
             type="button"
             className="chip ghost-btn"
-            disabled={busy || entry === undefined}
-            onClick={() => {
-              if (entry !== undefined)
-                void act(() => clearCredential(entry.accountUuid), "Key cleared");
-            }}
+            disabled={busy}
+            onClick={() => void act(() => clearCredential(entry.accountUuid), "Key cleared")}
           >
             Clear
           </button>
@@ -169,11 +204,8 @@ function AccountCard({
       )}
 
       {error !== null ? <p className="err">{error}</p> : null}
-      <p className="hint">
-        The key is write-only — stored in this machine&rsquo;s keychain and never shown. Paste a
-        fresh <code>sessionKey</code> when claude.ai reports the session expired.
-      </p>
-    </section>
+      <p className="hint">The key is write-only, kept in this machine&rsquo;s keychain.</p>
+    </DaemonCard>
   );
 }
 

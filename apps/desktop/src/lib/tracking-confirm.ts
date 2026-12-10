@@ -1,8 +1,12 @@
 import {
   checkLabel,
   LABEL_MAX,
+  OPENAI_PROVIDER,
+  PROVIDER_NAMES,
+  providerOf,
   type HubConnection,
   type OrganizationEntry,
+  type Provider,
   type UsageConnection,
 } from "@maxprice/shared";
 
@@ -23,6 +27,9 @@ export interface TrackingFacts {
   // this machine's key (a reading error is not the key failing), or by the
   // Hub. null when nothing can be read, or its answer says nothing either way.
   limits: "polled" | "unreadable" | "unlisted" | null;
+  // A ChatGPT workspace's history is Codex's session files, and no key reads
+  // its limits (#801): its confirmation names Codex and says nothing of them.
+  provider?: Provider;
 }
 
 export function trackingFacts(
@@ -32,10 +39,12 @@ export function trackingFacts(
   hubSourced: boolean,
 ): TrackingFacts {
   const readable = hubSourced || key === "connected" || key === "error";
+  const provider = providerOf(entry);
   return {
     local: entry.seenOn.machine,
     hub: hubConnection !== "off",
-    limits: readable ? trackedLimits(entry) : null,
+    limits: provider === OPENAI_PROVIDER || !readable ? null : trackedLimits(entry),
+    ...(provider === OPENAI_PROVIDER ? { provider } : {}),
   };
 }
 
@@ -55,9 +64,10 @@ function trackedLimits(entry: OrganizationEntry): TrackingFacts["limits"] {
 // The track confirmation's paragraphs. Neither limits sentence names a key:
 // the Hub's may be the one reading.
 export function trackCopy(facts: TrackingFacts): string[] {
+  const agent = facts.provider === OPENAI_PROVIDER ? "Codex" : "Claude Code";
   const copy = [
     facts.local
-      ? "MaxPrice reads its history from the Claude Code session files still on this machine and counts it in every report. History whose session files are gone can't be counted."
+      ? `MaxPrice reads its history from the ${agent} session files still on this machine and counts it in every report. History whose session files are gone can't be counted.`
       : "This machine has no usage for it yet. Any that appears is counted in every report.",
   ];
   if (facts.hub && facts.local) {
@@ -79,6 +89,39 @@ export function trackCopy(facts: TrackingFacts): string[] {
       break;
   }
   return copy;
+}
+
+// Tracking a Provider asks once (ADR-0168 §1): what will be read, that
+// reading ChatGPT's limits starts Codex for a moment every 5 minutes, that
+// MaxPrice never signs in to ChatGPT and holds no ChatGPT login, and which
+// workspace it starts with, its Home membership alone (ADR-0153 §5). Before
+// ChatGPT is tracked nothing of Codex is read (§1), so no workspace can be
+// named yet: the card says how the one it starts with is chosen. Tracking
+// Claude again counts what it counted, since excluding it kept its Home and
+// lists (`excludeProviderPatch`).
+export function trackProviderTitle(provider: Provider): string {
+  return `Track ${PROVIDER_NAMES[provider]}?`;
+}
+
+export function trackProviderCopy(
+  provider: Provider,
+  facts: { codexPaths?: readonly string[] | undefined },
+): string[] {
+  if (provider !== OPENAI_PROVIDER) {
+    return [
+      "MaxPrice will read Claude Code's session logs in each Claude data path and count their usage beside ChatGPT's.",
+      "Its limits are read with each Account's claude.ai session key. The Accounts and Organizations it tracked before are tracked again.",
+    ];
+  }
+  const where =
+    facts.codexPaths !== undefined && facts.codexPaths.length > 0
+      ? `in ${facts.codexPaths.join(", ")}`
+      : "in ~/.codex (or where $CODEX_HOME points)";
+  return [
+    `MaxPrice will read Codex's session logs ${where} and count their usage beside Claude's.`,
+    "To read limits it starts Codex for a moment every 5 minutes. It never signs in to ChatGPT and holds no ChatGPT login.",
+    "It starts with one workspace: the one most of Codex's sessions on this machine ran in, with its Account. Other Accounts and workspaces stay untracked until you track them here.",
+  ];
 }
 
 // The track confirmation's title: the Organization as Settings shows it.

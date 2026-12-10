@@ -24,6 +24,7 @@ export async function daily(parsed: Parsed, io: Io, env: Env = process.env): Pro
     env,
     undefined,
     io.stderr,
+    { modelProviders: !flags.json },
   );
   const { data, text } = await daemon.request(
     buildReportUrl("/api/daily", normalize(request.input)),
@@ -35,7 +36,12 @@ export async function daily(parsed: Parsed, io: Io, env: Env = process.env): Pro
   }
   io.stdout.write(
     renderDaily(
-      { rows: data.daily, rangeLabel: request.rangeLabel, scopeLabel: request.scopeLabel },
+      {
+        rows: data.daily,
+        rangeLabel: request.rangeLabel,
+        scopeLabel: request.scopeLabel,
+        modelProvider: request.modelProvider,
+      },
       terminalOutput(io.stdout, env),
     ),
   );

@@ -16,6 +16,8 @@ import {
   type OrganizationRenameRequest,
   type OrganizationsResponse,
   homeOrganizationOf,
+  openaiHomeSeedOf,
+  seedOpenaiHomePatch,
   withHomeOrganization,
 } from "@maxprice/shared";
 import { getSidecarUrl } from "@/lib/sidecar";
@@ -130,6 +132,39 @@ export function useSeedHomeOrganization(): void {
       seeded.current = false;
     });
   }, [settings, data, update]);
+}
+
+// ChatGPT's Home membership (#801, ADR-0153 §5), as the Home seed above:
+// while ChatGPT is tracked and settings.json names none, the sidecar picks
+// one from the Codex homes and uses it, and this persists it as
+// `homeMemberships.openai`, the rosters' pick (`openaiHomeSeedOf`), as the
+// Headless client's `serve` does on hearing it, once the Account roster lists
+// the Account holding it as Home: never a pick with no Account, which would
+// override the sidecar's own and admit no ChatGPT row. Never over a choice
+// (`seedOpenaiHomePatch`, checked again inside the write chain). It latches
+// only while a write is in flight, not once per session: excluding ChatGPT
+// forgets its Home, and tracking it again picks anew. A failed write
+// releases the latch, so a later effect can retry.
+export function useSeedOpenaiHome(): void {
+  const { data: settings } = useSettings();
+  const { data: roster } = useOrganizations();
+  const { data: accounts } = useAccounts();
+  const update = useUpdateSettings();
+  const writing = useRef(false);
+  useEffect(() => {
+    if (writing.current || settings === undefined) return;
+    if (roster === undefined || accounts === undefined) return;
+    const home = openaiHomeSeedOf(roster, accounts);
+    if (home === null || seedOpenaiHomePatch(settings, home) === null) return;
+    writing.current = true;
+    void update((current) => seedOpenaiHomePatch(current, home))
+      .catch(() => {
+        // useUpdateSettings already logs and toasts the failure.
+      })
+      .finally(() => {
+        writing.current = false;
+      });
+  }, [settings, roster, accounts, update]);
 }
 
 // /api/accounts — every Account this machine knows (#631), with the Account

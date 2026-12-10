@@ -60,7 +60,7 @@ export type BindReconcilerOptions = {
 
 export type BindReconciler = {
   // What is bound RIGHT NOW, in resolveBindHosts order (ADR-0074): the console's
-  // Listening row must not reshuffle just because a host was dropped and
+  // Address row must not reshuffle just because a host was dropped and
   // re-added in a different order than it was first resolved.
   hosts: () => string[];
   stop: () => Promise<void>;

@@ -7,8 +7,17 @@
 //     with its language;
 //   - `### ` sections between `<!-- platforms -->` and `<!-- /platforms -->`
 //     render stacked, after a row of jump links;
+//   - `### ` sections between `<!-- cards -->` and `<!-- /cards -->` render
+//     side by side, each in its own Container; a card whose heading is a link
+//     is that link as a whole (the Landing page's products, ADR-0170 §4);
+//   - `## ` sections between `<!-- providers -->` and `<!-- /providers -->`
+//     are cards too, each headed by a Provider's name and wearing its
+//     Provider mark (ADR-0162 §3, ADR-0170 §4): `## `, since they stand straight
+//     under the page's title;
 //   - an image alone in its paragraph that names a screenshot's light frame is
-//     a <figure> whose <picture> swaps in the dark frame;
+//     a <figure> whose <picture> swaps in the dark frame; on the Landing page
+//     it is the hero, with the other theme's frame standing behind it
+//     (ADR-0170 §3, §4);
 //
 // and, from the prose layer (§2), an external link carries an arrow.
 //
@@ -28,6 +37,8 @@ export type ShapeContext = {
   pair: (target: string) => Screenshot | string;
   /** Reports a problem with the page; the build then fails. */
   problem: (text: string) => void;
+  /** Whether the page is the Landing page, whose screenshot is its hero. */
+  landing: boolean;
 };
 
 const ALERTS = {
@@ -41,21 +52,36 @@ const ALERTS = {
 type AlertKind = keyof typeof ALERTS;
 
 type AlertToken = { type: "alert"; raw: string; kind: AlertKind; tokens: Token[] };
-type PlatformsToken = { type: "platforms"; raw: string; tokens: Token[] };
+/** The blocks written as sections between a pair of markers. */
+const GROUPS = ["platforms", "cards", "providers"] as const;
+type GroupKind = (typeof GROUPS)[number];
+/** The heading level each block's sections open with. */
+const GROUP_DEPTH: Record<GroupKind, number> = { platforms: 3, cards: 3, providers: 2 };
+const quotedHeadingMarker = (kind: GroupKind) => `"${"#".repeat(GROUP_DEPTH[kind])} "`;
+type GroupToken = { type: "group"; kind: GroupKind; raw: string; tokens: Token[] };
 type FigureToken = Screenshot & {
   type: "figure";
   raw: string;
   /** The image's alt, still as inline tokens. */
   alt: Token[];
   caption: string | null;
+  /** The Landing page's hero, which loads both frames (ADR-0170 §4). */
+  hero: boolean;
 };
 type LeadToken = { type: "lead"; raw: string; tokens: Token[] };
 
 // GitHub's alert syntax: the marker alone on the blockquote's first line.
 const ALERT_MARKER = /^\[!([A-Z]+)\][ \t]*(?:\n|$)/;
-const PLATFORMS_OPEN = "<!-- platforms -->";
-const PLATFORMS_CLOSE = "<!-- /platforms -->";
-const PLATFORMS_ANY = /<!--\s*\/?\s*platforms\s*-->/;
+const open = (kind: GroupKind) => `<!-- ${kind} -->`;
+const close = (kind: GroupKind) => `<!-- /${kind} -->`;
+// Any spelling of a marker, so one GitHub would show differently fails.
+const GROUP_ANY = new RegExp(`<!--\\s*\\/?\\s*(${GROUPS.join("|")})\\s*-->`);
+
+/** Each Provider a `providers` block may name, by its heading, and its mark. */
+const PROVIDER_MARKS: Record<string, { mark: string; letter: string }> = {
+  Claude: { mark: "claude", letter: "C" },
+  ChatGPT: { mark: "chatgpt", letter: "G" },
+};
 
 /**
  * The page's top-level tokens with the guide's blocks in place. `lead` is the
@@ -66,14 +92,14 @@ export function shapeBlocks(
   context: ShapeContext,
   lead: Token | undefined,
 ): Token[] {
-  return groupPlatforms(tokens, context).map((token) => shapeToken(token, context, lead));
+  return groupBlocks(tokens, context).map((token) => shapeToken(token, context, lead));
 }
 
 function shapeToken(token: Token, context: ShapeContext, lead: Token | undefined): Token {
-  if (token.type === "platforms") {
-    const platforms = token as PlatformsToken;
-    platforms.tokens = platforms.tokens.map((t) => shapeToken(t, context, undefined));
-    return platforms;
+  if (token.type === "group") {
+    const group = token as GroupToken;
+    group.tokens = group.tokens.map((t) => shapeToken(t, context, undefined));
+    return group;
   }
   if (token.type === "blockquote") return shapeAlert(token as Tokens.Blockquote, context);
   if (token.type === "paragraph") {
@@ -136,68 +162,92 @@ function shapeFigure(
     context.problem(pair);
     return { type: "space", raw: paragraph.raw };
   }
-  return { type: "figure", raw: paragraph.raw, ...pair, alt: tokens, caption: title ?? null };
+  return {
+    type: "figure",
+    raw: paragraph.raw,
+    ...pair,
+    alt: tokens,
+    caption: title ?? null,
+    hero: context.landing,
+  };
 }
 
-// Folds each `<!-- platforms -->` … `<!-- /platforms -->` run into one token
-// holding its `### ` sections.
-function groupPlatforms(tokens: readonly Token[], context: ShapeContext): Token[] {
+// Folds each `<!-- kind -->` … `<!-- /kind -->` run into one token holding its
+// sections, `### ` or, in a providers block, `## ` (GROUP_DEPTH).
+function groupBlocks(tokens: readonly Token[], context: ShapeContext): Token[] {
   const out: Token[] = [];
-  let open: PlatformsToken | null = null;
+  let group: GroupToken | null = null;
   for (const token of tokens) {
-    const marker = token.type === "html" ? platformsMarker(token as Tokens.HTML, context) : null;
-    if (marker === "open") {
-      if (open !== null) {
-        context.problem(`opens "${PLATFORMS_OPEN}" inside another; they do not nest`);
+    const marker = token.type === "html" ? groupMarker(token as Tokens.HTML, context) : null;
+    if (marker?.at === "open") {
+      if (group !== null) {
+        context.problem(`opens "${open(marker.kind)}" inside another; they do not nest`);
       }
-      open = { type: "platforms", raw: token.raw, tokens: [] };
+      group = { type: "group", kind: marker.kind, raw: token.raw, tokens: [] };
       continue;
     }
-    if (marker === "close") {
-      if (open === null) {
-        context.problem(`writes "${PLATFORMS_CLOSE}" with no "${PLATFORMS_OPEN}" before it`);
+    if (marker?.at === "close") {
+      if (group?.kind !== marker.kind) {
+        context.problem(`writes "${close(marker.kind)}" with no "${open(marker.kind)}" before it`);
         continue;
       }
-      checkPlatforms(open, context);
-      out.push(open);
-      open = null;
+      checkGroup(group, context);
+      out.push(group);
+      group = null;
       continue;
     }
-    if (open === null) out.push(token);
+    if (group === null) out.push(token);
     else {
-      open.raw += token.raw;
-      open.tokens.push(token);
+      group.raw += token.raw;
+      group.tokens.push(token);
     }
   }
-  if (open !== null) {
-    context.problem(`opens "${PLATFORMS_OPEN}" and never closes it`);
-    out.push(...open.tokens);
+  if (group !== null) {
+    context.problem(`opens "${open(group.kind)}" and never closes it`);
+    out.push(...group.tokens);
   }
   return out;
 }
 
-function platformsMarker(token: Tokens.HTML, context: ShapeContext): "open" | "close" | null {
+function groupMarker(
+  token: Tokens.HTML,
+  context: ShapeContext,
+): { at: "open" | "close"; kind: GroupKind } | null {
   const text = token.text.trim();
-  if (text === PLATFORMS_OPEN) return "open";
-  if (text === PLATFORMS_CLOSE) return "close";
-  if (PLATFORMS_ANY.test(text)) {
+  for (const kind of GROUPS) {
+    if (text === open(kind)) return { at: "open", kind };
+    if (text === close(kind)) return { at: "close", kind };
+  }
+  const kind = text.match(GROUP_ANY)?.[1] as GroupKind | undefined;
+  if (kind !== undefined) {
     context.problem(
-      `writes a platforms marker that is not "${PLATFORMS_OPEN}" or "${PLATFORMS_CLOSE}" on a line of its own, with a blank line after it`,
+      `writes a ${kind} marker that is not "${open(kind)}" or "${close(kind)}" on a line of its own, with a blank line after it`,
     );
   }
   return null;
 }
 
-function checkPlatforms(platforms: PlatformsToken, context: ShapeContext): void {
-  const inner = platforms.tokens.filter((t) => t.type !== "space");
+function checkGroup(group: GroupToken, context: ShapeContext): void {
+  const depth = GROUP_DEPTH[group.kind];
+  const inner = group.tokens.filter((t) => t.type !== "space");
   const first = inner[0];
-  if (first?.type !== "heading" || (first as Tokens.Heading).depth !== 3) {
-    context.problem(`a platforms block starts with a "### " heading`);
+  if (first?.type !== "heading" || (first as Tokens.Heading).depth !== depth) {
+    context.problem(
+      `a ${group.kind} block starts with a ${quotedHeadingMarker(group.kind)} heading`,
+    );
   }
   for (const heading of inner.filter((t): t is Tokens.Heading => t.type === "heading")) {
-    if (heading.depth < 3) {
+    if (heading.depth < depth) {
       context.problem(
-        `a platforms block holds only "### " sections; it holds "${heading.raw.trim()}"`,
+        `a ${group.kind} block holds only ${quotedHeadingMarker(group.kind)} sections; it holds "${heading.raw.trim()}"`,
+      );
+    } else if (
+      group.kind === "providers" &&
+      heading.depth === depth &&
+      !Object.hasOwn(PROVIDER_MARKS, heading.text)
+    ) {
+      context.problem(
+        `a providers block's "## " headings each name a Provider (${Object.keys(PROVIDER_MARKS).join(", ")}); it holds "${heading.raw.trim()}"`,
       );
     }
   }
@@ -209,6 +259,9 @@ function isExternal(href: string): boolean {
 }
 
 const defaultRenderer = new Renderer();
+
+/** The alt text of the hero's frame in the other theme. */
+const HERO_OTHER_ALT = "The same page in the other theme";
 
 /** The marked extension that renders the guide's blocks. */
 export const blocks: MarkedExtension = {
@@ -245,32 +298,64 @@ export const blocks: MarkedExtension = {
       },
     },
     {
-      name: "platforms",
+      name: "group",
       renderer(token) {
+        const { kind, tokens } = token as GroupToken;
+        const depth = GROUP_DEPTH[kind];
         const sections: Token[][] = [];
-        for (const t of (token as PlatformsToken).tokens) {
-          if (t.type === "heading" && (t as Tokens.Heading).depth === 3) sections.push([t]);
+        for (const t of tokens) {
+          if (t.type === "heading" && (t as Tokens.Heading).depth === depth) sections.push([t]);
           else sections.at(-1)?.push(t);
         }
+        const opens = new RegExp(`^<h${depth} id="([^"]+)">([\\s\\S]*?)<\\/h${depth}>`);
         const rendered = sections.map((section) => {
           const html = this.parser.parse(section);
           // The heading's id and inline HTML, its tags dropped for the jump link.
-          const [, id, title] = html.match(/^<h3 id="([^"]+)">([\s\S]*?)<\/h3>/)!;
-          return { html, id: id!, title: title!.replace(/<[^>]*>/g, "") };
+          const [head, id, title] = html.match(opens)!;
+          return { html, head: head!, id: id!, title: title!.replace(/<[^>]*>/g, "") };
         });
-        const jump = rendered.map((s) => `<a href="#${s.id}">${s.title}</a>`).join("");
-        const body = rendered.map((s) => `<section class="platform">${s.html}</section>`).join("");
-        return `<div class="platforms"><nav class="platform-jump" aria-label="Platforms">${jump}</nav>${body}</div>\n`;
+        if (kind === "platforms") {
+          const jump = rendered.map((s) => `<a href="#${s.id}">${s.title}</a>`).join("");
+          const body = rendered
+            .map((s) => `<section class="platform">${s.html}</section>`)
+            .join("");
+          return `<div class="platforms"><nav class="platform-jump" aria-label="Platforms">${jump}</nav>${body}</div>\n`;
+        }
+        const cards = rendered.map(({ html, head, title }) => {
+          const provider =
+            kind === "providers" && Object.hasOwn(PROVIDER_MARKS, title)
+              ? PROVIDER_MARKS[title]
+              : undefined;
+          const marked =
+            provider === undefined
+              ? html
+              : html.replace(
+                  head,
+                  head.replace(
+                    /^(<h\d [^>]*>)/,
+                    `$1<i class="provider-mark ${provider.mark}" aria-hidden="true">${provider.letter}</i>`,
+                  ),
+                );
+          return `<section class="card panel">${marked}</section>`;
+        });
+        return `<div class="${kind === "cards" ? "cards" : `cards ${kind}`}">${cards.join("")}</div>\n`;
       },
     },
     {
       name: "figure",
       renderer(token) {
-        const { light, dark, width, height, alt: altTokens, caption } = token as FigureToken;
+        const { light, dark, width, height, alt: altTokens, caption, hero } = token as FigureToken;
         const alt = this.parser.parseInline(altTokens, this.parser.textRenderer);
         const figcaption =
           caption === null ? "" : `<figcaption>${escapeHtml(caption)}</figcaption>`;
-        return `<figure class="screenshot"><picture><source srcset="${escapeHtml(dark)}" media="(prefers-color-scheme: dark)" /><img src="${escapeHtml(light)}" alt="${escapeHtml(alt)}" width="${width}" height="${height}" loading="lazy" /></picture>${figcaption}</figure>\n`;
+        // The reader's theme; the hero's second <picture> is the other theme,
+        // standing behind it.
+        const picture = (first: string, second: string, altText: string, loading: string) =>
+          `<picture><source srcset="${escapeHtml(second)}" media="(prefers-color-scheme: dark)" /><img src="${escapeHtml(first)}" alt="${escapeHtml(altText)}" width="${width}" height="${height}"${loading} /></picture>`;
+        if (hero) {
+          return `<figure class="screenshot hero"><div class="hero-frames">${picture(light, dark, alt, "")}${picture(dark, light, HERO_OTHER_ALT, "")}</div>${figcaption}</figure>\n`;
+        }
+        return `<figure class="screenshot">${picture(light, dark, alt, ' loading="lazy"')}${figcaption}</figure>\n`;
       },
     },
     {

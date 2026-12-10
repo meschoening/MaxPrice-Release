@@ -22,6 +22,7 @@ import {
 import type { ChartStyle, Span } from "@/state/filters";
 import type { GroupByAxis } from "@/lib/group-by";
 import { densifyDays } from "./daily-rows";
+import { monthDayText } from "./date-range-words";
 import { isLineStyle, lineRequestFor, type TodayClock } from "./line-style";
 import {
   bucketRowsToDailyRows,
@@ -260,6 +261,15 @@ export type ChartSource = {
   isError: boolean;
   errorMessage: string | undefined;
 };
+
+// A bucket label as the chart shows it (#872): a daily branch's `YYYY-MM-DD`
+// as `Oct 8`, the way Projects' panel writes a day; an intraday label, already
+// written for its zone and clock, as it is. `ChartSource.labels` stay the
+// dates they are, which `windowModels` joins rows by; only the axis, the
+// tooltip's head and the legend's moment read this.
+export function chartDayText(label: string): string {
+  return (/^\d{4}-\d{2}-\d{2}$/.test(label) ? monthDayText(label) : null) ?? label;
+}
 
 function queryStatus(q: {
   isPending: boolean;

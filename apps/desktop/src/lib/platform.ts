@@ -1,8 +1,6 @@
-// Host-platform detection for the two places the RENDERER has to know what it
-// is running on. Both are cosmetic-but-real: the popout's macOS corner class
-// (globals.css `.popout-rounded`) and Settings' macOS-only reduce-transparency
-// switch (WebKit ships no `prefers-reduced-transparency`, so macOS is the one
-// platform that cannot detect it and needs an explicit control).
+// Host-platform detection for the places the RENDERER has to know what it is
+// running on: the popout's macOS corner class (globals.css `.popout-rounded`),
+// and the finder's ⌘K or Ctrl+K.
 //
 // `navigator.platform` is deprecated but not going anywhere, and it is the one
 // signal available before any Tauri API resolves — the popout stamps its body

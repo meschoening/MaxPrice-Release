@@ -1,7 +1,9 @@
 import { formatRelativeTime } from "@maxprice/shared";
 import { useHubClients } from "@/state/use-hub-clients";
+import { cardLook, useHubDaemon } from "@/state/use-hub-daemon";
 import { useNowTick } from "@/state/use-now-tick";
 import { dotVariant } from "@/lib/dot-variant";
+import { DaemonCard, StateLine, StateNone } from "@/components/state-lines";
 import {
   clientPrimaryLabel,
   clientStateDot,
@@ -15,23 +17,36 @@ import {
 // language as the Machines card, minus the kebab flows.
 
 export function ClientsRosterCard(): React.ReactElement {
-  const { data, isError, isPending } = useHubClients();
+  const { data, isError, isPending, refetch } = useHubClients();
+  // Greyed while the daemon is not responding (#873).
+  const { daemon, status } = useHubDaemon();
+  const look = cardLook(daemon, status);
   const now = useNowTick();
   const clients = data !== undefined ? sortClients(data.clients) : [];
 
   return (
-    <section className="panel card" aria-label="Connected clients">
+    <DaemonCard look={look} daemon={daemon} title="Connected clients">
       <div className="card-head">
-        <span className="eyebrow">Connected clients</span>
+        <h2 className="ctitle">Connected clients</h2>
         <span className="status">{data !== undefined ? formatCount(clients.length) : "—"}</span>
       </div>
       <div>
+        {/* While the daemon is not responding, its last rows, greyed;
+            until it first answers, DaemonCard's quiet line alone (#873). */}
         {isPending ? (
           <p className="hint">Loading…</p>
-        ) : isError ? (
-          <p className="err">Couldn&rsquo;t reach the hub.</p>
+        ) : isError && (look !== "stale" || data === undefined || data === null) ? (
+          <StateLine
+            tone="bad"
+            title={<>Couldn&rsquo;t reach the hub.</>}
+            action={
+              <button type="button" className="chip" onClick={() => void refetch()}>
+                Try again
+              </button>
+            }
+          />
         ) : clients.length === 0 ? (
-          <p className="hint">No clients connected.</p>
+          <StateNone>No clients connected.</StateNone>
         ) : (
           clients.map((c) => (
             <div key={c.machineId} className="mrow">
@@ -47,6 +62,6 @@ export function ClientsRosterCard(): React.ReactElement {
           ))
         )}
       </div>
-    </section>
+    </DaemonCard>
   );
 }

@@ -1,23 +1,13 @@
 /* The three arrangements, as a value TypeScript can read (map #151 / T13 #164,
-   ADR-0073).
+   ADR-0073), and the component floors pages arrange themselves on.
 
-   The arrangement is a CSS fact — `globals.css`'s "responsive thresholds" block
-   is the source of truth, and every page rule is an `@container content` query
-   against it. This module exists because two things in the app cannot be
-   reached from a container query at all:
-
-     - the wide cost bar is a `Column<Row>` object, and no stylesheet can add a
-       column to a `gridTemplateColumns` computed from TypeScript;
-     - the session timeline's stacked row height is a virtualizer constant,
-       pinned to a fixed `estimateSize` on purpose (appending rows mid-stream
-       must never re-measure), unlike `DataTable`'s self-measuring rows.
-
-   So the numbers below are a SECOND copy of the CSS literals, and a disagreeing
-   copy is the one failure mode here that produces no visual symptom at the
-   boundary it is wrong about — a bar column that appears 40px before the row
-   rearranges reads as a glitch nobody can locate. `arrangement.test.ts` reads
-   `globals.css` and pins every literal in it to the constants here; that test is
-   the whole reason this is a module rather than two inline numbers. */
+   The arrangement is a CSS fact: `globals.css`'s "responsive thresholds" block
+   is the source of truth, and every page rule is an `@container` query against
+   it. The numbers below are a SECOND copy of the CSS literals, which
+   `arrangement.test.ts` reads `globals.css` to pin, so no literal there drifts
+   from what it names. `use-arrangement.ts` reads Live's three-column floor,
+   the one place TypeScript must agree with a query: Live's three columns also
+   show more rows and a second list. */
 
 export type Arrangement = "narrow" | "medium" | "wide";
 
@@ -35,27 +25,47 @@ export const WIDE_MIN_CONTENT = 1520;
    800, so the two are the same boundary in practice. Pinned by the test. */
 export const NARROW_MAX_QUERY = 799.98;
 
-/** The `.tiles` row's own 3-up/duo threshold — a component floor, not a
-    boundary (T2 #153): the sum of the three tiles' floors plus gaps, the
-    middle one the single limit card's (ADR-0142 §2). It rides this module
-    only so the test can tell a deliberate component literal apart from a
-    boundary that has drifted. */
-export const TILES_3UP_MIN_CONTENT = 845;
+/** Live's own Arrangements (ADR-0165 §1), component floors rather than
+    boundaries: one column under 860px of content, Today beside Limits from
+    860px, and three columns, the lists standing beside the rest, from 1400px.
+    They ride this module so the test can tell them apart from a boundary that
+    has drifted, and because the three-column form also shows more rows and a
+    second list, which only TypeScript can decide. */
+export const LIVE_TWO_UP_MIN_CONTENT = 860;
+export const LIVE_THREE_UP_MIN_CONTENT = 1400;
+/** Projects and Session detail take the same two floors (ADR-0167 §1, §8),
+    and write "under 860px" as a max query, which stops just short of 860 as
+    `NARROW_MAX_QUERY` stops short of 800: Projects' list stands alone, and
+    Session detail's facts sit under its figure. */
+export const ONE_COLUMN_MAX_QUERY = 859.98;
+/** At or under this width a Live Container's own rows compact (the `lim`
+    and `went` containers): a Limits row drops its reset words, a window its
+    reset to a line of its own, and a list row its bar. */
+export const LIVE_ROW_COMPACT_MAX_CONTAINER = 479;
 
-/** The sidebar collapse, the narrow boundary expressed in FRAME space:
-    `frame < 1072` = 800 content + 252 sidebar + 20 gap. Placed there so medium
-    sits on both sides of it (ADR-0073). */
-export const SIDEBAR_RAIL_MAX_FRAME = NARROW_MAX_CONTENT + 252 + 20 - 1;
+/** Session detail's own Arrangements (ADR-0167 §8), floors like Live's: the
+    Requests stand beside the leading Container from LIVE_THREE_UP_MIN_CONTENT
+    (1400px), and under 860px of content (ONE_COLUMN_MAX_QUERY) the facts sit
+    under the figure, in four columns, then two at or under
+    SESSION_FACTS_TWO_UP_MAX_CONTENT. */
+export const SESSION_FACTS_TWO_UP_MAX_CONTENT = 559.98;
+/** The Requests' own container (`reqs`, ADR-0167 §10): at or under the
+    first width the pause column goes (a 720 window, and beside the lead at
+    1920), at or under the second, narrower than any window shows them, the
+    model and the running total go too. */
+export const REQUESTS_NO_PAUSE_MAX_CONTAINER = 700;
+export const REQUESTS_NARROWEST_MAX_CONTAINER = 440;
 
-/* The COMPLEMENT of that query, for the rules that must apply on the other
-   side of the same boundary (the durable `[data-collapsed]` set). The two
-   queries have to partition the frame axis with nothing between them, so the
-   step is +0.02 and not +1: `min-width: 1072px` would leave a fractional-DPI
-   width like 1071.33 — Windows hands out `frame` widths in multiples of 1/dpr
-   — matching NEITHER branch, which is the exact hazard NARROW_MAX_QUERY's
-   799.98 exists to avoid. No multiple of 1/dpr lies strictly between 1071 and
-   1071.02, so the pair is one boundary in practice. Pinned by the test. */
-export const SIDEBAR_RAIL_MIN_FRAME_QUERY = SIDEBAR_RAIL_MAX_FRAME + 0.02;
+/** The top bar's three widths, on the `frame` container (the window), as it
+    sheds words (ADR-0162 §1): from this width up each set filter also shows
+    as a chip, */
+export const TOP_BAR_CHIPS_MIN_FRAME = 1500;
+/** at or below this the status words go and the Find field narrows (the
+    Filters panel also drops to two columns, ADR-0162 §4), */
+export const TOP_BAR_COMPACT_MAX_FRAME = 1099;
+/** and at or below this the bar keeps marks and icons alone, and Settings'
+    index becomes a strip above its page (ADR-0164 §1). */
+export const TOP_BAR_ICONS_MAX_FRAME = 899;
 
 export function arrangementFor(contentWidth: number): Arrangement {
   if (contentWidth >= WIDE_MIN_CONTENT) return "wide";

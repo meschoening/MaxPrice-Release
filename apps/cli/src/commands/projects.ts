@@ -41,7 +41,7 @@ export async function projects(parsed: Parsed, io: Io, env: Env = process.env): 
     env,
     undefined,
     io.stderr,
-    { machineDirectory: !flags.json, identity: !flags.json },
+    { machineDirectory: !flags.json, identity: !flags.json, modelProviders: !flags.json },
   );
   const { data, text } = await daemon.request(
     buildReportUrl("/api/projects", normalize(request.input)),

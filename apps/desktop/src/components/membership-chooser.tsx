@@ -121,7 +121,7 @@ export function MembershipChooser({
         ref={menuRef}
         align="start"
         sideOffset={6}
-        className="menu w-auto min-w-[230px] gap-0 rounded-[14px] border-[var(--panel-border)] p-[5px] shadow-none ring-0"
+        className="menu w-auto min-w-[230px] gap-0 p-[5px] ring-0"
         onClick={(event) => event.stopPropagation()}
         onOpenAutoFocus={(event) => {
           event.preventDefault();

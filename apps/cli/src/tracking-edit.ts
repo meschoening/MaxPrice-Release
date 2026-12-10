@@ -4,7 +4,9 @@ import {
   excludeCopy,
   isExcludeArmed,
   LABEL_MAX,
+  type OrganizationsResponse,
   parseSettings,
+  type Provider,
   type Settings,
 } from "@maxprice/shared";
 import { terminalText } from "@maxprice/usage-core/terminal-text";
@@ -107,7 +109,8 @@ export function readInterruptibleLine(prompt: string): Promise<string | null> {
 // ADR-0122 §6: the Desktop client's question (`title`, then its Hub-aware
 // `excludeCopy`), on stderr, then the bare label, from `--confirm` or typed
 // on a terminal; there is no blanket `--yes`. A label that does not match
-// exits 1 before anything is locked or written.
+// exits 1 before anything is locked or written. `provider`: whose Agent's
+// session files the copy names (#827), Anthropic's by default.
 export async function confirmExclude(args: {
   title: string;
   bareLabel: string;
@@ -116,10 +119,14 @@ export async function confirmExclude(args: {
   daemon: Daemon;
   io: Io;
   deps: EditDeps;
+  provider?: Provider;
 }): Promise<void> {
   const { bareLabel, confirm, daemon, io, deps } = args;
   // A Hub configured, connected or not, is told its sessions leave it.
-  const copy = excludeCopy({ hub: daemon.status.hubConnection !== "off" });
+  const copy = excludeCopy({
+    hub: daemon.status.hubConnection !== "off",
+    ...(args.provider === undefined ? {} : { provider: args.provider }),
+  });
   io.stderr.write([terminalText(args.title), ...copy].join("\n\n") + "\n");
   let typed: string | null;
   if (confirm !== undefined) {
@@ -182,6 +189,14 @@ export type Watch<S> = {
   shows: (state: S) => boolean;
   holds: (settings: Settings) => boolean;
 };
+
+// Whether the daemon is still re-walking for an edit: an Organization being
+// re-ingested, or ChatGPT's Codex homes being read again (#827).
+export function rosterRewalking(
+  roster: Pick<OrganizationsResponse, "organizations" | "openaiReading">,
+): boolean {
+  return roster.organizations.some((entry) => entry.reingesting) || roster.openaiReading === true;
+}
 
 // ADR-0122 §6, after the write: until the daemon shows the edit and no
 // Organization is re-walking, with no deadline; Ctrl-C ends the wait, and

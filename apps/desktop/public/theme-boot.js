@@ -1,46 +1,33 @@
-/* Theme + material boot (ADR-0043; reduce-transparency fallback per T4/M8).
+/* Theme boot (ADR-0043, ADR-0160 §4).
    Loaded as a classic script in <head> — the CSP has no 'unsafe-inline', so
-   this cannot live inline in index.html. Stamps a RESOLVED
-   data-theme="light"|"dark" on <html> before first paint; the CSS
-   (packages/glass) keys its single dark block on that attribute. While the
-   stored preference is "system" (key absent), OS flips re-stamp live; the
-   in-app theme chip (lib/theme.ts) writes the same key and re-stamps on
-   cycle. Also stamps data-reduce-transparency (the opaque-material fallback):
-   set when the stored override "maxprice-reduce-transparency" is "1" OR the
-   OS asks via prefers-reduced-transparency — live on Chromium/WebView2;
-   WebKit never matches the query, so on macOS the desktop Settings switch
-   (lib/transparency.ts) is the only driver. Kept byte-identical in all
-   three copies: apps/desktop, apps/hub-desktop and apps/guide, each under
-   public/theme-boot.js (the guide's test holds them so). */
+   this cannot live inline in index.html. Stamps the RESOLVED Theme,
+   data-theme="light"|"black"|"classic", on <html> before first paint; the CSS
+   (packages/glass) keys one block of tokens on each value. Two keys feed it:
+   the Theme preference "maxprice-theme" ("light" | "dark", absent for Match
+   the system) and the Dark theme "maxprice-dark-theme" ("classic", absent for
+   Black). Any other stored value reads as absent, so an upgraded install
+   with a stored "dark" shows Black and nothing migrates (ADR-0160 §3). While
+   the preference is Match the system, OS flips re-stamp live; the in-app
+   theme controls (lib/theme.ts) write the same keys and re-stamp on change.
+   Kept byte-identical in all three copies: apps/desktop, apps/hub-desktop
+   and apps/guide, each under public/theme-boot.js (the guide's test holds
+   them so). The Hub page and the guide never write either key, so they show
+   Light or Black by the browser's setting (ADR-0160 §7). */
 (function () {
   var mq = window.matchMedia("(prefers-color-scheme: dark)");
-  function stamp() {
-    var pref = null;
+  function read(key) {
     try {
-      pref = localStorage.getItem("maxprice-theme");
+      return localStorage.getItem(key);
     } catch {
-      /* storage denied — fall through to the system preference */
+      return null; /* storage denied — fall through to the defaults */
     }
-    var resolved = pref === "light" || pref === "dark" ? pref : mq.matches ? "dark" : "light";
-    document.documentElement.dataset.theme = resolved;
+  }
+  function stamp() {
+    var pref = read("maxprice-theme");
+    var dark = pref === "dark" || (pref !== "light" && mq.matches);
+    var darkTheme = read("maxprice-dark-theme") === "classic" ? "classic" : "black";
+    document.documentElement.dataset.theme = dark ? darkTheme : "light";
   }
   stamp();
   mq.addEventListener("change", stamp);
-
-  var rtMq = window.matchMedia("(prefers-reduced-transparency: reduce)");
-  function stampTransparency() {
-    var override = null;
-    try {
-      override = localStorage.getItem("maxprice-reduce-transparency");
-    } catch {
-      /* storage denied — fall through to the OS signal */
-    }
-    if (override === "1" || rtMq.matches) {
-      document.documentElement.setAttribute("data-reduce-transparency", "");
-    } else {
-      document.documentElement.removeAttribute("data-reduce-transparency");
-    }
-  }
-  stampTransparency();
-  rtMq.addEventListener("change", stampTransparency);
 })();

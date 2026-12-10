@@ -1,87 +1,37 @@
-import { useMemo, useState } from "react";
+import { Fragment, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Check, ChevronDown, ChevronRight, Search, UserRound } from "lucide-react";
-import { accountFilterVisible, formatCost, usageTone, type ScopeSetting } from "@maxprice/shared";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ChevronDown, ChevronRight, Info, Search, UserRound } from "lucide-react";
+import { formatCost, PROVIDER_NAMES, usageTone } from "@maxprice/shared";
 import {
-  accountMenuModel,
-  clearScope,
   foldLine,
   matchAccount,
   MENU_FOLD_AFTER,
   MENU_TOP,
-  onlyScope,
-  PROVIDER_NAMES,
   rankAccounts,
   readoutLine,
-  toggleScope,
-  triggerSummary,
   usageText,
   type AccountMenuModel,
+  type AccountsListMode,
   type MenuAccount,
   type MenuMembership,
   type MenuOrder,
-  type ProviderId,
 } from "@/lib/account-menu";
+import { HIDDEN_SELECTION_NOTE } from "@/lib/organization-scope-view";
 import { nextOptionIndex } from "@/lib/option-keys";
 import { cn } from "@/lib/utils";
-import { useFilters } from "@/state/filters";
-import { useMachineAxis } from "@/state/use-machine-axis";
-import { useMembershipTotals } from "@/state/use-membership-totals";
-import { useNowTick } from "@/state/use-now-tick";
-import { useAccounts, useOrganizationLabels } from "@/state/use-organizations";
-import { useProjectAxis } from "@/state/use-project-axis";
-import { useSettings, useUpdateSettings } from "@/state/use-settings";
+import { OptBox } from "@/components/ui/menu-marks";
+import { ProviderMark } from "@/components/provider-mark";
+import type { ProviderChoice } from "@/lib/provider-scope-view";
+import type { AccountsFilter } from "@/state/use-accounts-filter";
+import { useProviderChoice } from "@/state/use-provider-choice";
 import { SETTINGS_ACCOUNTS_ANCHOR } from "@/lib/connect-flow";
+import { useFiltersPanel } from "@/state/use-set-filters";
 
-// The rail's Provider switch and Account filter (#613 §3, #620 items 1–8,
-// #637): a ranked menu of the tracked Accounts, each with its Memberships
-// nested, that writes the Scope (`settings.scope`). Shown only once two
-// Accounts are tracked (`accountFilterVisible`). The model and every rule are
+// The Accounts list in Filters (ADR-0162 §4; #613 §3, #620 items 1–8, #637):
+// the tracked Accounts, ranked, each with its Memberships nested, writing the
+// Scope (`settings.scope`). Shown whenever there is more than one Membership
+// to choose from (`accountsListMode`). The model and every rule are
 // `lib/account-menu.ts`; the pieces here render it.
-
-export type ProviderChoice = "all" | ProviderId;
-
-// "All / Claude / ChatGPT" above the Account menu, only when the tracked
-// Accounts span two Providers (#613 §3, #620 item 8). Never rendered in the
-// product yet: every Account is Anthropic's (`providerOf`).
-export function ProviderSwitch({
-  providers,
-  value,
-  onChange,
-}: {
-  providers: readonly ProviderId[];
-  value: ProviderChoice;
-  onChange: (p: ProviderChoice) => void;
-}): React.ReactElement | null {
-  if (providers.length < 2) return null;
-  return (
-    <div className="field">
-      <span className="eyebrow">Provider</span>
-      <div className="presets seg" role="group" aria-label="Provider">
-        {(["all", ...providers] as const).map((p) => (
-          <button
-            key={p}
-            type="button"
-            className={cn(value === p && "active")}
-            aria-pressed={value === p}
-            onClick={() => onChange(p)}
-          >
-            {p === "all" ? "All" : PROVIDER_NAMES[p]}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function Box(): React.ReactElement {
-  return (
-    <span className="box" aria-hidden>
-      <Check strokeWidth={3.5} />
-    </span>
-  );
-}
 
 export function AccountAvatar({ account }: { account: MenuAccount }): React.ReactElement {
   if (account.unknown) {
@@ -122,7 +72,7 @@ function MembershipRow({ m, ...h }: { m: MenuMembership } & RowHandlers): React.
         className="am-hit"
         onClick={() => h.onToggle([m.token])}
       >
-        <Box />
+        <OptBox />
         <span className="am-name">
           <span>{m.label}</span>
         </span>
@@ -147,6 +97,7 @@ function AccountRow({
   account,
   order,
   open,
+  pinnedOpen = false,
   shown,
   onOpen,
   ...h
@@ -154,6 +105,8 @@ function AccountRow({
   account: MenuAccount;
   order: MenuOrder;
   open: boolean;
+  // Always open (a one-Account list's Organizations): no chevron to close it.
+  pinnedOpen?: boolean;
   // While searching, the Memberships an Organization match opened.
   shown: ReadonlySet<string> | undefined;
   onOpen: () => void;
@@ -179,7 +132,7 @@ function AccountRow({
           className="am-hit"
           onClick={() => h.onToggle(tokens)}
         >
-          <Box />
+          <OptBox mixed={partial} />
           <AccountAvatar account={account} />
           <span className="am-name">
             <b>{account.label}</b>
@@ -200,7 +153,7 @@ function AccountRow({
         >
           only
         </button>
-        {account.memberships.length > 0 ? (
+        {account.memberships.length > 0 && !pinnedOpen ? (
           <button
             type="button"
             className="am-chev"
@@ -222,6 +175,10 @@ function AccountRow({
 
 export interface AccountMenuContentProps extends RowHandlers {
   model: AccountMenuModel;
+  // "organizations": one Account in several Organizations, listed open, with
+  // no Account-not-known row, since its Organization-axis Scope holds that
+  // usage with the Account's (`accountsListMode`).
+  mode?: AccountsListMode;
   provider: ProviderChoice;
   order: MenuOrder;
   query: string;
@@ -244,14 +201,16 @@ export interface AccountMenuContentProps extends RowHandlers {
 // (`nextOptionIndex`); Tab reaches each row's "only" and chevron.
 export function AccountMenuContent(props: AccountMenuContentProps): React.ReactElement {
   const { model, provider, order, query } = props;
+  const organizations = props.mode === "organizations";
   const inProvider = (a: MenuAccount): boolean => provider === "all" || a.provider === provider;
   const accounts = model.accounts.filter(inProvider);
-  const unknown = model.unknown !== null && inProvider(model.unknown) ? model.unknown : null;
+  const unknown =
+    !organizations && model.unknown !== null && inProvider(model.unknown) ? model.unknown : null;
   const many = accounts.length > MENU_FOLD_AFTER;
   const searching = many && query.trim() !== "";
   const ranked = rankAccounts(accounts, order);
   const touched = (a: MenuAccount): boolean => a.memberships.some((m) => m.selected);
-  const pinned = !model.isAll;
+  const pinned = !model.isAll && !organizations;
   const chosen = pinned
     ? [...ranked.filter(touched), ...(unknown && touched(unknown) ? [unknown] : [])]
     : [];
@@ -273,7 +232,8 @@ export function AccountMenuContent(props: AccountMenuContentProps): React.ReactE
         key={a.key}
         account={a}
         order={order}
-        open={orgHit || props.opened.has(a.key)}
+        open={organizations || orgHit || props.opened.has(a.key)}
+        pinnedOpen={organizations}
         shown={searching ? m.memberships : undefined}
         onOpen={() => props.onOpen(a.key)}
         onToggle={props.onToggle}
@@ -281,11 +241,27 @@ export function AccountMenuContent(props: AccountMenuContentProps): React.ReactE
       />
     );
   };
+  // Both Providers listed (the switch on All): each Provider's Accounts under
+  // its mark and name, in the Providers' order, ranked within it (#801,
+  // ADR-0168's Filters).
+  const grouped = provider === "all" && model.providers.length > 1;
+  const rows = (list: readonly MenuAccount[]): React.ReactNode =>
+    grouped
+      ? PROVIDER_ORDER.filter((p) => list.some((a) => a.provider === p)).map((p) => (
+          <Fragment key={p}>
+            <div className="am-provider">
+              <ProviderMark provider={p} />
+              <span>{PROVIDER_NAMES[p]}</span>
+            </div>
+            {list.filter((a) => a.provider === p).map(row)}
+          </Fragment>
+        ))
+      : list.map(row);
   const matchCount = shown.length + (showUnknown ? 1 : 0);
   return (
     <>
       {many ? (
-        <div className="am-search">
+        <label className="search-field am-search">
           <Search aria-hidden />
           <input
             className="input"
@@ -295,7 +271,7 @@ export function AccountMenuContent(props: AccountMenuContentProps): React.ReactE
             aria-label="Find an Account or Organization"
             onChange={(e) => props.onQuery(e.target.value)}
           />
-        </div>
+        </label>
       ) : null}
       <div
         className="am-scroll"
@@ -323,15 +299,21 @@ export function AccountMenuContent(props: AccountMenuContentProps): React.ReactE
                 Clear
               </button>
             </div>
-            {chosen.map(row)}
+            {rows(chosen)}
             <div className="opt-sep" />
           </>
         ) : null}
         <div className="menu-head am-head">
           <span>
-            {searching ? `Matching · ${matchCount}` : chosen.length > 0 ? "Others" : "All accounts"}
+            {searching
+              ? `Matching · ${matchCount}`
+              : organizations
+                ? "Organizations"
+                : chosen.length > 0
+                  ? "Others"
+                  : "All accounts"}
           </span>
-          {searching ? null : (
+          {searching || organizations ? null : (
             <span className="am-order" role="group" aria-label="Rank by">
               {(["used", "free"] as const).map((o) => (
                 <button
@@ -347,7 +329,7 @@ export function AccountMenuContent(props: AccountMenuContentProps): React.ReactE
             </span>
           )}
         </div>
-        {shown.map(row)}
+        {rows(shown)}
         {many && !searching && rest.length > MENU_TOP ? (
           <button
             type="button"
@@ -360,7 +342,7 @@ export function AccountMenuContent(props: AccountMenuContentProps): React.ReactE
         ) : null}
         {showUnknown ? row(showUnknown) : null}
         {searching && matchCount === 0 ? (
-          <div className="am-empty">No Account or Organization matches.</div>
+          <div className="menu-none">No Account or Organization matches “{query.trim()}”</div>
         ) : null}
       </div>
       <div className="am-foot">
@@ -377,124 +359,56 @@ export function AccountMenuContent(props: AccountMenuContentProps): React.ReactE
   );
 }
 
-// The rail's range and the filters beside the Account filter, which its money
-// follows; never the Scope.
-export interface AccountFilterProps {
-  since: string | undefined;
-  until: string | undefined;
-}
+// The Providers in the order Filters groups them.
+const PROVIDER_ORDER = ["anthropic", "openai"] as const;
 
-export function AccountFilter({ since, until }: AccountFilterProps): React.ReactElement | null {
-  const { data: settings } = useSettings();
-  const update = useUpdateSettings();
-  const { data: accountsData } = useAccounts();
-  const organizationLabels = useOrganizationLabels();
-  const projects = useProjectAxis().projectParams;
-  const models = useFilters((s) => s.models);
-  const machines = useMachineAxis().machineParams;
+// The Accounts column of Filters.
+export function AccountsColumn({ filter }: { filter: AccountsFilter }): React.ReactElement {
   const navigate = useNavigate();
-  const nowMs = useNowTick(60_000);
-  const visible = accountsData !== undefined && accountFilterVisible(accountsData.accounts);
-  // Every Membership's money in the rail's range and filters: all accounts,
-  // whatever the menu selects (#620 item 4).
-  const totalsQ = useMembershipTotals(
-    {
-      since,
-      until,
-      mode: settings?.costMode ?? "auto",
-      tz: settings?.timezone,
-      projects,
-      models,
-      machines,
-      account: ["all"],
-      organization: ["all"],
-    },
-    { enabled: visible },
-  );
-
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [provider, setProvider] = useState<ProviderChoice>("all");
+  const setFiltersOpen = useFiltersPanel((s) => s.setOpen);
+  const provider = useProviderChoice((s) => s.provider);
   const [order, setOrder] = useState<MenuOrder>("used");
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
-
-  const model = useMemo(
-    () =>
-      settings && accountsData
-        ? accountMenuModel({
-            accounts: accountsData.accounts,
-            settings,
-            totals: totalsQ.data?.memberships,
-            organizationLabels,
-            nowMs,
-          })
-        : null,
-    [settings, accountsData, totalsQ.data, organizationLabels, nowMs],
-  );
-  if (!visible || model === null) return null;
-
+  const { model } = filter;
   // A choice whose Provider no tracked Account has any more reads All.
   const shownProvider = provider === "all" || model.providers.includes(provider) ? provider : "all";
-  const write = (scope: ScopeSetting | null): void => {
-    void update({ scope });
-  };
   return (
-    <>
-      <ProviderSwitch providers={model.providers} value={shownProvider} onChange={setProvider} />
-      <div className="field">
-        <span className="eyebrow">Account</span>
-        <Popover
-          open={menuOpen}
-          onOpenChange={(o) => {
-            setMenuOpen(o);
-            if (!o) {
-              setQuery("");
-              setExpanded(false);
-            }
-          }}
-        >
-          <PopoverTrigger
-            className={cn("chip select", model.isDefault && "placeholder")}
-            aria-haspopup="menu"
-          >
-            <span className="truncate">{triggerSummary(model)}</span>
-            <ChevronDown aria-hidden />
-          </PopoverTrigger>
-          <PopoverContent
-            side="right"
-            align="start"
-            sideOffset={14}
-            className="menu am-menu w-[440px] gap-0 rounded-[14px] border-[var(--panel-border)] p-[5px] shadow-none ring-0"
-          >
-            <AccountMenuContent
-              model={model}
-              provider={shownProvider}
-              order={order}
-              query={query}
-              expanded={expanded}
-              opened={opened}
-              onQuery={setQuery}
-              onOrder={setOrder}
-              onExpand={setExpanded}
-              onOpen={(key) => {
-                const next = new Set(opened);
-                if (!next.delete(key)) next.add(key);
-                setOpened(next);
-              }}
-              onToggle={(tokens) => write(toggleScope(model, tokens))}
-              onOnly={(tokens) => write(onlyScope(model, tokens))}
-              onClear={() => write(clearScope())}
-              onManage={() => {
-                setMenuOpen(false);
-                // Settings › Accounts, where they are tracked (#639).
-                void navigate(`/settings#${SETTINGS_ACCOUNTS_ANCHOR}`);
-              }}
-            />
-          </PopoverContent>
-        </Popover>
-        <div className="readout num">{readoutLine(model)}</div>
-      </div>
-    </>
+    <div className="am-column">
+      {filter.hiddenSelection ? (
+        <p className="am-note" role="note">
+          <Info aria-hidden />
+          {HIDDEN_SELECTION_NOTE}
+        </p>
+      ) : null}
+      <AccountMenuContent
+        model={model}
+        mode={filter.mode}
+        provider={shownProvider}
+        order={order}
+        query={query}
+        expanded={expanded}
+        opened={opened}
+        onQuery={setQuery}
+        onOrder={setOrder}
+        onExpand={setExpanded}
+        onOpen={(key) => {
+          const next = new Set(opened);
+          if (!next.delete(key)) next.add(key);
+          setOpened(next);
+        }}
+        onToggle={filter.toggle}
+        onOnly={filter.only}
+        onClear={filter.clear}
+        onManage={() => {
+          // Settings › Accounts, where they are tracked (#639). Filters closes
+          // first: the top bar, and the panel with it, stay across routes.
+          setFiltersOpen(false);
+          void navigate(`/settings#${SETTINGS_ACCOUNTS_ANCHOR}`);
+        }}
+      />
+      {filter.mode === "accounts" ? <div className="readout num">{readoutLine(model)}</div> : null}
+    </div>
   );
 }
