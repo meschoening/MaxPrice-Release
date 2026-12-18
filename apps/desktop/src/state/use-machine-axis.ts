@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import {
-  type HubMachine,
+  type MachineDirectoryEntry,
   expandMachineFilter,
   foldMachines,
   machineUiEnabled,
@@ -20,14 +20,14 @@ import { useMachines } from "./use-machines";
 export type MachineAxis = {
   enabled: boolean;
   self: string | null;
-  directory: HubMachine[];
+  directory: MachineDirectoryEntry[];
   folded: FoldedMachine[];
   effectiveAxes: (axes: GroupByAxis[]) => GroupByAxis[];
   // Alias-closure-expanded machine= values (empty when gated off or no filter).
   machineParams: string[];
 };
 
-const NO_MACHINES: HubMachine[] = [];
+const NO_MACHINES: MachineDirectoryEntry[] = [];
 
 export function useMachineAxis(): MachineAxis {
   const { data: settings } = useSettings();

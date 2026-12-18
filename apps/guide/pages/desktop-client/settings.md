@@ -34,7 +34,7 @@ The index's **Accounts** also carries its dot while a tracked ChatGPT needs you,
 
 ### Home membership
 
-With two or more Accounts of a Provider, the **Home membership** row at the top of its box chooses this machine's [Home membership](../concepts/organizations.md#home-membership), one Organization reached through one Account, listed as **Organization · Account (plan)**. The Home membership is the default [Scope](filters.md#the-scope), and where usage with no attribution evidence counts. The row lists the Memberships of tracked Accounts, so track an Account first to make one of its Organizations Home. Choosing one also tracks its Organization, and while it is Home neither its Account's switch nor its Organization's can be turned off.
+With two or more Accounts of a Provider, the **Home membership** row at the top of its box chooses this machine's [Home membership](../concepts/organizations.md#home-membership), one Organization reached through one Account, listed as **Organization · Account (plan)**. The Home membership is where usage with no attribution evidence counts. The row lists the Memberships of tracked Accounts, so track an Account first to make one of its Organizations Home. Choosing one also tracks its Organization, and while it is Home neither its Account's switch nor its Organization's can be turned off.
 
 ### Claude
 
@@ -75,15 +75,18 @@ At the box's end, **Model limit in the tray popout** shows only when your plan h
 
 The box is headed by ChatGPT's mark, **G**, and its switch, with no **+ Add account**. Its Accounts are the ChatGPT logins of the Codex homes MaxPrice reads, and MaxPrice holds no key for them. Each Account is the same group of rows as a Claude Account, named by the email Codex reports for it on this machine, else **Account user-** and the first characters of its id. It has no **⋯** menu, since a ChatGPT Account takes no label and holds no key to disconnect. On the right sit its state and its switch:
 
-| State                               | Means                                                                                         |
-| ----------------------------------- | --------------------------------------------------------------------------------------------- |
-| **Signed in through Codex**         | A Codex home on this machine is signed in to it, and MaxPrice reads its limits through Codex. |
-| **Codex signed out**                | Codex's login for it expired, was signed out, or is an API key. Limits come from its logs.    |
-| **No Codex to read limits with**    | MaxPrice found no Codex to start. Limits come from Codex's logs alone.                        |
-| **Codex is too old to read limits** | The Codex found is older than 0.154.0. Limits come from Codex's logs alone.                   |
-| **Known from Codex's logs**         | No Codex home here is signed in to it. Its limits are what Codex's logs recorded.             |
+| State                               | Means                                                                                                                  |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **Signed in through Codex**         | A Codex home on this machine is signed in to it, and MaxPrice reads its limits through Codex.                          |
+| **Codex signed out**                | Codex's login for it expired, was signed out, or is an API key. Limits come from its logs.                             |
+| **Codex has not answered**          | Codex has not answered for 30 seconds or more, probably waiting on macOS's keychain prompt. Limits come from its logs. |
+| **No Codex to read limits with**    | MaxPrice found no Codex to start. Limits come from Codex's logs alone.                                                 |
+| **Codex is too old to read limits** | The Codex found is older than 0.154.0. Limits come from Codex's logs alone.                                            |
+| **Known from Codex's logs**         | No Codex home here is signed in to it. Its limits are what Codex's logs recorded.                                      |
 
-**Codex signed out** adds one line under the Account, always in view. It says Codex's login expired, or it uses an API key, and limits come from Codex's logs until you run `codex login` in a terminal, since MaxPrice never signs in to ChatGPT itself. **Copy** copies `codex login`. Run it, and MaxPrice reads the limits again within 5 minutes.
+**Codex signed out** adds one line under the Account, always in view. It says Codex's login expired, or it uses an API key, and limits come from Codex's logs until you run `codex login` in a terminal, since MaxPrice never signs in to ChatGPT itself. **Copy** copies `codex login`. Run it, and MaxPrice reads the limits again within 5 minutes. When that Codex home keeps its login in the macOS keychain, the line also says you may have chosen **Deny** on [the keychain prompt](../concepts/usage-limits.md#the-macos-keychain-prompt), and how to answer it next time.
+
+**Codex has not answered** adds a line too, on a Mac whose Codex home keeps its login in the macOS keychain. macOS is probably asking whether "codex" may use that login, and Codex waits for the answer. Choose **Always Allow** on that prompt, or set [**Codex**](#codex) in Data to the Codex you signed in with. MaxPrice keeps waiting and starts no other Codex for that home meanwhile, and the line goes once Codex answers.
 
 **Its workspaces** sit under it, one row each, as a Claude Account's Organizations do. A workspace nobody renamed is named by its plan, such as **Pro plan**, else **Workspace** and the first 8 characters of its id. Click the name to rename it, as an Organization is renamed. Two ChatGPT workspaces can't share a name, but a ChatGPT workspace may share one with a Claude Organization. [**Not readable now**](../concepts/usage-limits.md#chatgpts-limits) means Codex is signed in to the Account but none of its Codex homes, here or, with a Hub, on a machine connected to it now, has that workspace selected. The workspace keeps its last reading, and its usage still counts while it is tracked. Each workspace has its switch, and the Home membership's is locked on.
 
@@ -145,7 +148,7 @@ This row shows while ChatGPT is tracked. It lists the Codex homes MaxPrice reads
 
 ### Codex
 
-This row shows while ChatGPT is tracked. It names the Codex that MaxPrice starts for a moment every 5 minutes to read ChatGPT's limits, with its version and where it was found, and **Change…** chooses another. With none found, or one older than 0.154.0, the row leads with an amber dot and says limits come from Codex's logs alone, and its button, **Choose Codex…**, picks the Codex to use.
+This row shows while ChatGPT is tracked. It names the Codex that MaxPrice starts for a moment every 5 minutes to read ChatGPT's limits, with its version and where it was found, and **Change…** chooses another. On Windows it also finds the Codex inside the Codex app from the Microsoft Store, and follows it to its new folder after each Store update. With none found, or one older than 0.154.0, the row leads with an amber dot and says limits come from Codex's logs alone, and its button, **Choose Codex…**, picks the Codex to use.
 
 ![Settings › Data with ChatGPT tracked: Claude data paths, Codex data paths listing ~/.codex and ~/.codex-blair, the Codex row reading Codex 0.172.0, found at ~/.local/bin/codex, with Change…, then Timezone, Time format, Week and Cost mode](../../screenshots/settings-data-chatgpt.light.png "Settings › Data, ChatGPT tracked")
 
@@ -181,7 +184,7 @@ This shows how much Claude Code's session logs take, which MaxPrice reads but ne
 
 ### Clean up
 
-**Clean up** frees the space MaxPrice can rebuild, and says how much before you choose it. With a Hub and its [Fleet replica](../concepts/hubs.md#fleet-replica), **Forget N rows…** deletes the usage this machine shared whose session logs are gone, from the Hub too, once you choose **Forget history**, then **Click again to forget**. [Storage in Settings](../concepts/archive.md#storage-in-settings) says what each keeps.
+**Clean up** frees the space MaxPrice can rebuild, and says how much before you choose it. With a Hub and its [Fleet replica](../concepts/hubs.md#fleet-replica), **Forget N rows…** deletes the Claude usage this machine shared whose session logs are gone, from the Hub too, once you choose **Forget history**, then **Click again to forget**. It never touches ChatGPT usage. [Storage in Settings](../concepts/archive.md#storage-in-settings) says what each keeps.
 
 ## Connections
 
@@ -226,7 +229,7 @@ On macOS and Windows, **Start at login** opens MaxPrice when you sign in to your
 **Reset to defaults**, then **Reset**, returns every setting kept in `settings.json` to its default, though its prompt names only three of them. That includes:
 
 - The Hub. MaxPrice leaves it, and forgets its address and password.
-- Your Home and Tracked organizations, and the [Scope](filters.md#the-scope), which returns to the Home membership. At its next start MaxPrice picks a Home again, as at its first launch, and tracks only that one.
+- Your Home and Tracked organizations, and the [Scope](filters.md#the-scope), which returns to everything, **All accounts**. At its next start MaxPrice picks a Home again, as at its first launch, and tracks only that one.
 - Which Providers it counts. ChatGPT is no longer tracked, so Codex's usage leaves this machine's reports and archive. [Tracking ChatGPT](#tracking-a-provider) again reads it back from the logs Codex still keeps.
 - Which [Accounts](../concepts/organizations.md#accounts) it counts. At its next start it counts only the new Home's Account, as at its first launch. That is the Account of the one kept session key that reads Home's Organization, else the one that owns most of its sessions.
 

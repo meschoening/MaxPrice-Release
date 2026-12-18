@@ -34,14 +34,25 @@ The key expires every few weeks. Live's Limits then reads **Key expired**. Copy 
 Once you [track ChatGPT](../desktop-client/settings.md#tracking-a-provider), MaxPrice reads each ChatGPT Membership's limits in two ways:
 
 - **From Codex's logs.** Codex writes its limits into a thread's log as it works, and MaxPrice reads them with the usage. This needs no login and no Codex to start.
-- **From Codex itself.** Every 5 minutes, for each Codex home, MaxPrice starts Codex's own app-server for a moment, asks it for that home's login and limits, and stops it. This read needs Codex 0.154.0 or later, as [Settings › Data › Codex](../desktop-client/settings.md#codex) explains. Only this read sees a workspace's credit limit.
+- **From Codex itself.** Every 5 minutes, for each Codex home, MaxPrice starts Codex's own app-server for a moment, asks it for that home's login and limits, and stops it. This read needs Codex 0.154.0 or later, as [Settings › Data › Codex](../desktop-client/settings.md#codex) explains.
 
 MaxPrice holds no ChatGPT credential. It never opens Codex's login, never asks for a ChatGPT password or token, and never signs in or out. Only Codex touches the login.
 
-Each limit is named by its length, as **5-hour** and **Weekly**. A limit ChatGPT keeps for one model is named by the model, as **Astra weekly**, and the cap a workspace sets on one member's credits is the **Credit limit**. A plan shows only the limits it reports. Credits, a workspace's prepaid balance, are not a limit. [Live](../desktop-client/live.md#credits) lists them apart, under **Credits**, in whole credits and never in dollars.
+Each limit is named by its length, as **5-hour** and **Weekly**. A plan shows only the limits it reports. MaxPrice shows a plan's own limits alone. ChatGPT also reports limits it keeps for one model or one feature, and the **Credit limit**, the cap a workspace sets on one member's credits, which only the read through Codex sees. MaxPrice reads and keeps those, and with a Hub passes them on, but shows them nowhere and leaves them out of the order and the tray's figure. A workspace with nothing else to show reads as credits only while it has credits, and otherwise as no supported limit. Credits, a workspace's prepaid balance, are not a limit. [Live](../desktop-client/live.md#credits) lists them apart, under **Credits**, in whole credits and never in dollars.
 
 MaxPrice shows the newest reading of each limit, from either way of reading and, with a Hub, from any machine. A ChatGPT reading is never greyed, since it was true when it was read, but once it is older than 15 minutes it says so, as **read 40m ago**. A limit whose reset has passed with nothing read since shows **—**, never 0%. While Codex is signed in to a workspace's Account but none of that Account's Codex homes has the workspace selected, the workspace keeps its last reading and adds [**Not readable now**](../desktop-client/live.md#chatgpts-limits). With a Hub, that means no Codex home on any machine connected to it now.
 
 When Codex is signed out, its login expired, or it uses an API key, MaxPrice can't read through Codex, and limits come from Codex's logs alone until you run `codex login` in a terminal. Nothing in MaxPrice signs in for you.
+
+### The macOS keychain prompt
+
+A Codex home whose `config.toml` sets `cli_auth_credentials_store` to `"keyring"` or `"auto"` keeps its login in the macOS keychain, not in a file. Every Codex that OpenAI ships reads the others' login there without asking. A Codex OpenAI didn't sign, such as one built from source, is different: when it signed in and MaxPrice starts another Codex, or the other way round, macOS asks whether "codex" may use your confidential information stored in "Codex Auth". The prompt names Codex, never MaxPrice.
+
+Codex waits for your answer, and so does MaxPrice, starting no other Codex for that home meanwhile. After 30 seconds it says **Codex has not answered**. There are two ways out:
+
+- Choose **Always Allow** on the prompt, with your login keychain password. That read goes through, and no later one asks. **Allow** lets only that one through.
+- Point MaxPrice at the Codex you signed in with: **Change…** in [Settings › Codex](../desktop-client/settings.md#codex), or `maxprice settings set codex-binary <path>` on the [Headless client](../../../cli/README.md#chatgpts-limits-and-codexs-app-server). MaxPrice stops the waiting Codex and reads again with that one at once.
+
+**Deny** makes Codex answer as if it were signed out, so the Account reads **Codex signed out**, and MaxPrice says a Deny may be why. The next read, 5 minutes later, asks again. MaxPrice reads only that one setting of `config.toml`, on a Mac, and never the login itself. A home that keeps its login in a file, and every home on Windows and Linux, never meets the prompt.
 
 A [Hub](hubs.md#what-a-hub-does) never reads ChatGPT. Each client that tracks ChatGPT reports what it read, and the Hub keeps the newest reading of each limit, for each Account in each workspace, from any machine.

@@ -1,5 +1,5 @@
-import { access, constants, open, readdir, realpath, stat } from "node:fs/promises";
-import { delimiter, dirname, join, sep } from "node:path";
+import { access, constants, open, readdir, readlink, realpath, stat } from "node:fs/promises";
+import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { CODEX_APP_SERVER_FLOOR, type CodexBinaryStatus } from "@maxprice/shared";
 
 // Map 10 (#830) — finding the `codex` binary whose app-server reads a ChatGPT
@@ -10,8 +10,9 @@ import { CODEX_APP_SERVER_FLOOR, type CodexBinaryStatus } from "@maxprice/shared
 //      `maxprice settings set codex-binary` writes), when it is new enough;
 //   2. `PATH`, the first `codex` on it that is new enough;
 //   3. the known install locations on this OS (the standalone installer,
-//      npm's vendored native binary, Homebrew, the desktop app and the IDE
-//      extension), the newest of them.
+//      npm's vendored native binary, Homebrew, the desktop app, on Windows
+//      its Microsoft Store package, and the IDE extension), the newest of
+//      them.
 //
 // The status names the binary used, so a set path passed over shows.
 //
@@ -78,11 +79,41 @@ export type CodexSearchHost = {
   env: Record<string, string | undefined>;
 };
 
+// A Microsoft Store package's file, found through the package's app execution
+// aliases (#884). The package's folder,
+// `C:\Program Files\WindowsApps\<Name>_<version>_<arch>__<publisher id>`,
+// changes name at every Store update, and a standard user may not list
+// `WindowsApps`, so it cannot be globbed. Its per-user alias folder,
+// `%LOCALAPPDATA%\Microsoft\WindowsApps\<family>`, has no version in its name
+// and lists normally; each alias in it is a link whose target `readlink`
+// returns (`realpath` and `stat` are refused on one). Any alias whose target
+// passes through a folder of this package gives the package's folder, and
+// `file` under it is the candidate. Nothing else is started or read to find
+// it: no PowerShell, no registry (ADR-0152 §7).
+export type CodexStorePackage = {
+  // The per-user alias folder of the package family.
+  aliases: string;
+  // The package family name, `<Name>_<publisher id>`.
+  family: string;
+  // The candidate's path inside the package's folder.
+  file: string;
+};
+
+// A known location: a path (with `*` segments, see `codexKnownLocations`) or
+// a Store package.
+export type CodexLocation = string | CodexStorePackage;
+
+// The Codex desktop app's Store package (#884): package `OpenAI.Codex`, its
+// CLI at `app\resources\codex.exe`. The package declares no alias for the CLI
+// itself, so `PATH` never finds it.
+export const CODEX_STORE_FAMILY = "OpenAI.Codex_2p2nqsd0c76g0";
+
 // The known install locations on this OS, in order (#818 §6). A location is a
 // binary's path, or an npm package root (`…/node_modules/@openai/codex`),
 // whose vendored native binary is the candidate. A `*` segment matches any
-// directory name there (each IDE extension version, each nvm Node).
-export function codexKnownLocations(host: CodexSearchHost): string[] {
+// directory name there (each IDE extension version, each nvm Node). On
+// Windows the desktop app's is a Store package (`CodexStorePackage`).
+export function codexKnownLocations(host: CodexSearchHost): CodexLocation[] {
   const { platform, home, env } = host;
   const ext = extensionTarget(platform, host.arch);
   const exe = platform === "win32" ? "codex.exe" : "codex";
@@ -106,6 +137,11 @@ export function codexKnownLocations(host: CodexSearchHost): string[] {
     return [
       join(local, "Programs", "OpenAI", "Codex", "bin", "codex.exe"),
       join(roaming, "npm", "node_modules", "@openai", "codex"),
+      {
+        aliases: join(local, "Microsoft", "WindowsApps", CODEX_STORE_FAMILY),
+        family: CODEX_STORE_FAMILY,
+        file: join("app", "resources", "codex.exe"),
+      },
       ...extensions,
     ];
   }
@@ -146,8 +182,57 @@ export function codexPathCandidates(host: Pick<CodexSearchHost, "platform" | "en
     .flatMap((d) => names.map((n) => join(d, n)));
 }
 
-// Every path a location names: its `*` segments matched against what exists.
-async function expand(location: string): Promise<string[]> {
+// A link's target, as `fs.readlink` reads it.
+export type ReadLink = (path: string) => Promise<string>;
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The Store package's candidates: for each alias, in name order, `file` under
+// the package folder its target passes through. A missing alias folder, an
+// alias that cannot be read, and a target outside the package each give none.
+async function storeCandidates(pkg: CodexStorePackage, readLink: ReadLink): Promise<string[]> {
+  const cut = pkg.family.lastIndexOf("_");
+  if (cut <= 0) return [];
+  // `<Name>_<version>_<arch>_<resource id>_<publisher id>`, the resource id
+  // usually empty; never another package whose name starts alike
+  // (`OpenAI.CodexPrimaryRuntime`).
+  const folder = new RegExp(
+    `^${escapeRegExp(pkg.family.slice(0, cut))}_[^_]*_[^_]*_[^_]*_${escapeRegExp(pkg.family.slice(cut + 1))}$`,
+    "i",
+  );
+  let names: string[];
+  try {
+    names = (await readdir(pkg.aliases)).sort();
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const name of names) {
+    let target: string;
+    try {
+      target = resolve(pkg.aliases, await readLink(join(pkg.aliases, name)));
+    } catch {
+      continue;
+    }
+    // The target up to the end of the package's folder.
+    let end = 0;
+    for (const part of target.split(/[\\/]/)) {
+      end += part.length;
+      if (folder.test(part)) {
+        const candidate = join(target.slice(0, end), pkg.file);
+        if (!out.includes(candidate)) out.push(candidate);
+        break;
+      }
+      end += 1;
+    }
+  }
+  return out;
+}
+
+// Every path a location names: its `*` segments matched against what exists,
+// or a Store package's file through its aliases.
+async function expand(location: CodexLocation, readLink: ReadLink): Promise<string[]> {
+  if (typeof location !== "string") return storeCandidates(location, readLink);
   if (!location.includes("*")) return [location];
   const parts = location.split(sep);
   // The root: `/`, or a drive's (`C:` alone would be drive-relative).
@@ -158,9 +243,7 @@ async function expand(location: string): Promise<string[]> {
       paths = paths.map((p) => join(p, part));
       continue;
     }
-    const pattern = new RegExp(
-      `^${part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
-    );
+    const pattern = new RegExp(`^${escapeRegExp(part).replace(/\\\*/g, ".*")}$`);
     const next: string[] = [];
     for (const p of paths) {
       try {
@@ -257,15 +340,20 @@ export type CodexBinaryFinderOptions = {
   // locations: a test's seam, so no test ever finds a real Codex. Each entry
   // is a binary's path or an npm package root, as a known location is.
   // Undefined searches the host's `PATH`, then its known locations.
-  search?: { path: readonly string[]; known: readonly string[] };
+  search?: { path: readonly string[]; known: readonly CodexLocation[] };
   // A binary's `codex --version` output, or null when it cannot answer.
   probeVersion?: (path: string) => Promise<string | null>;
+  // A link's target: `fs.readlink`, unless a test stands in for a link its
+  // host cannot create.
+  readLink?: ReadLink;
 };
 
 export type CodexBinaryFinder = {
   // The binary to read with now, `configured` the user's set path (null or
   // empty when none is set). A `~/` prefix is the user's home.
-  find: (configured: string | null | undefined) => Promise<CodexBinary>;
+  // `signal`, once aborted, stops the search before its next candidate: what
+  // it then returns is partial, for a caller that no longer wants it.
+  find: (configured: string | null | undefined, signal?: AbortSignal) => Promise<CodexBinary>;
 };
 
 // `codex --version`, bounded: a binary that does not answer in 10 s has none.
@@ -298,14 +386,39 @@ export async function probeCodexVersion(path: string): Promise<string | null> {
   }
 }
 
+const ABORTED = Symbol("aborted");
+// `work`, or ABORTED once `signal` aborts first; `work` goes on for whoever
+// else awaits it.
+function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T | typeof ABORTED> {
+  if (signal === undefined) return work;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(ABORTED);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export function createCodexBinaryFinder(opts: CodexBinaryFinderOptions): CodexBinaryFinder {
   const { host } = opts;
   const probe = opts.probeVersion ?? probeCodexVersion;
+  const readLink: ReadLink = opts.readLink ?? ((path) => readlink(path));
   // Per binary file, its version: a promise, so two homes asking at once
   // start one probe.
   const versions = new Map<string, Promise<string | null>>();
 
-  async function versionOf(path: string): Promise<string | null> {
+  async function versionOf(path: string, signal?: AbortSignal): Promise<string | null> {
     let s;
     try {
       s = await stat(path);
@@ -314,6 +427,8 @@ export function createCodexBinaryFinder(opts: CodexBinaryFinderOptions): CodexBi
     }
     const key = `${path}\u0000${s.size}\u0000${s.mtimeMs}`;
     let held = versions.get(key);
+    // Ended while the file was looked at: no new probe starts.
+    if (held === undefined && signal?.aborted) return null;
     if (held === undefined) {
       held = probe(path).then((out) => {
         const version = out === null ? null : codexVersionOf(out);
@@ -330,20 +445,26 @@ export function createCodexBinaryFinder(opts: CodexBinaryFinderOptions): CodexBi
   // with its version; with `untilReads`, stopping at the first new enough,
   // so a usable binary is never held up by probing the ones after it.
   async function binaries(
-    candidates: readonly string[],
+    candidates: readonly CodexLocation[],
     untilReads = false,
+    signal?: AbortSignal,
   ): Promise<Array<{ path: string; version: string }>> {
     const seen = new Set<string>();
     const out: Array<{ path: string; version: string }> = [];
     for (const candidate of candidates) {
-      for (const expanded of await expand(candidate)) {
+      for (const expanded of await expand(candidate, readLink)) {
         for (const native of await nativeOf(expanded, host)) {
+          if (signal?.aborted) return out;
           if (!(await runnable(native, host.platform))) continue;
           // Two names for one file (a link and its target) are one binary.
           const real = await realpath(native).catch(() => native);
           if (seen.has(real)) continue;
           seen.add(real);
-          const version = await versionOf(native);
+          // Ended while the file was looked at: no probe starts, and one
+          // already shared with another home's lookup is not waited on.
+          if (signal?.aborted) return out;
+          const version = await untilAborted(versionOf(native, signal), signal);
+          if (version === ABORTED) return out;
           if (version === null) continue;
           out.push({ path: native, version });
           if (untilReads && codexVersionReads(version)) return out;
@@ -367,24 +488,28 @@ export function createCodexBinaryFinder(opts: CodexBinaryFinderOptions): CodexBi
   }
 
   return {
-    find: async (configured) => {
+    find: async (configured, signal) => {
       const reads = (list: ReadonlyArray<{ path: string; version: string }>) =>
         list.find((b) => codexVersionReads(b.version));
       const set =
         configured == null || configured === ""
           ? []
-          : await binaries([
-              configured === "~" || configured.startsWith("~/")
-                ? join(host.home, configured.slice(2))
-                : configured,
-            ]);
+          : await binaries(
+              [
+                configured === "~" || configured.startsWith("~/")
+                  ? join(host.home, configured.slice(2))
+                  : configured,
+              ],
+              false,
+              signal,
+            );
       const fromSet = reads(set);
       if (fromSet !== undefined) return { kind: "found", ...fromSet };
-      const onPath = await binaries(opts.search?.path ?? codexPathCandidates(host), true);
+      const onPath = await binaries(opts.search?.path ?? codexPathCandidates(host), true, signal);
       const fromPath = reads(onPath);
       if (fromPath !== undefined) return { kind: "found", ...fromPath };
       const known = opts.search?.known ?? codexKnownLocations(host);
-      return verdict([...set, ...onPath, ...(await binaries(known))]);
+      return verdict([...set, ...onPath, ...(await binaries(known, false, signal))]);
     },
   };
 }

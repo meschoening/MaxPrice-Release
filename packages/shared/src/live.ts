@@ -5,7 +5,11 @@ import {
   usageOrganizationsSchema,
 } from "./usage-limits";
 import { hubConnectionSchema } from "./hub";
-import { chatgptMembershipStatusSchema, codexBinaryStatusSchema } from "./chatgpt-limits";
+import {
+  chatgptMembershipStatusSchema,
+  codexBinaryStatusSchema,
+  codexKeychainStatusSchema,
+} from "./chatgpt-limits";
 
 // Wire contract for the Part 3 live data pipeline — the SSE channel the
 // sidecar pushes over (`GET /api/stream`) and the status snapshot endpoint
@@ -246,6 +250,12 @@ export const statusSnapshotSchema = z.object({
   // while ChatGPT is a Tracked provider on a host that reads (the Headless
   // client), from its first read on.
   codexBinary: codexBinaryStatusSchema.optional(),
+  // This machine's Keychain homes (#893, ADR-0175 §3, §4): those whose read
+  // waits on Codex, and the Accounts a signed-out one stands for. Present
+  // only while either holds one and ChatGPT is a Tracked provider on a host
+  // that reads; machine-local, as `codexBinary` is, so a hub-connected client
+  // carries it too.
+  codexKeychain: codexKeychainStatusSchema.optional(),
   // `$CODEX_HOME` from the sidecar's environment, when it is a directory that
   // the settings file's `codexPaths` leaves out (ADR-0153 §7, as #679 flags an
   // unlisted `CLAUDE_CONFIG_DIR`). Absent with no variable, no `codexPaths`

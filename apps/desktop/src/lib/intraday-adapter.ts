@@ -3,7 +3,7 @@ import {
   formatWallDateTime,
   type BucketRow,
   type DailyRow,
-  type HubMachine,
+  type MachineDirectoryEntry,
   type IntradayResponse,
   type TimeDisplay,
   foldMachineEntries,
@@ -147,7 +147,7 @@ export function intradayByProjectToProjectData(
 // per-machine ghost grids ("previousBuckets").
 export function intradayByMachineToMachineData(
   byMachine: NonNullable<IntradayResponse["byMachine"]>,
-  directory: HubMachine[],
+  directory: MachineDirectoryEntry[],
   selfId: string,
   withDate: boolean,
   display: TimeDisplay,

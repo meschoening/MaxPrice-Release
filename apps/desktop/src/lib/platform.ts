@@ -1,5 +1,5 @@
 // Host-platform detection for the places the RENDERER has to know what it is
-// running on: the popout's macOS corner class (globals.css `.popout-rounded`),
+// running on: the popout's macOS frame class (globals.css `.popout-rounded`),
 // and the finder's ⌘K or Ctrl+K.
 //
 // `navigator.platform` is deprecated but not going anywhere, and it is the one

@@ -1,4 +1,5 @@
 import { CHATGPT_NO_READING } from "./chatgpt-phrase";
+import { chatgptLimitsAnswerOf } from "./chatgpt-reading";
 import { abbreviate } from "./figure-format";
 import { corpusIsEmpty } from "./corpus-empty";
 import type { CostMode } from "./cost-mode";
@@ -587,9 +588,9 @@ export type RankedPopoutRow = {
   // one's last known (drawn greyed). Null for every other state, and for a
   // stale reading whose windows have all reset.
   pct: number | null;
-  // `wk` while that window is not the 5-hour one (#610, `windowTag`), and
-  // `credit` for a ChatGPT Credit limit (ADR-0168 §7, `trayWindowTag`).
-  windowTag: "wk" | "credit" | null;
+  // `wk` while that window is not the 5-hour one (#610, `windowTag`;
+  // ChatGPT's by `trayWindowTag`).
+  windowTag: "wk" | null;
   // Its tone (`usageTone`), a Readable reading's only, which `N more`
   // counts hot by: a stale percent is never a live one. No row draws a
   // meter (ADR-0163 §1).
@@ -752,39 +753,37 @@ function moreOf(rest: readonly RankedPopoutRow[]): RankedPopoutMore {
 // (`trayRankedPopoutView`), each row and the head led by its Provider's mark
 // while both Providers show; a ChatGPT Membership alone is the
 // one-Membership Popout of its windows (`chatgptPopoutView`): `5-hour`,
-// `Astra weekly`, `Credit limit`, then its `Credits` line. Board 10's forms.
+// `Weekly`, `30-day`, then its `Credits` line. Board 10's forms. No extra
+// bucket's window and no Credit limit is shown (ADR-0173).
 // A Scope that holds none is drawn as before, by `popoutView` and
 // `rankedPopoutView`.
 
-// A tray window's kind as Claude's, or null for a ChatGPT Credit limit or
-// other window, which no Claude row stands for.
+// A tray window's kind as Claude's, or null for a ChatGPT window of another
+// length, which no Claude row stands for.
 export function liveKindOf(kind: TrayWindowKind): LiveWindowKind | null {
-  return kind === "credit" || kind === "named" ? null : kind;
+  return kind === "named" ? null : kind;
 }
 
 // The head's window and reset: Claude's words (`Weekly limit`, `Fable
-// limit`), a ChatGPT window's by its name (`Credit limit`, `Astra weekly
-// limit`, `30-day limit`).
+// limit`), a ChatGPT window's by its name (`Weekly limit`, `30-day limit`).
 function trayWindowMeta(w: TrayWindow, provider: Provider, now: number): string {
   const label =
     provider === ANTHROPIC_PROVIDER && liveKindOf(w.kind) !== null
       ? rowLabel(liveKindOf(w.kind)!, w.model)
-      : w.kind === "credit"
-        ? chatgptTrayWindowName(w)
-        : `${chatgptTrayWindowName(w)} limit`;
+      : `${chatgptTrayWindowName(w)} limit`;
   return `${label}, resets in ${resetIn(w.resetAtMs - now)}`;
 }
 
 // Why a ChatGPT Membership has no figure to lead with (ADR-0168 §4's words):
-// none read yet, Unreadable, credits alone, or a window whose reset passed
-// with no reading since; else `Nothing used`, as an idle Claude window.
+// none read yet, Unreadable, credits alone or nothing shown at all (no
+// supported limit, ADR-0173), or a window whose reset passed with no reading
+// since; else `Nothing used`, as an idle Claude window.
 export function chatgptIdleNote(m: ChatgptTrayMembership, now: number): string {
   const { reading, readability } = m.status;
   if (reading === null) return "No reading yet";
   if (readability === "unreadable") return "Not readable now";
-  if (reading.windows.length === 0 && reading.creditLimit === undefined) {
-    return reading.credits === undefined ? "Nothing used" : "Credits only";
-  }
+  const answer = chatgptLimitsAnswerOf(reading);
+  if (answer !== "windows") return answer === "credits-only" ? "Credits only" : "No limits";
   const unread = chatgptTrayWindows(m, now).find(
     (w) => w.pct === null && w.readAt !== null && Date.parse(w.readAt) < w.resetAtMs,
   );
@@ -884,7 +883,8 @@ export function trayRankedPopoutLines(memberships: readonly TrayMembership[], no
 
 // A ChatGPT Membership's ranked row (board 10): its most used live window's
 // percent and tag while it drives; else `no reading yet`, `not readable now`,
-// `credits only` or, every window reset with no reading since, an em dash.
+// `credits only` (no window shown, ADR-0173) or, every window reset with no
+// reading since, an em dash.
 function chatgptRankedRow(
   m: ChatgptTrayMembership,
   name: MembershipName,
@@ -892,6 +892,7 @@ function chatgptRankedRow(
 ): RankedPopoutRow {
   const { reading, readability } = m.status;
   const window = trayTopWindow(m, now);
+  const answer = chatgptLimitsAnswerOf(reading);
   const state: RankedPopoutRowState =
     reading === null
       ? "no-reading"
@@ -899,11 +900,11 @@ function chatgptRankedRow(
         ? "unreadable"
         : window !== null
           ? "readable"
-          : reading.windows.length === 0 && reading.creditLimit === undefined
-            ? reading.credits !== undefined
-              ? "credits-only"
-              : "no-limits"
-            : "idle";
+          : answer === "credits-only"
+            ? "credits-only"
+            : answer === "none"
+              ? "no-limits"
+              : "idle";
   const shown = state === "readable" ? window : null;
   return {
     key: m.key,
@@ -953,8 +954,8 @@ export function trayRankedPopoutView(input: TrayRankedPopoutViewInput): RankedPo
   };
 }
 
-// The one-Membership ChatGPT Popout's rows (board 10): every window and the
-// Credit limit, the head's left out (ADR-0163 §1), then the `Credits` line
+// The one-Membership ChatGPT Popout's rows (board 10): every shown window
+// (ADR-0173), the head's left out (ADR-0163 §1), then the `Credits` line
 // while a balance shows. An Unreadable Membership's draw `—`, as an
 // unreadable Claude reading's do.
 export function chatgptPopoutRows(m: ChatgptTrayMembership, now: number): PopoutLimitRow[] {

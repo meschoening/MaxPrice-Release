@@ -160,7 +160,7 @@ export function useSetFilters(): SetFilter[] {
   const setMachines = useFilters((s) => s.setMachines);
   const out: SetFilter[] = [];
   if (accounts?.set) {
-    out.push({ kind: "accounts", summary: accounts.summary, clear: accounts.reset });
+    out.push({ kind: "accounts", summary: accounts.summary, clear: accounts.clear });
   }
   const lists: [FilterKind, FilterOption[], string[], () => void][] = [
     ["projects", options.projects, projectAxis.selected, () => setProjects([])],

@@ -2275,6 +2275,42 @@ mod tests {
     }
 
     #[test]
+    fn only_macos_draws_the_popout_frame() {
+        // Windows 11 rounds the undecorated window and draws its own frame
+        // round it, and that frame is the Popout's only one there (#891): a
+        // hairline of ours inside it was cut at the corners and, wherever
+        // height × scale is not a whole pixel, lost its bottom edge. So the
+        // frame rule keeps its 1px border, which the shell's heights count
+        // (`popout_content_height`), but leaves it transparent, and only the
+        // class main.tsx stamps on macOS colours it. A second rule on the
+        // frame itself, a Theme's say, could paint it again on Windows, so
+        // these two are the only ones. The client's copy pins the same pair
+        // (ADR-0077: a per-app copy).
+        let css = include_str!("../../src/styles/globals.css");
+        let rule = |selector: &str| {
+            css.split(&format!("\n{selector} {{"))
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or_else(|| panic!("globals.css must carry a `{selector}` rule"))
+        };
+        let base = rule(".popout-frame");
+        assert!(
+            base.contains("border: 1px solid transparent;"),
+            "`.popout-frame` must keep a transparent 1px border on every platform, got:{base}"
+        );
+        let macos = rule(".popout-window.popout-rounded .popout-frame");
+        assert!(
+            macos.contains("border-color: var(--panel-border);"),
+            "the macOS rule must colour the frame's border, got:{macos}"
+        );
+        assert_eq!(
+            css.matches(".popout-frame {").count(),
+            2,
+            "only `.popout-frame` and its macOS rule may style the frame itself"
+        );
+    }
+
+    #[test]
     fn the_popout_capability_is_scoped_to_the_popout_window() {
         // The fourth encoding of the same label. A capability whose `windows`
         // scope misses the popout leaves it with NO permissions at all — every

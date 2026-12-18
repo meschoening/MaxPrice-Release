@@ -29,16 +29,47 @@ export function scopeQueryParams(scope: ScopeSetting | null | undefined): ScopeQ
   return params;
 }
 
-// The Scope's params as a cache-key part, for a key that is not a report
-// input (the session-events stream's): each list sorted, empty lists dropped,
-// and undefined for the default Scope, so a key that names no Scope keeps its
-// old shape.
-export function scopeKeyPart(scope: ScopeQueryParams): ScopeQueryParams | undefined {
-  const part: ScopeQueryParams = {};
-  for (const field of ["account", "organization", "memberships", "provider"] as const) {
-    const list = scope[field];
-    if (list !== undefined && list.length > 0) part[field] = [...list].sort();
+// Every `ScopeQueryParams` field, named once. A Record over the type's keys,
+// so a field added to the type fails to compile until it is listed here, and
+// every helper below carries it from then on. Each input once listed the
+// Scope's fields by hand, and the intraday one never gained `provider`: the
+// Live chart ignored the Provider switch on its intraday spans (#888).
+const SCOPE_FIELD_SET: Record<keyof ScopeQueryParams, true> = {
+  account: true,
+  organization: true,
+  memberships: true,
+  provider: true,
+};
+const SCOPE_FIELDS = Object.keys(SCOPE_FIELD_SET) as (keyof ScopeQueryParams)[];
+
+// The Scope's fields of a wider input (a report's or the intraday request's),
+// as they are: the one copy every input that passes a Scope on takes.
+export function pickScope(input: ScopeQueryParams): ScopeQueryParams {
+  const scope: ScopeQueryParams = {};
+  for (const field of SCOPE_FIELDS) {
+    const list = input[field];
+    if (list !== undefined) scope[field] = list;
   }
+  return scope;
+}
+
+// The Scope's fields as a cache key holds them: each list sorted, so the key
+// is order-independent, and empty lists dropped, so a key that names none
+// keeps its old shape.
+export function normalizeScope(input: ScopeQueryParams): ScopeQueryParams {
+  const scope: ScopeQueryParams = {};
+  for (const field of SCOPE_FIELDS) {
+    const list = input[field];
+    if (list !== undefined && list.length > 0) scope[field] = [...list].sort();
+  }
+  return scope;
+}
+
+// The Scope's params as a cache-key part, for a key that is not a report
+// input (the session-events stream's): `normalizeScope`, and undefined for
+// the default Scope, so a key that names no Scope keeps its old shape.
+export function scopeKeyPart(scope: ScopeQueryParams): ScopeQueryParams | undefined {
+  const part = normalizeScope(scope);
   return Object.keys(part).length === 0 ? undefined : part;
 }
 

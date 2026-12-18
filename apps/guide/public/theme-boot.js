@@ -11,8 +11,10 @@
    theme controls (lib/theme.ts) write the same keys and re-stamp on change.
    Kept byte-identical in all three copies: apps/desktop, apps/hub-desktop
    and apps/guide, each under public/theme-boot.js (the guide's test holds
-   them so). The Hub page and the guide never write either key, so they show
-   Light or Black by the browser's setting (ADR-0160 §7). */
+   them so). The Hub page never writes either key, so it shows Light or
+   Black by the browser's setting (ADR-0160 §7). The guide's Theme control
+   (apps/guide/public/theme-toggle.js, ADR-0174) writes the Theme preference
+   alone, by this script's rule, so the guide shows Light or Black too. */
 (function () {
   var mq = window.matchMedia("(prefers-color-scheme: dark)");
   function read(key) {

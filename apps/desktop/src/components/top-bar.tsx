@@ -112,6 +112,7 @@ function useConnectionsInput(now: number): ConnectionsInput {
     machineCount: machineAxis.enabled ? machineAxis.folded.length : 0,
     chatgpt: useLiveStatus((s) => s.chatgpt),
     codexBinary: useLiveStatus((s) => s.codexBinary),
+    codexKeychain: useLiveStatus((s) => s.codexKeychain),
     codexHomes: useLiveStatus((s) => s.codexHomes),
     now,
   };

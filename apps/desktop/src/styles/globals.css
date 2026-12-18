@@ -5393,10 +5393,22 @@ button.acct-org-name:hover {
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
-  width: min(580px, calc(100vw - 48px));
   max-height: 100vh;
   overflow: auto;
-  padding: 24px 0;
+  /* The column scrolls, so it clips whatever is drawn outside its padding
+     box. The inline padding holds a button's focus ring (4px past its edge)
+     and the title dot's halo (3px) inside that box; the width grows by the
+     padding (border-box) and the equal negative margin keeps the content
+     where it was (#905). */
+  width: calc(min(580px, 100vw - 48px) + 16px);
+  margin-inline: -8px;
+  padding: 24px 8px;
+}
+/* No ring on open (#904): StopPage focuses its retry button by script, which a
+   webview may ring as keyboard focus, so it marks the page held until the first
+   key. The shared :focus-visible rule takes over from then. */
+.boot-stop[data-focus-ring="held"] :focus-visible {
+  outline: none;
 }
 .boot-stop .boot-lockup {
   margin-bottom: 22px;
@@ -5540,30 +5552,37 @@ body.popout-window {
   background-image: none;
 }
 
-/* The frame IS the window: a hairline border at the viewport edge (the OS
-   shadow lives outside the opaque window). Every block's ink sits 16px from
-   the edge: the 1px border and 15px of padding. */
+/* Every block's ink sits 16px from the window's edge: a 1px border and 15px
+   of padding. The border is always there, so the box and the shell's
+   heights (popout.rs `popout_content_height`) are the same on every
+   platform, but it is drawn only on macOS (the rule below). On Windows the
+   system draws its own frame round the window, in its own colour, and that
+   frame is the popout's only one (#891): the border stays transparent,
+   showing the ground. */
 .popout-root {
   height: 100vh;
   display: flex;
   flex-direction: column;
   padding: 15px;
-  border: 1px solid var(--panel-border);
+  border: 1px solid transparent;
   font-size: 13px;
   color: var(--text);
 }
-/* macOS gets the mock's radius-14 corners (ADR-0050's deferred aspiration).
-   The curve is TWO halves that must agree: Rust masks the NSWindow's content
+/* macOS frames the popout itself: a hairline in the Theme's border colour,
+   with the mock's radius-14 corners (ADR-0050's deferred aspiration). The
+   curve is TWO halves that must agree: Rust masks the NSWindow's content
    layer to the same radius (lib.rs `round_popout_corners`, which owns the
    number — POPOUT_CORNER_RADIUS — and a test binds it to this rule), and this
    curves the frame that runs along it, so the hairline follows the corner
    instead of being cut square by the mask.
 
-   Class-gated rather than platform-queried because the OTHER platform is
-   already rounded BY SOMEONE ELSE: Win11's DWM curves the undecorated window
-   at its own radius, so drawing ours inside it would show the body's ground
-   in the gap between the two curves. main.tsx stamps the class on macOS. */
+   Class-gated rather than platform-queried because the OTHER platform frames
+   the window itself: Windows 11 rounds the undecorated window and draws its
+   own frame round it, so a hairline of ours inside it would be cut at the
+   corners and, where height × scale is not a whole pixel, lose its bottom
+   edge (#891). main.tsx stamps the class on macOS. */
 .popout-window.popout-rounded .popout-root {
+  border-color: var(--panel-border);
   border-radius: 14px;
 }
 .popout-root .pbody {
@@ -5713,8 +5732,7 @@ body.popout-window {
   color: var(--soft);
 }
 /* #801 slice D (ADR-0168 §7): while both Providers show, a Provider mark
-   leads each row's name and the head's (18px and a 7px gap, board 10), and a
-   Credit limit's `credit` tag takes more room than `wk`. */
+   leads each row's name and the head's (18px and a 7px gap, board 10). */
 .popout-root .pfig-who:has(> .provider-mark),
 .popout-root .prow .pname:has(> .provider-mark) {
   align-items: center;
@@ -5724,14 +5742,8 @@ body.popout-window {
 .popout-root .pfig-who:has(> .provider-mark) {
   --mname-beside: 25px;
 }
-.popout-root .prow .pname:has(> .pwtag.credit) {
-  --mname-beside: 40px;
-}
 .popout-root .prow .pname:has(> .provider-mark):has(> .pwtag) {
   --mname-beside: 47px;
-}
-.popout-root .prow .pname:has(> .provider-mark):has(> .pwtag.credit) {
-  --mname-beside: 65px;
 }
 .popout-root .prow.pmore .name {
   font-size: 12px;

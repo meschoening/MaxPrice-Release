@@ -4,7 +4,9 @@
 // title and lead on the page and each `## ` section in its own Container.
 // Below 920px the bar's links give way to a Menu holding the whole tree, and
 // the index becomes a strip of the section's pages under the bar. Every
-// control is a link or a <details>, so no navigation needs JavaScript.
+// control is a link or a <details>, so no navigation needs JavaScript; the
+// one control that does, the Theme's, ships hidden until its script shows it
+// (ADR-0174 §1, §2).
 import { Fragment, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Icon } from "./icons";
@@ -65,6 +67,7 @@ function Frame({ page, pages, version, intro, sections, headings }: PageView) {
           Releases
           <Icon name="external" />
         </a>
+        <ThemeControl />
         <details className="guide-menu">
           <summary className="chip">Menu</summary>
           <nav className="menu-leaf panel" aria-label="Guide">
@@ -117,6 +120,35 @@ function Identity({ href }: { href: string }) {
       <span className="wordmark">MaxPrice</span>
       <span className="badge">User guide</span>
     </a>
+  );
+}
+
+// The Theme preference the apps keep: Match the system, Light or Dark, whose
+// dark is Black on the guide (ADR-0174 §1). theme-toggle.js marks the stored
+// one, wires the buttons and shows the control; without it the control stays
+// hidden and the guide follows the browser.
+const THEME_PREFS = [
+  { pref: "system", label: "Match the system", icon: "system" },
+  { pref: "light", label: "Light", icon: "light" },
+  { pref: "dark", label: "Dark", icon: "dark" },
+] as const;
+
+function ThemeControl() {
+  return (
+    <div className="seg theme-seg" role="group" aria-label="Theme" hidden>
+      {THEME_PREFS.map(({ pref, label, icon }) => (
+        <button
+          key={pref}
+          type="button"
+          data-theme-pref={pref}
+          aria-pressed="false"
+          aria-label={label}
+          title={label}
+        >
+          <Icon name={icon} />
+        </button>
+      ))}
+    </div>
   );
 }
 

@@ -161,6 +161,7 @@ export function AccountsCluster({
   const hubConnection = useLiveStatus((s) => s.hubConnection);
   const chatgptStatus = useLiveStatus((s) => s.chatgpt);
   const codexBinary = useLiveStatus((s) => s.codexBinary);
+  const codexKeychain = useLiveStatus((s) => s.codexKeychain);
   const codexHomes = useLiveStatus((s) => s.codexHomes);
   const qc = useQueryClient();
   const flow = useConnectFlow();
@@ -194,10 +195,11 @@ export function AccountsCluster({
     () => ({
       memberships: chatgptStatus,
       codexBinary,
+      codexKeychain,
       codexHomes,
       codexPaths: settings?.codexPaths,
     }),
-    [chatgptStatus, codexBinary, codexHomes, settings?.codexPaths],
+    [chatgptStatus, codexBinary, codexKeychain, codexHomes, settings?.codexPaths],
   );
 
   const view: AccountsView | null = useMemo(

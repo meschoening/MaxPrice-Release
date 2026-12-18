@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SCOPE,
   effectiveScope,
   formatMembershipToken,
   headOrganization,
@@ -43,8 +44,10 @@ type ScopeSettings = Pick<
 >;
 
 export interface ScopeView {
-  // The persisted selection, as written: null is the default Scope.
-  selection: ScopeSetting | null;
+  // The Scope applied (`effectiveScope`): the persisted one, or all accounts
+  // (`DEFAULT_SCOPE`) for the default and a selection the controls cannot
+  // show. Never null.
+  selection: ScopeSetting;
   // The report inputs' Scope fields (`ReportQueryInput`, `IntradayHookInput`).
   params: ScopeQueryParams;
   // The Scope's head Organization (the shared head rule, `scope-head.ts` in
@@ -83,16 +86,17 @@ const isKey = (token: string): boolean => token !== SCOPE_ALL && token !== SCOPE
 // `filterVisible` is `persistedScopeShown`'s answer, and the selection is the
 // shared effective-Scope rule's (`effectiveScope`, @maxprice/shared), which
 // the tray readout and the status's head apply too: while the Account filter
-// is hidden only the default Scope and an Organization-axis Scope (which the
-// Accounts list writes on a one-Account install, ADR-0162 §4) are read; any other
-// persisted Scope, a selection made while the filter showed or one left in a
-// hand-edited file, reads as the default Scope (no params), so it never
-// narrows an install that offers no control to undo it, and
-// `hiddenSelection` says so. The file is never rewritten here.
+// is hidden only the default Scope, an Organization-axis Scope (which the
+// Accounts list writes on a one-Account install, ADR-0162 §4) and one that
+// leaves nothing out are read; any other persisted Scope, a selection made
+// while the filter showed or one left in a hand-edited file, reads as the
+// default Scope, all accounts (ADR-0172), so it never narrows an install that
+// offers no control to undo it, and `hiddenSelection` says so. The file is never rewritten here.
 export function scopeView(settings: ScopeSettings | undefined, filterVisible = true): ScopeView {
   const persisted = settings?.scope ?? null;
+  // Never null: the default reads as all accounts (`DEFAULT_SCOPE`, ADR-0172).
   const selection = effectiveScope(persisted, filterVisible);
-  const hiddenSelection = selection !== persisted;
+  const hiddenSelection = persisted !== null && selection !== persisted;
   const home = settings ? homeMembershipOf(settings) : null;
   const homeOrganization = home?.organizationUuid;
   const multi = isMultiOrganization(homeOrganization, settings?.trackedOrganizations);
@@ -112,7 +116,7 @@ export function scopeView(settings: ScopeSettings | undefined, filterVisible = t
   const headPending = settled === undefined;
   const quotaOrganization =
     (resolved !== null && headPending ? headOrganization(resolved, home) : settled) ?? undefined;
-  if (selection === null || settings === undefined) {
+  if (settings === undefined) {
     return {
       selection,
       params,
@@ -210,12 +214,9 @@ export function visibleScopeView(
   return scopeView(settings, persistedScopeShown(accounts));
 }
 
-// What the Account menu selects: the default Scope (the Home membership), all
-// accounts, or a list of Memberships.
-export type ScopeSelection =
-  | { kind: "default" }
-  | { kind: "all" }
-  | { kind: "memberships"; tokens: readonly string[] };
+// What the Account menu selects: all accounts, or a list of Memberships. The
+// default (null) is all accounts too (ADR-0172), so the menu never writes it.
+export type ScopeSelection = { kind: "all" } | { kind: "memberships"; tokens: readonly string[] };
 
 // The `scope` a selection writes. `all` is both axes' `all`: every tracked
 // Membership AND the Unknown ones (rows with no Account). A list is strict: it
@@ -224,10 +225,8 @@ export type ScopeSelection =
 // the two answer differently whenever there is usage of an Account not known,
 // and the menu keeps them distinct. An empty list is written as
 // `[MEMBERSHIP_NONE]`, the empty Scope, since an absent list is the default.
-export function scopeForSelection(selection: ScopeSelection): ScopeSetting | null {
+export function scopeForSelection(selection: ScopeSelection): ScopeSetting {
   switch (selection.kind) {
-    case "default":
-      return null;
     case "all":
       return { account: [SCOPE_ALL], organization: [SCOPE_ALL] };
     case "memberships": {
@@ -237,8 +236,8 @@ export function scopeForSelection(selection: ScopeSelection): ScopeSetting | nul
   }
 }
 
-// The tracked Memberships a Scope holds, for display: the default Scope's Home
-// membership, all accounts' every tracked Membership, a list's listed ones
+// The tracked Memberships a Scope holds, for display: all accounts' (the
+// default's, ADR-0172) every tracked Membership, a list's listed ones
 // that are tracked, and an axis-named Scope (a released file's Organization
 // scope) the ones its axes reach. Resolved by the shared rule against
 // settings, so the menu shows what the sidecar sums, Unknown aside.
@@ -252,12 +251,13 @@ export function selectedMemberships(
 }
 
 // A persisted Scope resolved by the shared rule against settings, as the
-// sidecar resolves the same tokens against the same file.
+// sidecar resolves the same tokens against the same file. The default (null)
+// is all accounts (ADR-0172).
 export function resolvedScopeOf(
   scope: ScopeSetting | null,
   settings: Omit<ScopeSettings, "scope">,
 ): ResolvedScope {
-  const params = scopeQueryParams(scope);
+  const params = scopeQueryParams(scope ?? DEFAULT_SCOPE);
   return resolveScope(
     params.account ?? [],
     params.organization ?? [],
@@ -272,11 +272,11 @@ export function resolvedScopeOf(
 // the tracked sets that write leaves: every token naming an Organization or
 // Account that is no longer tracked is dropped, so excluding an Organization
 // or an Account rewrites the selection that named it. A list or axis that
-// loses every token returns the whole Scope to the default (null) rather than
-// widening: an axis left empty would match any value, and a Membership list
-// left empty would be the empty Scope. `all`, `home`, a malformed token and
-// `MEMBERSHIP_NONE` are kept as written. The same value is returned when
-// nothing is dropped, so an unrelated write leaves the selection alone.
+// loses every token returns the whole Scope to the default (null, all
+// accounts, ADR-0172): an axis left empty would match any value, untracked
+// ones included, and a Membership list left empty would be the empty Scope.
+// `all`, `home`, a malformed token and `MEMBERSHIP_NONE` are kept as
+// written. The same value is returned when nothing is dropped, so an unrelated write leaves the selection alone.
 //
 // Only the persisted selection is pruned: the wire stays strict (#635). A
 // request naming an Account this machine no longer tracks still matches that

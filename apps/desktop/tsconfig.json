@@ -12,6 +12,6 @@
     },
     "baseUrl": "."
   },
-  "include": ["src/**/*"],
+  "include": ["src/**/*", "test/**/*"],
   "exclude": ["src-tauri", "dist", "node_modules"]
 }

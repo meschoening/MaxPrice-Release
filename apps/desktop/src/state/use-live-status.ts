@@ -120,6 +120,10 @@ export type LiveStatusState = {
   // ChatGPT is not tracked.
   chatgpt: NonNullable<StatusSnapshot["chatgpt"]>;
   codexBinary: NonNullable<StatusSnapshot["codexBinary"]> | null;
+  // This machine's Keychain homes (#893, ADR-0175 §3, §4): those whose read
+  // waits on Codex, and the Accounts a signed-out one stands for. Null while
+  // the status carries none.
+  codexKeychain: NonNullable<StatusSnapshot["codexKeychain"]> | null;
   setConnectionState: (state: ConnectionState) => void;
   setBootFailure: (reason: string | null) => void;
   setEngineStop: (reason: string) => void;
@@ -157,6 +161,7 @@ export const useLiveStatus = create<LiveStatusState>((set) => ({
   saturation: null,
   chatgpt: [],
   codexBinary: null,
+  codexKeychain: null,
   setConnectionState: (state) =>
     set((s) => ({
       connectionState: state,
@@ -203,6 +208,7 @@ export const useLiveStatus = create<LiveStatusState>((set) => ({
       saturation: snapshot.saturation ?? null,
       chatgpt: snapshot.chatgpt ?? [],
       codexBinary: snapshot.codexBinary ?? null,
+      codexKeychain: snapshot.codexKeychain ?? null,
     })),
   markEvent: (at) => set({ lastEventAt: at }),
 }));

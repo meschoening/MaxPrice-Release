@@ -30,7 +30,7 @@ import {
   chatgptUserIdSchema,
   hubEventsForgetResponseSchema,
   hubStatusSchema,
-  hubMachinesResponseSchema,
+  machineDirectorySchema,
   hubLabelDirectorySchema,
   hubMembershipAssertionDirectorySchema,
   hubOrganizationsResponseSchema,
@@ -44,7 +44,7 @@ import {
   type ForgetSessionRef,
   type HomeMembership,
   type HubLabelDirectory,
-  type HubMachine,
+  type MachineDirectoryEntry,
   type HubMachineSelfUpdateRequest,
   type LabelEntry,
   type MembershipAssertionEntry,
@@ -537,11 +537,11 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
   // bootSidecar()'s seeded presumption carries.
   let installedHomes: ReadonlyMap<string, string> = publishedHomeOrganizations([], deps.machineId);
   // Hand bootSidecar() the presumption half a directory list implies — only
-  // when it CHANGED. Every GET carries fresh `live`/`lastSeenAt` join fields,
-  // so an unconditional install would mint a new presumption identity, and
-  // clear every report cache in the fleet, on every 5-minute sweep.
+  // when it CHANGED. Every 5-minute sweep re-delivers the directory, so an
+  // unconditional install would mint a new presumption identity, and clear
+  // every report cache in the fleet, on every sweep.
   let installedOpenaiHomes: ReadonlyMap<string, string> = installedHomes;
-  function adoptMachineDirectory(machines: readonly HubMachine[], poke: boolean): void {
+  function adoptMachineDirectory(machines: readonly MachineDirectoryEntry[], poke: boolean): void {
     const homes = publishedHomeOrganizations(machines, deps.machineId);
     const openaiHomes = publishedHomeOrganizations(machines, deps.machineId, OPENAI_PROVIDER);
     if (
@@ -1367,11 +1367,10 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
   // collapses a sweep landing on an in-flight refresh, so it can never stack.
   //
   // Each successful sweep costs one cache write + one machines:changed poke
-  // even when nothing changed, because it can't tell: the hub's rows carry
-  // per-request join fields (`live`, `lastSeenAt`) that differ on every GET, so
-  // there is no honest equality test to gate on. Deliberately accepted — it is
-  // a ~1KB file rewrite and one loopback refetch per five minutes, and it is
-  // exactly what every hub:machines poke already does.
+  // even when nothing changed: it does not compare the answer with the copy.
+  // Deliberately accepted — it is a ~1KB file rewrite and one loopback
+  // refetch per five minutes, and it is exactly what every hub:machines poke
+  // already does.
   let directorySweep: unknown = null;
 
   // ── The shared refresh serializer + fetch ladder ──
@@ -1531,7 +1530,9 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
     const out = await fetchAndParse(
       `${c.url}/api/machines`,
       c.headers,
-      hubMachinesResponseSchema,
+      // The directory of record alone (#848): the Hub's joined stats are
+      // stripped here, before the cache or anything else sees them.
+      machineDirectorySchema,
       "directory",
     );
     // A superseded connection's roster must not overwrite the live cache (nor

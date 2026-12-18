@@ -1,7 +1,11 @@
 import { ACCOUNT_NOT_KNOWN, accountLabel, type AccountEntry } from "./accounts";
-import type { ChatgptLiveReading, ChatgptMembershipStatus, ChatgptWindow } from "./chatgpt-limits";
+import type {
+  ChatgptLiveReading,
+  ChatgptMembershipStatus,
+  ChatgptWindowLength,
+} from "./chatgpt-limits";
 import { chatgptCreditsText, chatgptWindowLabel } from "./chatgpt-phrase";
-import { chatgptWindowReset, compareChatgptWindows } from "./chatgpt-reading";
+import { chatgptShownReading, chatgptWindowReset } from "./chatgpt-reading";
 import {
   byCodeUnit,
   mostUsedWindow,
@@ -230,9 +234,9 @@ export function chatgptTrayMemberships(
 
 // --- Windows -----------------------------------------------------------------
 
-// A window's kind on the tray (`READOUT_WINDOW_KINDS`): Claude's three, a
-// Credit limit, and every other ChatGPT window.
-export type TrayWindowKind = LiveWindowKind | "credit" | "named";
+// A window's kind on the tray (`READOUT_WINDOW_KINDS`): Claude's three, and
+// every other ChatGPT window.
+export type TrayWindowKind = LiveWindowKind | "named";
 
 // One window of a tray Membership.
 export type TrayWindow = {
@@ -240,7 +244,7 @@ export type TrayWindow = {
   // A Model-scoped weekly window's model ("Fable").
   model: string | null;
   // A ChatGPT window's words where its kind's alone would not say them
-  // (`30-day`, `Astra weekly`, `Astra 5-hour`); null otherwise.
+  // (`30-day`, `daily`); null otherwise.
   name: string | null;
   // Its key among its Membership's windows.
   key: string;
@@ -252,23 +256,18 @@ export type TrayWindow = {
   readAt: string | null;
 };
 
-// A ChatGPT window's kind and name (ADR-0168 §7): the 5-hour length the
-// 5-hour kind, the weekly length the weekly kind, each named only beside an
-// extra bucket's name; any other length or a bucket alone `named`.
-function chatgptKind(w: Pick<ChatgptWindow, "bucket" | "length">): {
-  kind: TrayWindowKind;
-  name: string | null;
-} {
-  const label = chatgptWindowLabel(w);
-  if (w.length === "five-hour") {
-    return { kind: "fiveHour", name: w.bucket === undefined ? null : label };
-  }
-  if (w.length === "weekly") return { kind: "weekly", name: w.bucket === undefined ? null : label };
-  return { kind: "named", name: label };
+// A shown ChatGPT window's kind and name (ADR-0168 §7): the 5-hour length the
+// 5-hour kind, the weekly length the weekly kind; any other length `named`,
+// by its length's word.
+function chatgptKind(length: ChatgptWindowLength): { kind: TrayWindowKind; name: string | null } {
+  if (length === "five-hour") return { kind: "fiveHour", name: null };
+  if (length === "weekly") return { kind: "weekly", name: null };
+  return { kind: "named", name: chatgptWindowLabel(length) };
 }
 
-// A ChatGPT Membership's windows, in the order the terminals list them, the
-// Credit limit last. A window whose reset has passed holds no percent.
+// A ChatGPT Membership's shown windows (`chatgptShownReading`, ADR-0173), in
+// the order the terminals list them: no extra bucket's window and no Credit
+// limit. A window whose reset has passed holds no percent.
 export function chatgptTrayWindows(m: ChatgptTrayMembership, nowMs: number): TrayWindow[] {
   return chatgptReadingWindows(m.status.reading, nowMs);
 }
@@ -280,31 +279,18 @@ export function chatgptReadingWindows(
   nowMs: number,
 ): TrayWindow[] {
   if (reading === null) return [];
-  const out: TrayWindow[] = [...reading.windows].sort(compareChatgptWindows).map((w) => {
-    const { kind, name } = chatgptKind(w);
+  return chatgptShownReading(reading).windows.map((w) => {
+    const { kind, name } = chatgptKind(w.length);
     return {
       kind,
       model: null,
       name,
-      key: `${w.bucket ?? ""}/${w.length ?? ""}`,
+      key: w.length,
       pct: chatgptWindowReset(w, nowMs) ? null : w.utilizationPct,
       resetAtMs: Date.parse(w.resetAt),
       readAt: w.readAt,
     };
   });
-  const credit = reading.creditLimit;
-  if (credit !== undefined) {
-    out.push({
-      kind: "credit",
-      model: null,
-      name: null,
-      key: "credit",
-      pct: chatgptWindowReset(credit, nowMs) ? null : credit.utilizationPct,
-      resetAtMs: Date.parse(credit.resetAt),
-      readAt: credit.readAt,
-    });
-  }
-  return out;
 }
 
 // A Membership's most used live window, either Provider's: Claude's by
@@ -343,16 +329,14 @@ export function chatgptTopWindow(
 }
 
 // The tag a window wears beside its percent (ADR-0168 §7): none for a
-// 5-hour window, `credit` for a Credit limit, `wk` for every other.
-export function trayWindowTag(kind: TrayWindowKind): "wk" | "credit" | null {
-  if (kind === "fiveHour") return null;
-  return kind === "credit" ? "credit" : "wk";
+// 5-hour window, `wk` for every other.
+export function trayWindowTag(kind: TrayWindowKind): "wk" | null {
+  return kind === "fiveHour" ? null : "wk";
 }
 
 // A window's name on a row of the one-Membership ChatGPT Popout and its
-// head: `5-hour`, `Weekly`, `Astra weekly`, `30-day`, `Credit limit`.
+// head: `5-hour`, `Weekly`, `30-day`.
 export function chatgptTrayWindowName(w: Pick<TrayWindow, "kind" | "name">): string {
-  if (w.kind === "credit") return "Credit limit";
   const words = w.name ?? (w.kind === "fiveHour" ? "5-hour" : "weekly");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }

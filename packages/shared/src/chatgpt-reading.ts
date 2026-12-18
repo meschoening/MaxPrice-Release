@@ -4,6 +4,7 @@ import {
   type ChatgptCredits,
   type ChatgptLimitsAnswer,
   type ChatgptLiveReading,
+  type ChatgptMembershipStatus,
   type ChatgptUsageSample,
   type ChatgptWindow,
   type ChatgptWindowLength,
@@ -287,16 +288,90 @@ export function chatgptSampleOf(
   };
 }
 
-// A live reading's Limits answer (ADR-0154 §2, ADR-0155 §10): `windows` while
-// it holds a window or the Credit limit, `credits-only` while it holds a shown
-// balance alone, `none` while it holds nothing; null with no reading. A
-// window whose reset has passed is still held, shown as reset.
-export function chatgptLimitsAnswerOf(
+// What every surface shows of a ChatGPT reading (#876, ADR-0173): the
+// windows of the plan's own bucket, those with no `bucket` label, and the
+// balance. An extra bucket's windows (per model or per feature: a reading
+// cannot tell which) and the Credit limit are still read, joined, recorded in
+// the Usage history and carried by hub protocol 9 and the ChatGPT report, but
+// no surface shows, names, counts or ranks them. A plan's own window always
+// has a length (`chatgptWindowOf` keeps no other), so a shown one is named by
+// it alone.
+export type ChatgptShownWindow = Omit<
+  ChatgptLiveReading["windows"][number],
+  "bucket" | "length"
+> & {
+  length: ChatgptWindowLength;
+};
+export type ChatgptShownReading = {
+  windows: ChatgptShownWindow[];
+  credits?: ChatgptLiveReading["credits"];
+};
+
+const isShownWindow = (w: ChatgptLiveReading["windows"][number]): w is ChatgptShownWindow =>
+  w.bucket === undefined && w.length !== undefined;
+
+/**
+ * The items of `reading` a surface shows (ADR-0173): its plan's own windows,
+ * in the order every surface lists them, and its balance. A new object;
+ * `reading` is not touched. A shown reading is a live reading too, so the
+ * rule may be applied again, to the same result.
+ */
+export function chatgptShownReading(reading: ChatgptLiveReading): ChatgptShownReading {
+  return {
+    windows: reading.windows.filter(isShownWindow).sort(compareChatgptWindows),
+    ...(reading.credits === undefined ? {} : { credits: reading.credits }),
+  };
+}
+
+// The Limits answer a reading carries where it leaves this machine or the Hub
+// (ADR-0154 §2, ADR-0155 §10): `windows` while it holds any window or the
+// Credit limit, hidden ones included, `credits-only` while it holds a shown
+// balance alone, `none` while it holds nothing; null with no reading. Hub
+// protocol 9 and the ChatGPT report carry it as they did before ADR-0173;
+// no surface shows it (`chatgptShownAnswer`).
+export function chatgptCarriedAnswerOf(
   reading: ChatgptLiveReading | null,
 ): Exclude<ChatgptLimitsAnswer, "error"> | null {
   if (reading === null) return null;
   if (reading.windows.length > 0 || reading.creditLimit !== undefined) return "windows";
   return reading.credits === undefined ? "none" : "credits-only";
+}
+
+// A live reading's Limits answer as every surface shows it (ADR-0173):
+// `windows` while it shows a window, `credits-only` while it shows a balance
+// alone, `none` while it shows neither; null with no reading. A window whose
+// reset has passed is still held, shown as reset. A reading of an extra
+// bucket or a Credit limit alone is credits only beside a balance, else no
+// supported limit.
+export function chatgptLimitsAnswerOf(
+  reading: ChatgptLiveReading | null,
+): Exclude<ChatgptLimitsAnswer, "error"> | null {
+  return reading === null ? null : chatgptCarriedAnswerOf(chatgptShownReading(reading));
+}
+
+// A carried answer (a Hub's, ADR-0155 §10) as the surfaces show it beside
+// the reading it came with: `windows` is answered again from what that
+// reading shows, which may be a balance alone or nothing; every other answer
+// stands, and so does `windows` with no reading to answer from.
+export function chatgptShownAnswer<A extends ChatgptLimitsAnswer | null>(
+  carried: A,
+  reading: ChatgptLiveReading | null,
+): A | Exclude<ChatgptLimitsAnswer, "error"> {
+  if (carried !== "windows" || reading === null) return carried;
+  return chatgptLimitsAnswerOf(reading)!;
+}
+
+// The status's ChatGPT entry (loopback, ADR-0154 §7), which holds the joined
+// reading and its carried answer, as `maxprice live` and `maxprice status`
+// show it (ADR-0173): its reading's shown items alone and its answer from
+// them, in text and under `--json` alike, so a script reads what the text
+// says. A new object, its keys in the entry's order.
+export function chatgptShownStatus(m: ChatgptMembershipStatus): ChatgptMembershipStatus {
+  return {
+    ...m,
+    limits: chatgptShownAnswer(m.limits, m.reading),
+    reading: m.reading === null ? null : chatgptShownReading(m.reading),
+  };
 }
 
 // Whether a held item's reset has passed (ADR-0152 §4): it shows as reset at
@@ -310,18 +385,17 @@ export function chatgptReadTimeShows(readAt: string, nowMs: number): boolean {
   return nowMs - Date.parse(readAt) > CHATGPT_READ_TIME_AFTER_MS;
 }
 
-// The most used live window's percent, the Credit limit among them, which
+// The most used shown window's percent (`chatgptShownReading`), which
 // orders ChatGPT Memberships as `mostUsedWindow` orders Claude's (ADR-0136
-// §6, ADR-0154 §3); null with no window whose reset is still ahead.
+// §6, ADR-0173); null with no shown window whose reset is still ahead. An
+// extra bucket's window and the Credit limit count for nothing.
 export function chatgptMostUsedPct(
   reading: ChatgptLiveReading | null,
   nowMs: number,
 ): number | null {
   if (reading === null) return null;
   let best: number | null = null;
-  const items: UsageWindow[] = [...reading.windows];
-  if (reading.creditLimit !== undefined) items.push(reading.creditLimit);
-  for (const window of items) {
+  for (const window of chatgptShownReading(reading).windows) {
     if (chatgptWindowReset(window, nowMs)) continue;
     if (best === null || window.utilizationPct > best) best = window.utilizationPct;
   }

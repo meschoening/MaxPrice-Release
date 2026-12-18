@@ -8,7 +8,7 @@ import {
   formatCost,
   groupChildren,
   hasDisclosableChildren,
-  type HubMachine,
+  type MachineDirectoryEntry,
   machineName,
   type ProjectGroup,
   projectOrganizationsCell,
@@ -98,7 +98,7 @@ function text(
 // A project's machines folded through their aliases (ADR-0041), as text:
 // the Desktop draws machine chips here, and the terminal prints none as an
 // em dash, one machine by name, and several as a count.
-function machinesCell(ids: string[], machines: HubMachine[]): string {
+function machinesCell(ids: string[], machines: MachineDirectoryEntry[]): string {
   const folded = foldMachineIdList(ids, machines);
   const [only] = folded;
   if (only === undefined) return "—";

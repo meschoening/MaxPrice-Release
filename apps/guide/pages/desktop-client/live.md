@@ -2,7 +2,7 @@
 
 Live is the page the Desktop client opens on. It shows what you have spent today, your [Usage limits](../concepts/usage-limits.md), a chart of your usage over time, and where the money went. It updates as Claude Code and Codex write their logs.
 
-![Live: Today at $3.72 with 2.6M tokens split by token type, Limits for Northwind Labs on the Max plan at 41% of its 5-hour limit and 44% of its weekly one, and the chart for this week at $54.88, a running total by model](../../screenshots/landing-live.light.png "Live")
+![Live as it opens, on all accounts: Today at $6.40 with 5.1M tokens split by token type, Limits most used first, a row for each Membership: Personal · Account 7b2e4d6f at 64% of its weekly limit, Northwind Labs · Account 7b2e4d6f at 44% and Northwind Labs · Account 3c9a1e5f at 29%, and the chart for this week at $75.39, a running total by model](../../screenshots/landing-live.light.png "Live")
 
 The page has four parts, in the same order at every window size: **Today**, **Limits**, the chart, and **Where it went**. In a narrow window they stand in one column. In a window of middling width Today and Limits sit side by side over the chart and the list. In a wide window the list stands in its own column beside the rest, with a list of models under it.
 
@@ -38,7 +38,7 @@ Under them, a bar splits the day one way, with each part's figure beside its col
 
 **Providers** is offered while the Scope holds both Providers' Memberships and the top bar's Provider switch is on **All**. Its two parts are drawn in the Providers' own colours, orange for Claude and the text colour for ChatGPT, each named with its cost, and the two add up to the tile's figure to the cent.
 
-![The Today tile on Providers: $4.56 and 3.3M tokens, an orange part for Claude at $3.71 and a dark one for ChatGPT at $0.85](../../screenshots/live-today-providers.light.png "Today, by Provider")
+![The Today tile on Providers: $7.27 and 6.1M tokens, an orange part for Claude at $6.40 and a dark one for ChatGPT at $0.87](../../screenshots/live-today-providers.light.png "Today, by Provider")
 
 A choice with only one part is not offered: **Accounts** shows only with two or more [Memberships](../concepts/organizations.md#memberships) in the [Scope](filters.md#the-scope) at work today, and **Machines** only with a [Hub](../concepts/hubs.md#the-machine-filter-and-grouping-by-machine) and two or more machines at work today. When the one you chose is no longer offered, the tile shows **Token types**. MaxPrice remembers your choice on this computer.
 
@@ -56,13 +56,13 @@ Limits shows your [Usage limits](../concepts/usage-limits.md) as claude.ai repor
 - **Weekly** is the share of your weekly limit.
 - **Weekly · Fable**, or another model, is the share of that model's own limit, where the plan limits the model on its own.
 
-A ChatGPT Membership's limits are named by their length, as **5-hour** and **Weekly**. A limit ChatGPT keeps for one model carries the model's name, as **Astra weekly**, and a workspace's credit limit reads **Credit limit**. A plan shows only the limits it has.
+A ChatGPT Membership's limits are named by their length, as **5-hour** and **Weekly**. A plan shows only the limits it has. Live shows the plan's own limits alone: a limit ChatGPT keeps for one model or one feature, and the credit limit a workspace sets, are not shown and don't count toward the order.
 
 ### One Membership
 
 ![Limits for one Membership, Northwind Labs, Max plan beside its heading: 5-hour at 41% on a track from 12:00 PM to Resets 5:00 PM, in 2h 20m, marked by the hour, and Weekly at 44% on a track from Fri 10:00 AM to Resets Fri 10:00 AM, in 1d 19h, marked by the day, each with a tick for the clock](../../screenshots/live-limits.light.png "Limits, one Membership")
 
-While the Scope holds one Membership, as it does by default, Limits names its Organization and its plan beside its heading, as **Max plan** or **Ultra plan**. It draws each limit as its stretch of time: its name over its percent, and a track that runs from when its window opened, named at the left end, to when it resets, at the right, as **Resets 6:40 PM, in 2h 20m**.
+While the Scope holds one Membership, as it does on an install tracking one Account in one Organization, Limits names its Organization and its plan beside its heading, as **Max plan** or **Ultra plan**. It draws each limit as its stretch of time: its name over its percent, and a track that runs from when its window opened, named at the left end, to when it resets, at the right, as **Resets 6:40 PM, in 2h 20m**.
 
 - The fill is the share of the limit used. Its end is not a time. The track's ends and its tick are.
 - The upright tick is the clock, so you can tell a limit filling faster than its window from one keeping pace.
@@ -74,7 +74,7 @@ With one Account tracked, Limits stays on one Membership under every choice of [
 
 ### Several Memberships
 
-With two or more Accounts tracked, once the Scope holds two or more Memberships, as when you tick a second Account in the [Account filter](filters.md#the-account-filter), Limits lists them **Most used first**, one row each:
+With two or more Accounts tracked, while the Scope holds two or more Memberships, as it does by default under **All accounts**, Limits lists them **Most used first**, one row each:
 
 ![Limits under all accounts, most used first: Personal · Account 7b2e4d6f at 64% of its weekly limit, opened to its Weekly and Weekly · Fable meters and This plan has no 5-hour limit, then Northwind Labs under each of the two Accounts at 44% and 29%](../../screenshots/live-limits-rows.light.png "Limits, a row per Membership")
 
@@ -82,7 +82,7 @@ A row names the Organization and shows its most used limit: a meter, that limit 
 
 While both Providers' Memberships show, each row leads with its Provider's mark, **C** for Claude and **G** for ChatGPT, and the two rank in one list by the same rule. Limits are never added up across Providers either.
 
-![Limits under all accounts with both Providers, most used first, each row led by its mark: Personal under Account 7b2e4d6f at 64% of its weekly limit; Pro plan under alex@example.invalid at 62% of its Credit limit, opened to its 5-hour, Weekly, Astra weekly and Credit limit meters; Northwind Labs, ChatGPT's, at 48% weekly, read 40m ago and Not readable now; Northwind Labs, Claude's, at 44%; then Show 2 more, none above 33%, and Credits with Business plan · alex@example.invalid at 1,250](../../screenshots/live-limits-chatgpt.light.png "Limits, both Providers")
+![Limits under all accounts with both Providers, most used first, each row led by its mark: Personal under Account 7b2e4d6f at 64% of its weekly limit; Pro plan under alex@example.invalid at 57% of its weekly limit, opened to its 5-hour and Weekly meters; Northwind Labs, Claude's, at 44%; Plus plan under Account user-4Bl at 33% weekly, read 2h ago; then Show 2 more, none above 48%, and Credits with Business plan · alex@example.invalid at 1,250](../../screenshots/live-limits-chatgpt.light.png "Limits, both Providers")
 
 Four rows show. With five or more Memberships a link under them names the rest, as **Show 2 more, none above 22%**, or **Show 3 more, 1 at 90% or more** when some are close to a limit, and lists them in place. **Show fewer** goes back to four.
 
@@ -106,14 +106,15 @@ Live shows ChatGPT's limits once you [track ChatGPT](settings.md#tracking-a-prov
 - A limit whose reset has passed with nothing read since reads **—** on an empty bar, as **Weekly reset 2h ago, no reading since**. The next Codex session on any machine brings a new reading.
 - While Codex is signed in to a workspace's Account but none of that Account's Codex homes has the workspace selected, the workspace keeps its last reading and adds [**Not readable now**](../concepts/usage-limits.md#chatgpts-limits). With a Hub, the Codex homes on every machine connected to it now count.
 - When Codex is signed out on this machine, or there is no Codex to read with, or it is too old, the row still shows its last reading and says nothing of the fault. What happened and **Open Settings** show under the tracks with one Membership, and in the opened row with several. The top bar's status names the fault, as **Codex signed out**. Run `codex login` in a terminal to sign Codex back in.
+- On a Mac, when Codex has waited 30 seconds or more on [the macOS keychain prompt](../concepts/usage-limits.md#the-macos-keychain-prompt), the row stays as it was too. The same place says Codex has not answered and why, and the top bar's status reads **Codex has not answered**. Choose **Always Allow** on the prompt, or set [**Codex**](settings.md#codex) in Settings › Data to the Codex you signed in with.
 
 ### Credits
 
-ChatGPT workspaces that hold credits are listed under the rows, under **Credits**, a line each with its mark, its name and its balance in whole credits, or **Unlimited**. A workspace that has credits and no limit is listed there alone, not as a row. With one Membership, the same list sits under its limits. A ChatGPT limit whose length is not reported, as the credit limit's is not, draws only its fill and its reset, with no start, tick or marks.
+ChatGPT workspaces that hold credits are listed under the rows, under **Credits**, a line each with its mark, its name and its balance in whole credits, or **Unlimited**. A workspace that has credits and no limit is listed there alone, not as a row. With one Membership, the same list sits under its limits. A workspace whose reading holds none of the plan's own limits is listed under **Credits** while it has credits, and otherwise reads **No usage limits reported**.
 
 ## The chart
 
-![The chart for this week: $54.88, every control beside it, a running total by model, and the legend reading Opus $35.14, Sonnet $18.99, Haiku $0.75 and Last week $50.44](../../screenshots/live-chart-by-model.light.png "The chart, grouped by model")
+![The chart for this week: $75.39, every control beside it, a running total by model, and the legend reading Opus $43.82, Sonnet $30.22, Haiku $1.34 and Last week $69.49](../../screenshots/live-chart-by-model.light.png "The chart, grouped by model")
 
 The chart's title names its span, as **This week**, over the span's total. Every control is in view beside them:
 
@@ -134,7 +135,7 @@ Each entry in the legend under the chart shows its series' figure for the whole 
 
 The dashed entry, named after the span, as **Last week**, **Yesterday** or **Previous hour**, compares with the period before and shows that period's total. Click it to turn the comparison off or on. On **Bars** it draws a dashed cap on each bar at the previous period's figure:
 
-![The chart as bars, one a day for this week, each split by model, with a dashed cap at last week's figure for that day, and Last week $56.77 in the legend](../../screenshots/live-chart-bars.light.png "The chart as bars, with last week's caps")
+![The chart as bars, one a day for this week, each split by model, with a dashed cap at last week's figure for that day, and Last week $76.68 in the legend](../../screenshots/live-chart-bars.light.png "The chart as bars, with last week's caps")
 
 On **Cumulative** it draws a dashed line beside a single line. Split into several lines, the chart draws no comparison line, and the entry's figure is the comparison.
 
@@ -170,7 +171,7 @@ The **by model** menu groups the chart **by machine**, **by provider**, **by mod
 
 Each row's bar is as long as its share of the top row's cost and coloured by the models it used. While the Scope holds both Providers' Memberships, a session leads with its Provider's mark, a project with the mark of each Provider that worked in it, and a model with its Provider's. With the Provider switch on one Provider the marks go. Five rows show. In a wide window nine do, and **Models** leaves the tabs for a list of its own under the first. **All projects** opens [Projects](projects.md), where each project lists [its sessions](projects.md#a-projects-sessions). MaxPrice remembers the tab you chose on this computer.
 
-![Where it went this week, on Projects: northwind-api at D:\code\northwind-api led by both marks, C and G, at $20.54 over 21 sessions, then four projects Claude alone worked in, each led by C, from $10.53 to $7.45](../../screenshots/live-lists-providers.light.png "Where it went, both Providers")
+![Where it went this week, on Projects: northwind-api at D:\code\northwind-api led by both marks, C and G, at $20.81 over 26 sessions, then four projects Claude alone worked in, each led by C, from $10.53 to $9.91](../../screenshots/live-lists-providers.light.png "Where it went, both Providers")
 
 ## Reading the logs again
 

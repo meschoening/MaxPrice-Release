@@ -22,7 +22,7 @@ export function isNoLimitsAnswer(
 // install can show, so the window reads the default Scope until a second
 // Account is tracked. The file keeps it.
 export const HIDDEN_SELECTION_NOTE =
-  "A saved Account selection is not applied while only one Account is tracked. Showing the Home membership.";
+  "A saved Account selection is not applied while only one Account is tracked. Showing all usage.";
 
 // An Organization's Limits answer as the roster reports it: undefined for an
 // unread entry, a uuid the roster lacks, or a roster not yet loaded. A string,

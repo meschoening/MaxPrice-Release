@@ -162,3 +162,45 @@ export const codexBinaryStatusSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("none") }),
 ]);
 export type CodexBinaryStatus = z.infer<typeof codexBinaryStatusSchema>;
+
+// This machine's Keychain homes as its status says them (#893, ADR-0175 §3,
+// §4): a fact of this machine, as the binary found is, never a login state,
+// so no connection, no report to a Hub and no hub protocol moves with it.
+// `waiting` holds each Keychain home whose read has not answered in 30
+// seconds, with the Account it stands for, null when none is known;
+// `signedOut` the Accounts a Keychain home that answered signed out stands
+// for, which may have been a Deny on macOS's prompt. A waiting home's
+// `readElsewhere` says another listed home on this machine, not waiting, is
+// signed in to its Account and reads its limits, so nothing is wrong with
+// them. Present only while one of them holds anything, and ChatGPT is tracked.
+export const codexKeychainStatusSchema = z.object({
+  waiting: z.array(
+    z.object({
+      home: z.string(),
+      accountUuid: chatgptUserIdSchema.nullable(),
+      readElsewhere: z.boolean(),
+    }),
+  ),
+  signedOut: z.array(chatgptUserIdSchema),
+});
+export type CodexKeychainStatus = z.infer<typeof codexKeychainStatusSchema>;
+
+// What a ChatGPT Account's surfaces add to its connection from this
+// machine's Keychain homes (ADR-0175 §4): `waiting` while a home standing for
+// it waits on Codex and no other home here reads it (the waiting home keeps
+// the login it last read, so the connection alone cannot say), and `keychain`
+// while it is signed out and a Keychain home signed out stands for it.
+export type CodexHomeFact = "waiting" | "keychain";
+
+export function codexHomeFact(
+  accountUuid: string,
+  connection: ChatgptConnection | null,
+  keychain: CodexKeychainStatus | undefined,
+): CodexHomeFact | null {
+  if (keychain === undefined) return null;
+  if (keychain.waiting.some((w) => w.accountUuid === accountUuid && !w.readElsewhere)) {
+    return "waiting";
+  }
+  if (connection === "signed-out" && keychain.signedOut.includes(accountUuid)) return "keychain";
+  return null;
+}

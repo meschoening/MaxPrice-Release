@@ -1,6 +1,6 @@
 import {
   byCodeUnit,
-  chatgptLimitsAnswerOf,
+  chatgptCarriedAnswerOf,
   chatgptMembershipKey,
   chatgptUserIdSchema,
   joinChatgptReadings,
@@ -194,7 +194,7 @@ export function createHubChatgpt(opts: HubChatgptOptions): HubChatgpt {
     }
     return {
       organizationUuid: ref.organizationUuid,
-      limits: of.answered && !unreadable ? chatgptLimitsAnswerOf(of.reading) : null,
+      limits: of.answered && !unreadable ? chatgptCarriedAnswerOf(of.reading) : null,
       current: of.reading,
     };
   }

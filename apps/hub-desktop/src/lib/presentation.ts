@@ -41,6 +41,7 @@ import {
   type HubRowStatus,
   type LabelEntry,
   chatgptCreditsText,
+  chatgptLimitsAnswerOf,
   chatgptLimitsItems,
   chatgptMostUsedPct,
   chatgptTopWindow,
@@ -756,10 +757,10 @@ export function chatgptMembershipLines(
 }
 
 // A ChatGPT workspace's one figure (#873), in a Claude line's words: its
-// most used window in flight, tagged as the Popout tags it (ADR-0168 §7),
-// `57% wk`, `40% credit` or `91%` for a 5-hour one; `Idle` when every window
-// has reset; for a reading with no window, its balance, `1,250 credits`, or
-// `No limits`; `Not read yet` before any reading.
+// most used shown window in flight (ADR-0173), tagged as the Popout tags it
+// (ADR-0168 §7), `57% wk` or `91%` for a 5-hour one; `Idle` when every window
+// has reset; for a reading that shows no window, its balance, `1,250
+// credits`, or `No limits`; `Not read yet` before any reading.
 export function chatgptFigure(reading: ChatgptLiveReading | null, nowMs: number): string {
   if (reading === null) return HUB_LINE_WORDS.notRead;
   const top = chatgptTopWindow(reading, nowMs);
@@ -767,10 +768,14 @@ export function chatgptFigure(reading: ChatgptLiveReading | null, nowMs: number)
     const tag = trayWindowTag(top.kind);
     return `${Math.round(top.pct)}%${tag === null ? "" : ` ${tag}`}`;
   }
-  if (reading.windows.length > 0 || reading.creditLimit !== undefined) return HUB_LINE_WORDS.idle;
-  return reading.credits === undefined
-    ? HUB_LINE_WORDS.noLimits
-    : chatgptCreditsText(reading.credits);
+  switch (chatgptLimitsAnswerOf(reading)) {
+    case "windows":
+      return HUB_LINE_WORDS.idle;
+    case "credits-only":
+      return chatgptCreditsText(reading.credits!);
+    default:
+      return HUB_LINE_WORDS.noLimits;
+  }
 }
 
 // An Account of either Provider, as the one list ranks them.

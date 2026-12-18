@@ -54,6 +54,7 @@ import {
   type DiscoveredOrg,
   type DiscoverOrgsResponse,
   type ErrorResponse,
+  forgetSessionRef,
   type ForgetSessionRef,
   type MembershipTotalsResponse,
   MEMBERSHIP_TOTALS_PATH,
@@ -2459,7 +2460,13 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
           };
           return c.json(body, 409);
         }
-        const result = await deps.storageActions.forget(forgetSessions);
+        // Each session as a bare pair ref (#879). The classifier's `rows` is a
+        // row COUNT for the dialog, while a forget ref's `rows` names the
+        // rows themselves (#777): passed through, a count read as a row list
+        // dropped every session and Forget sent the Hub nothing.
+        const result = await deps.storageActions.forget(
+          forgetSessions.map((session) => forgetSessionRef(session)),
+        );
         if (!result.ok) {
           // `landed` rides the SENTENCE, not a field: the error envelope
           // { error, issues? } is pinned repo-wide (packages/shared/src/error.ts)

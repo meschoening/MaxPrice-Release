@@ -211,7 +211,7 @@ function FiltersPanel(): React.ReactElement {
 
 // A column with its head: the filter's name and what it holds, "All" for a
 // list with nothing ticked. `set` marks a value that narrows; the Accounts
-// column names what the Scope holds whether or not it is the default.
+// column names what the Scope holds whether or not it narrows.
 function FilterColumn({
   title,
   summary,

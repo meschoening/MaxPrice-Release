@@ -752,10 +752,10 @@ export function buildHubApp(deps: BuildHubAppDeps): Hono {
     // restore changes the epoch (ADR-0130).
     // lastPushAt is joined LIVE below and is never part of this cached map.
     // The stats count a machine's Claude rows alone (ADR-0155 §7): the hub
-    // tray app's Machines card and every Desktop client's machine list read
-    // them, and both count Claude's alone (Map 11 drew ChatGPT's Accounts and
-    // logins, #801, not its rows per machine), so a peer's Codex rows move
-    // neither its count nor its last event. Residual: in a fleet holding
+    // tray app's Machines card reads them (a client's copy of the directory
+    // keeps none of them, #848), and counts Claude's alone (Map 11 drew
+    // ChatGPT's Accounts and logins, #801, not its rows per machine), so a
+    // peer's Codex rows move neither its count nor its last event. Residual: in a fleet holding
     // Codex rows, a purge's confirmation counts the machine's Claude rows
     // while the purge removes its Codex rows too; it heals when the Machines
     // card counts ChatGPT's rows.

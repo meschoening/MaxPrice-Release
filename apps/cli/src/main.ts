@@ -66,12 +66,13 @@ const SCOPE_HELP = `--provider, --account and --org name the Scope, the Membersh
 describes. Each repeats to name more, and the three intersect: every tracked
 Membership of a Provider --provider names whose Account is one --account
 names and whose Organization is one --org names. One left out matches any;
-with none, the Scope is the Home membership, each Tracked provider's. all on
-any matches any, and home names that side of each Home membership. A name is
-matched among the Accounts and Organizations of the Providers --provider
-names; a label both Providers answer to needs --provider. The usage whose
-Account is not known is in the Scope unless every --account is a name
-rather than all or home.
+with neither --account nor --org, the Scope is all accounts, every tracked
+Membership, as the Desktop client opens. all on any matches any, and home
+names that side of each Home membership, so --account home --org home is
+each Tracked provider's Home membership. A name is matched among the
+Accounts and Organizations of the Providers --provider names; a label both
+Providers answer to needs --provider. The usage whose Account is not known
+is in the Scope unless every --account is a name rather than all or home.
 
 While the Scope spans both Providers, every Cost and Total is one figure
 over both; --provider claude or --provider chatgpt splits it.`;
@@ -141,8 +142,12 @@ prints once and does not refresh.
     Today         $10.75  8.2M tok
 
 The limits are one Organization's: Home's while the Scope holds the Home
-membership, as with no flag and under --org all, else the one it names. Its
-plan follows its label in parentheses, unless the label is the plan. A line
+membership, as with no flag and under --org all, else the one it names.
+While two or more Accounts are tracked and the Scope holds one of their
+Memberships, as --account home --org home does, they are that Membership's
+own, read with its Account's key, never another Account's in the same
+Organization. Its plan follows its label in parentheses, unless the label
+is the plan. A line
 prints for each limit window the plan reports: on a plan with no 5-hour
 limit the 5-hour line reads "none on" and the plan (none on Ultra), and an
 Organization with no weekly limit prints no weekly line. A Model-scoped
@@ -150,9 +155,14 @@ weekly limit adds its own line, named by the model it limits (Fable limit).
 
 A limit prints — when it has no fresh reading (no limits connection, an
 idle window, or a reading whose reset has passed), and then no reset time.
+For one Membership of several Accounts, an expired key's last reading
+prints each percent marked stale, and a Membership with no reading says
+not connected, not readable now or no limits on each line, as the list
+below says it.
 Today is the cost and tokens of the day in the timezone setting, or with none
-set, the zone this shell is in (TZ); under --org all it is every Tracked
-organization's, and reads "Today · all".
+set, the zone this shell is in (TZ); with no flag or under --org all it is
+every Tracked organization's, and reads "Today · all" while two or more are
+tracked.
 
 While two or more Accounts are tracked and the Scope holds two or more of
 their Memberships, the panel lists them all, with nothing folded:
@@ -173,8 +183,8 @@ every limit window with its reset, a window with no live reading as —, and
 "no 5-hour limit" where the plan has none; an expired key's last reading is
 marked stale, and a Membership with no reading says not connected, not
 readable now or no limits. Today is the Scope's day, named for it as the
-report headers name the Scope. A Scope that holds one Membership, as with
-no flag, prints the panel above.
+report headers name the Scope. A Scope that holds one of their
+Memberships prints the panel above, filled from that Membership's reading.
 
 The ChatGPT lines print while ChatGPT is tracked and the Scope spans it, and
 Claude's limits while it spans Claude: under --provider chatgpt the panel is
@@ -185,11 +195,12 @@ Options:
 ${SCOPE_OPTIONS_HELP}
   --json               Print {"usage":…,"today":…}: the daemon's
                        /api/usage/current and /api/daily responses the
-                       panel reads, each verbatim. For the panel of several
-                       Memberships, {"accounts":…,"today":…}: /api/accounts
-                       and /api/daily. With no Claude in the Scope,
-                       {"today":…}. While the ChatGPT lines print, each adds
-                       "chatgpt":[…]
+                       panel reads, each verbatim. While two or more
+                       Accounts are tracked and the Scope holds one or more
+                       of their Memberships, {"accounts":…,"today":…}:
+                       /api/accounts and /api/daily. With no Claude in the
+                       Scope, {"today":…}. While the ChatGPT lines print,
+                       each adds "chatgpt":[…]
   -h, --help           Show this help
 
 ${SCOPE_HELP}
@@ -814,8 +825,8 @@ const HOME_HELP = `Usage: maxprice home [--json]
                          [--provider <provider>]
 
 Show or choose the Home membership: the Account and Organization a report
-describes with no --account or --org, and the one this machine's usage with
-no Account or Organization evidence counts under. Every verb needs the
+describes under --account home --org home, and the one this machine's usage
+with no Account or Organization evidence counts under. Every verb needs the
 daemon and first waits for its initial scan, saying scanning… on a terminal.
 
   home  One line per Tracked provider: the Home membership's Organization

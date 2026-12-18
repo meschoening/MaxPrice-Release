@@ -2,13 +2,14 @@ import type {
   ChatgptConnection,
   ChatgptCredits,
   ChatgptLiveReading,
-  ChatgptWindow,
+  ChatgptWindowLength,
+  CodexHomeFact,
 } from "./chatgpt-limits";
 import {
   chatgptMostUsedPct,
   chatgptReadTimeShows,
+  chatgptShownReading,
   chatgptWindowReset,
-  compareChatgptWindows,
 } from "./chatgpt-reading";
 import { accountLabel } from "./accounts";
 import { formatRemainingLong } from "./figure-format";
@@ -19,11 +20,12 @@ import type { MembershipReadability, UsageWindow } from "./usage-limits";
 
 // The one phrase for a ChatGPT Membership's limits (ADR-0154 §7, #829), which
 // `maxprice live`'s Limits list, `maxprice status`'s lines and
-// `maxprice-hub status`'s Membership lines (#831) print: the windows by length, then
-// each extra bucket's, then the Credit limit, then the balance, joined by
-// ` · `.
+// `maxprice-hub status`'s Membership lines (#831) print: the shown windows
+// (`chatgptShownReading`, the plan's own) by length, then the balance,
+// joined by ` · `. No extra bucket's window and no Credit limit is said
+// (ADR-0173).
 //
-//   weekly 41% (resets in 3d 4h) · credit limit 40% (resets in 12d 3h) · 1,250 credits
+//   weekly 41% (resets in 3d 4h) · 1,250 credits
 //   credits only · 8,400 credits
 //
 // Each window wears its reset as Claude's do on a Limits line: the 5-hour
@@ -38,17 +40,14 @@ export type ChatgptPhraseOptions = {
   // A percent as the surface prints it, `41%` by default; a terminal paints
   // it by its tone.
   pct?: (pct: number) => string;
-  // Outside text (an extra bucket's name, as ChatGPT gives it) made safe for
-  // the surface; unchanged by default.
-  text?: (value: string) => string;
 };
 
 // The phrase of a Membership with no reading yet.
 export const CHATGPT_NO_READING = "no reading yet";
 
-// A window's name on the phrase (ADR-0152 §3): its length, after its extra
-// bucket's name when it has one.
-const LENGTH_WORDS: Record<NonNullable<ChatgptWindow["length"]>, string> = {
+// A shown window's name (ADR-0152 §3): its length's word. A shown window is
+// the plan's own, so no bucket's name is ever part of it (ADR-0173).
+const LENGTH_WORDS: Readonly<Record<ChatgptWindowLength, string>> = {
   "five-hour": "5-hour",
   daily: "daily",
   weekly: "weekly",
@@ -56,17 +55,9 @@ const LENGTH_WORDS: Record<NonNullable<ChatgptWindow["length"]>, string> = {
   yearly: "yearly",
 };
 
-export function chatgptWindowLabel(
-  window: Pick<ChatgptWindow, "bucket" | "length">,
-  text: (value: string) => string = (value) => value,
-): string {
-  const length = window.length === undefined ? null : LENGTH_WORDS[window.length];
-  if (window.bucket === undefined) return length ?? "";
-  return length === null ? text(window.bucket) : `${text(window.bucket)} ${length}`;
+export function chatgptWindowLabel(length: ChatgptWindowLength): string {
+  return LENGTH_WORDS[length];
 }
-
-// The Credit limit's name: it reports no length (ADR-0154 §3).
-const CREDIT_LIMIT_LABEL = "credit limit";
 
 // A shown balance in whole credits, rounded down so it never overstates
 // (ADR-0154 §1): `1,250 credits`, `unlimited credits`. A balance ChatGPT sent
@@ -90,8 +81,8 @@ function floorDecimal(value: string): bigint | null {
   return /[1-9]/.test(fraction) ? -whole - 1n : -whole;
 }
 
-// The time words of one window or the Credit limit: its reset, and its read
-// time once that shows.
+// The time words of one window: its reset, and its read time once that
+// shows.
 function windowPart(
   label: string,
   window: UsageWindow & { readAt: string },
@@ -138,15 +129,11 @@ export function chatgptLimitsItems(
   options: ChatgptPhraseOptions,
 ): string[] {
   if (reading === null) return [CHATGPT_NO_READING];
-  const items = [...reading.windows]
-    .sort(compareChatgptWindows)
-    .map((w) =>
-      windowPart(chatgptWindowLabel(w, options.text), w, w.length === "five-hour", options),
-    );
-  if (reading.creditLimit !== undefined) {
-    items.push(windowPart(CREDIT_LIMIT_LABEL, reading.creditLimit, false, options));
-  }
-  const balance = reading.credits;
+  const shown = chatgptShownReading(reading);
+  const items = shown.windows.map((w) =>
+    windowPart(chatgptWindowLabel(w.length), w, w.length === "five-hour", options),
+  );
+  const balance = shown.credits;
   const credits =
     balance === undefined
       ? null
@@ -159,19 +146,31 @@ export function chatgptLimitsItems(
   return credits === null ? items : [...items, credits];
 }
 
+// What an Account's surfaces say while a Keychain home standing for it waits
+// on Codex (#893, ADR-0175 §4): its row, the top bar and a terminal line.
+export const CODEX_NOT_ANSWERED = "Codex has not answered";
+
+// What a terminal line ends with for an Account a signed-out Keychain home
+// stands for (ADR-0175 §4): MaxPrice cannot tell a Deny from a sign-out.
+export const CODEX_KEYCHAIN_SIGNED_OUT = "Codex signed out, or its keychain prompt was denied";
+
 // What a ChatGPT Membership's line says after its phrase of its Account's
 // login (ADR-0152 §6, #830): a Codex home signed out (or expired, or an
 // API-key login), no `codex` to read with, or, its Account connected, no
 // home with this workspace selected (an Unreadable membership). Null while
 // it reads, and for an Account known from its logs alone. `maxprice`'s
-// lines and `maxprice-hub status`'s say the same (#831).
+// lines and `maxprice-hub status`'s say the same (#831). `fact` is what this
+// machine's Keychain homes add (`codexHomeFact`, ADR-0175 §4): a Hub, which
+// has none, passes none.
 export function chatgptLoginWords(
   connection: ChatgptConnection | null,
   readability: MembershipReadability | null,
+  fact: CodexHomeFact | null = null,
 ): string | null {
+  if (fact === "waiting") return CODEX_NOT_ANSWERED;
   switch (connection) {
     case "signed-out":
-      return "Codex signed out";
+      return fact === "keychain" ? CODEX_KEYCHAIN_SIGNED_OUT : "Codex signed out";
     case "no-codex":
       return "no codex to read limits with";
     case "connected":

@@ -7,6 +7,8 @@ mod job_object;
 #[cfg(any(target_os = "macos", test))]
 mod macos_popout;
 mod popout;
+#[cfg(target_os = "macos")]
+mod sidecar_children;
 mod sidecar_log;
 
 use std::ffi::OsString;
@@ -34,6 +36,10 @@ enum SidecarStatus {
 struct SidecarState {
     status: Mutex<SidecarStatus>,
     child: Mutex<Option<CommandChild>>,
+    // Who the sidecar is (#893): Quit signals its pid on macOS only while it
+    // is still this process, never one that took the pid after a reap.
+    #[cfg(target_os = "macos")]
+    identity: Mutex<Option<sidecar_children::Identity>>,
     // Per-launch shared secret handed to the sidecar via MAXPRICE_AUTH_TOKEN and
     // to the renderer via get_usage_auth_token (f22). The renderer attaches it
     // to the loopback usage POSTs (/api/usage/credential, /api/usage/
@@ -580,6 +586,10 @@ fn spawn_sidecar(app: &AppHandle) -> Result<(), String> {
 
     {
         let state = app.state::<SidecarState>();
+        #[cfg(target_os = "macos")]
+        {
+            *state.identity.lock() = sidecar_children::identity(child.pid());
+        }
         *state.child.lock() = Some(child);
     }
 
@@ -691,6 +701,9 @@ fn spawn_sidecar(app: &AppHandle) -> Result<(), String> {
                     };
                     let state = app_handle.state::<SidecarState>();
                     *state.status.lock() = SidecarStatus::Failed(msg);
+                    // Reaped: its pid is free for reuse, so no later Quit
+                    // may signal it or list its children (#893).
+                    state.child.lock().take();
                 }
                 _ => {}
             }
@@ -804,6 +817,14 @@ fn kill_sidecar(app: &AppHandle) {
     }
     let child = state.child.lock().take();
     if let Some(child) = child {
+        // SIGKILL runs none of the sidecar's shutdown: on macOS a `codex` it
+        // started, waiting on the keychain prompt, would outlive it (#893).
+        // Only while the pid is still the sidecar's: the plugin reaps it
+        // before Terminated reaches the state.
+        #[cfg(target_os = "macos")]
+        if let Some(identity) = *state.identity.lock() {
+            sidecar_children::stop_and_kill_children(child.pid(), identity);
+        }
         let _ = child.kill();
     }
 }
@@ -2383,6 +2404,42 @@ mod tests {
             rule.contains(&expected),
             "globals.css's rounded-popout rule must set `{expected}` \
              (popout::POPOUT_CORNER_RADIUS), got:{rule}"
+        );
+    }
+
+    #[test]
+    fn only_macos_draws_the_popout_frame() {
+        // Windows 11 rounds the undecorated window and draws its own frame
+        // round it, and that frame is the popout's only one there (#891): a
+        // hairline of ours inside it was cut at the corners and, wherever
+        // height × scale is not a whole pixel, lost its bottom edge. So the
+        // frame rule keeps its 1px border, which the shell's heights count
+        // (`popout_content_height`), but leaves it transparent, and only the
+        // class main.tsx stamps on macOS colours it. A second rule on the
+        // frame itself, a Theme's say, could paint it again on Windows, so
+        // these two are the only ones. The hub's copy pins the same pair
+        // (ADR-0077: a per-app copy).
+        let css = include_str!("../../src/styles/globals.css");
+        let rule = |selector: &str| {
+            css.split(&format!("\n{selector} {{"))
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or_else(|| panic!("globals.css must carry a `{selector}` rule"))
+        };
+        let base = rule(".popout-root");
+        assert!(
+            base.contains("border: 1px solid transparent;"),
+            "`.popout-root` must keep a transparent 1px border on every platform, got:{base}"
+        );
+        let macos = rule(".popout-window.popout-rounded .popout-root");
+        assert!(
+            macos.contains("border-color: var(--panel-border);"),
+            "the macOS rule must colour the frame's border, got:{macos}"
+        );
+        assert_eq!(
+            css.matches(".popout-root {").count(),
+            2,
+            "only `.popout-root` and its macOS rule may style the frame itself"
         );
     }
 

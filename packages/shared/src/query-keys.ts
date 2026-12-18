@@ -1,6 +1,6 @@
 import type { CostMode } from "./cost-mode";
 import type { Span } from "./intraday";
-import { scopeKeyPart, type ScopeQueryParams } from "./scope-params";
+import { normalizeScope, scopeKeyPart, type ScopeQueryParams } from "./scope-params";
 
 // Centralized TanStack Query key builders. Part 1's `dailyQueryKey` was an
 // ad-hoc shape inside the hook module; Parts 2–5 grow more hooks and need
@@ -58,10 +58,7 @@ function normalize(input: QueryInput): QueryInput {
     projects: normalizeList(input.projects),
     models: normalizeList(input.models),
     machines: normalizeList(input.machines),
-    organization: normalizeList(input.organization),
-    account: normalizeList(input.account),
-    memberships: normalizeList(input.memberships),
-    provider: normalizeList(input.provider),
+    ...normalizeScope(input),
   };
 }
 
@@ -129,12 +126,10 @@ export type IntradayQueryInput = {
   // body, so it must re-key. Omitted/false → the byMachine-free (pre-M6,
   // byte-identical) payload.
   includeByMachine?: boolean;
-  // The Scope's two axes (#278, #632) and its Membership list (#637), as on
-  // `QueryInput`.
-  organization?: string[];
-  account?: string[];
-  memberships?: string[];
-} & FilterSubset;
+  // The Scope (`ScopeQueryParams`): its two axes (#278, #632), its Membership
+  // list (#637) and the Provider axis (#828, #888), as on `QueryInput`.
+} & ScopeQueryParams &
+  FilterSubset;
 
 // Normalize the intraday input the same way `normalize` does for the daily
 // keys — drop empty filter arrays to `undefined` and sort the survivors so the
@@ -152,9 +147,7 @@ function normalizeIntraday(input: IntradayQueryInput): IntradayQueryInput {
     projects: normalizeList(input.projects),
     models: normalizeList(input.models),
     machines: normalizeList(input.machines),
-    organization: normalizeList(input.organization),
-    account: normalizeList(input.account),
-    memberships: normalizeList(input.memberships),
+    ...normalizeScope(input),
   };
 }
 

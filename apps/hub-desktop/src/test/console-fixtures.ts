@@ -199,9 +199,10 @@ function weekly(pct: number, readMinutesAgo: number, resetAt = CHATGPT_WEEKLY_RE
 }
 
 const READINGS: Readonly<Record<string, ChatgptLiveReading>> = {
-  // A weekly window, a Credit limit and a balance.
+  // A weekly window, an extra bucket's, a Credit limit and a balance. The
+  // bucket's 95% and the Credit limit are carried, never shown (ADR-0173).
   [WORKSPACE.northwind]: {
-    windows: [weekly(64, 120)],
+    windows: [weekly(64, 120), { ...weekly(95, 120), bucket: "Astra" }],
     creditLimit: { utilizationPct: 40, resetAt: CHATGPT_CREDIT_RESET, readAt: ago(120) },
     credits: { balance: "1250.5", unlimited: false, readAt: ago(120) },
   },

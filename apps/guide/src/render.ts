@@ -323,8 +323,9 @@ function plainText(heading: Tokens.Heading): string {
 
 // The document. Its asset URLs are root-absolute here and relative once Vite
 // has built the page (`base: "./"`, ADR-0131 §4): `/theme-boot.js` and
-// `/copy.js` are public/'s, and `/src/guide.css` is bundled with the fonts
-// Glass imports. `copy.js` is deferred and optional (ADR-0135 §4).
+// `/copy.js` and `/theme-toggle.js` are public/'s, and `/src/guide.css` is
+// bundled with the fonts Glass imports. `copy.js` and `theme-toggle.js` are
+// deferred and optional (ADR-0135 §4, ADR-0174 §2).
 function htmlDocument(page: Page, title: string, chrome: string, version: string): string {
   const fullTitle = page.section === null ? title : `${title} · MaxPrice User guide`;
   return `<!doctype html>
@@ -337,6 +338,7 @@ function htmlDocument(page: Page, title: string, chrome: string, version: string
     <script src="/theme-boot.js"></script>
     <link rel="stylesheet" href="/src/guide.css" />
     <script src="/copy.js" defer></script>
+    <script src="/theme-toggle.js" defer></script>
   </head>
   <body>
     ${chrome}

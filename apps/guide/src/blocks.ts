@@ -15,9 +15,9 @@
 //     Provider mark (ADR-0162 §3, ADR-0170 §4): `## `, since they stand straight
 //     under the page's title;
 //   - an image alone in its paragraph that names a screenshot's light frame is
-//     a <figure> whose <picture> swaps in the dark frame; on the Landing page
-//     it is the hero, with the other theme's frame standing behind it
-//     (ADR-0170 §3, §4);
+//     a <figure> holding both frames, named light and dark, which the page's
+//     Theme shows one of; on the Landing page it is the hero, with the
+//     other theme's frame standing behind it (ADR-0170 §3, §4, ADR-0174 §3);
 //
 // and, from the prose layer (§2), an external link carries an arrow.
 //
@@ -348,14 +348,18 @@ export const blocks: MarkedExtension = {
         const alt = this.parser.parseInline(altTokens, this.parser.textRenderer);
         const figcaption =
           caption === null ? "" : `<figcaption>${escapeHtml(caption)}</figcaption>`;
-        // The reader's theme; the hero's second <picture> is the other theme,
-        // standing behind it.
-        const picture = (first: string, second: string, altText: string, loading: string) =>
-          `<picture><source srcset="${escapeHtml(second)}" media="(prefers-color-scheme: dark)" /><img src="${escapeHtml(first)}" alt="${escapeHtml(altText)}" width="${width}" height="${height}"${loading} /></picture>`;
+        // One <img> per Theme; the CSS shows the one the page's data-theme
+        // names, never the browser's setting, so a chosen Theme's frames
+        // follow it. Lazy, so the hidden one is never fetched until a switch
+        // shows it. The hero shows both, the page's Theme in front, and
+        // loads both at once (ADR-0174 §3).
+        const frame = (theme: "light" | "dark", src: string, altText: string, loading: string) =>
+          `<img class="frame-${theme}" src="${escapeHtml(src)}" alt="${escapeHtml(altText)}" width="${width}" height="${height}"${loading} />`;
         if (hero) {
-          return `<figure class="screenshot hero"><div class="hero-frames">${picture(light, dark, alt, "")}${picture(dark, light, HERO_OTHER_ALT, "")}</div>${figcaption}</figure>\n`;
+          return `<figure class="screenshot hero"><div class="hero-frames">${frame("light", light, alt, "")}${frame("dark", dark, HERO_OTHER_ALT, "")}</div>${figcaption}</figure>\n`;
         }
-        return `<figure class="screenshot">${picture(light, dark, alt, ' loading="lazy"')}${figcaption}</figure>\n`;
+        const lazy = ' loading="lazy"';
+        return `<figure class="screenshot">${frame("light", light, alt, lazy)}${frame("dark", dark, alt, lazy)}${figcaption}</figure>\n`;
       },
     },
     {

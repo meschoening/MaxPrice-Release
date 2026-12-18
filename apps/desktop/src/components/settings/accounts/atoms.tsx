@@ -205,8 +205,9 @@ export function LabelField({
 }
 
 // A signed-out Codex's fix, one line under its Account and always in view
-// (ADR-0168 §2): what happened and what to run, with the command to copy. No
-// button opens a flow: MaxPrice never signs in to ChatGPT.
+// (ADR-0168 §2): what happened and what to run, with the command to copy; a
+// waiting one's (ADR-0175 §4) has no command. No button opens a flow:
+// MaxPrice never signs in to ChatGPT.
 export function ChatgptFixLine({
   fix,
 }: {
@@ -216,10 +217,12 @@ export function ChatgptFixLine({
     <p className="acct-note acct-fix" role="status">
       <span>
         {fix.before}
-        <code>{fix.command}</code>
+        {fix.command === null ? null : <code>{fix.command}</code>}
         {fix.after}
       </span>
-      <CopyCommand command={fix.command} copy={fix.copy} copied={fix.copied} />
+      {fix.command === null ? null : (
+        <CopyCommand command={fix.command} copy={fix.copy} copied={fix.copied} />
+      )}
     </p>
   );
 }

@@ -307,6 +307,10 @@ export function SplashLine({ view }: { view: BootProgressView | null }): React.R
   );
 }
 
+// The keys that, pressed alone, do not count as using the keyboard on the stop
+// screen (StopPage's ring hold, #904).
+const MODIFIER_KEYS: ReadonlySet<string> = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta"]);
+
 // The stop screen (ADR-0166 §7): a page on the window's own ground, with no
 // Container — the mark and name, the title beside its dot, one sentence, where
 // the boot stopped when that is known, the reason as it was logged, and one
@@ -338,9 +342,22 @@ function StopPage({
   }, []);
 
   // The screen is the window's one interactive state — land focus on its
-  // primary action.
+  // primary action. That focus is set by script before any input, which a
+  // webview may take for keyboard focus and ring at once (#904), so the page
+  // holds the ring off (`data-focus-ring`, globals.css) until the first key
+  // that is not a modifier alone: from then on rings follow `:focus-visible`,
+  // as on every other surface. Ignoring modifiers keeps an Alt+Tab or Cmd+Tab
+  // away from the window from drawing it.
+  const [ringHeld, setRingHeld] = useState(true);
   useEffect(() => {
     retryBtn.current?.focus();
+    const release = (event: KeyboardEvent): void => {
+      if (MODIFIER_KEYS.has(event.key)) return;
+      document.removeEventListener("keydown", release, true);
+      setRingHeld(false);
+    };
+    document.addEventListener("keydown", release, true);
+    return () => document.removeEventListener("keydown", release, true);
   }, []);
 
   // Step 1: probe only. The click that asks a question must not also answer it
@@ -410,7 +427,12 @@ function StopPage({
       : checkForUpdates;
 
   return (
-    <div className="boot-stop" role="alertdialog" aria-label={copy.label}>
+    <div
+      className="boot-stop"
+      role="alertdialog"
+      aria-label={copy.label}
+      data-focus-ring={ringHeld ? "held" : undefined}
+    >
       <div className="boot-lockup">
         <span className="logo dollar" aria-hidden />
         <span className="wordmark">MaxPrice</span>

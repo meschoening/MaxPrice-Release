@@ -109,17 +109,18 @@ The Hub can't tell which machine signed out, so the line beneath says every mach
 
 Under it are its workspaces, most used first. Each has one figure, as a Claude Organization's line has:
 
-- Its most used limit, as **64% wk**, **40% credit** for its Credit limit, or **91%** for a 5-hour one.
+- Its most used limit, as **64% wk**, or **91%** for a 5-hour one. Only the plan's own limits count: a limit ChatGPT keeps for one model or one feature, and the Credit limit, are not shown.
 - **Idle** when every window has reset.
-- Its balance, as **8,400 credits**, when it has credits and no limit.
+- Its balance, as **8,400 credits**, when it has credits and none of the plan's own limits.
+- **No limits** when it has neither.
 - **Not read yet**.
 
 **not readable now** follows the figure while no home signed in to the login has that workspace selected. A workspace's **⋯** menu holds:
 
-- **Show limits** lists every limit beneath the line, one a line, in the words `maxprice live` prints. It lists each window by its length with its reset, the Credit limit, then the balance, as **weekly 64% (resets in 5d 0h, read 2h ago)**, with a reading's age once it is older than 15 minutes. **Hide limits** folds them away.
+- **Show limits** lists every limit beneath the line, one a line, in the words `maxprice live` prints. It lists each of the plan's own windows by its length with its reset, then the balance, as **weekly 64% (resets in 5d 0h, read 2h ago)**, with a reading's age once it is older than 15 minutes. **Hide limits** folds them away.
 - **Rename workspace…** labels it on every machine, as an Organization's rename does. Without a label the Hub names it **Workspace** and the first eight characters of its id, since it is told no plan.
 
-![The Accounts card with ChatGPT's Accounts beside Claude's, 4 · 1 signed out: Account user-4Bl, led by G, Signed out, with Workspace d4b8f062 at 33% wk; Account 7b2e4d6f, led by C, with Personal, Contoso Studio and Northwind Labs; Account user-7Al, led by G, Signed in, with Workspace 6f3b9a21 at 62% credit, Northwind Labs at 48% wk, not readable now, and Workspace a17c5e93 at 1,250 credits, not readable now; then Account 3c9a1e5f with Northwind Labs](../../screenshots/hub-console-accounts-chatgpt.light.png "The Accounts card, with ChatGPT")
+![The Accounts card with ChatGPT's Accounts beside Claude's, 4 · 1 signed out: Account user-4Bl, led by G, Signed out, with Workspace d4b8f062 at 33% wk; Account 7b2e4d6f, led by C, with Personal, Contoso Studio and Northwind Labs; Account user-7Al, led by G, Signed in, with Workspace 6f3b9a21 at 57% wk, Northwind Labs at 48% wk, not readable now, and Workspace a17c5e93 at 1,250 credits, not readable now; then Account 3c9a1e5f with Northwind Labs](../../screenshots/hub-console-accounts-chatgpt.light.png "The Accounts card, with ChatGPT")
 
 **Add key…** at the foot of the card takes the key of an Account the Hub doesn't list yet. Once claude.ai names its Account, the console offers to label it.
 

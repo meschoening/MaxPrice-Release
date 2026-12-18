@@ -1,5 +1,5 @@
 // Host-platform detection for the one place the hub's RENDERER has to know
-// what it runs on: the popout's macOS corner class (globals.css
+// what it runs on: the popout's macOS frame class (globals.css
 // `.popout-rounded`, ADR-0148 §2). A per-app copy of the client's
 // `apps/desktop/src/lib/platform.ts` (ADR-0077's copy precedent), trimmed to
 // what this app reads.

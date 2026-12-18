@@ -35,7 +35,12 @@ import { doubleJoinWarning } from "../double-join";
 import { shellWord } from "../names";
 import { type SecretsHealth, sessionKeyCount, sessionKeySetAts } from "../secrets";
 import type { RejectedField, SettingsHealth } from "../settings";
-import { chatgptRowPhrase, chatgptRowState, chatgptRows } from "./chatgpt-limits";
+import {
+  CODEX_BINARY_REMEDY,
+  chatgptRowPhrase,
+  chatgptRowState,
+  chatgptRows,
+} from "./chatgpt-limits";
 import { count, plural } from "./count";
 import { gatewayRows, gatewayStatusDetail, lastRecordText } from "./gateways";
 import { type KeyRow, keyRows, setAtText } from "./keys";
@@ -179,17 +184,25 @@ function engineRow(status: StatusSnapshot, claudeTracked: boolean): Row {
 // `settings set` that lists it after the homes read now. #830 (ADR-0152 §5):
 // then the `codex` binary whose app-server reads ChatGPT's limits, once the
 // daemon has looked for one, warned of when none new enough was found, since
-// the limits then come from the logs alone.
+// the limits then come from the logs alone. #893 (ADR-0175 §4): last, the
+// Keychain homes whose read waits on Codex, warned of with `codex-binary`.
 function codexRows(status: StatusSnapshot): Row[] {
   const homes = status.codexHomes;
   if (homes === undefined) return [];
-  const binary = binaryFact(status.codexBinary);
+  const facts = [binaryFact(status.codexBinary), waitingFact(status.codexKeychain)].filter(
+    (fact) => fact !== null,
+  );
   const withBinary = (row: Row): Row[] => {
-    if (binary === null) return [row];
-    const detail = `${row.detail} · ${binary.detail}`;
-    if (binary.remedy === undefined) return [{ ...row, detail }];
-    // The home's own fix goes first; the binary's is the one left when there is none.
-    return [{ mark: "warn", label: "Codex", detail, remedy: row.remedy ?? binary.remedy }];
+    let line = row;
+    for (const fact of facts) {
+      const detail = `${line.detail} · ${fact.detail}`;
+      // The home's own fix goes first; a fact's is the one left when there is none.
+      line =
+        fact.remedy === undefined
+          ? { ...line, detail }
+          : { mark: "warn", label: "Codex", detail, remedy: line.remedy ?? fact.remedy };
+    }
+    return [line];
   };
   const unlisted = status.unlistedCodexHome;
   if (unlisted !== undefined) {
@@ -238,6 +251,19 @@ function binaryFact(
     case "none":
       return { detail: "no codex binary found; limits from logs alone", remedy: set };
   }
+}
+
+// The Keychain homes whose read waits on Codex (#893, ADR-0175 §4), or null
+// with none.
+function waitingFact(
+  keychain: StatusSnapshot["codexKeychain"],
+): { detail: string; remedy: string } | null {
+  const waiting = keychain?.waiting.length ?? 0;
+  if (waiting === 0) return null;
+  return {
+    detail: `${plural(waiting, "home")} waiting on Codex: choose Always Allow on the keychain prompt from "codex", or set the codex that signed in`,
+    remedy: CODEX_BINARY_REMEDY,
+  };
 }
 
 // The Desktop client's usage dot (`usageConnectionDot`): an expired key is
@@ -553,7 +579,13 @@ function chatgptStatusRows(input: StatusInput): Row[] {
   // (#801, ADR-0169 §5): it is whenever two or more Accounts are tracked.
   const accounts = readable(input.accounts ?? null)?.accounts ?? [];
   const options = { now: input.now, display: input.display, style: PLAIN, toned: false };
-  return chatgptRows(input.status.chatgpt, roster, input.now, accounts).map((row) => {
+  return chatgptRows(
+    input.status.chatgpt,
+    roster,
+    input.now,
+    accounts,
+    input.status.codexKeychain,
+  ).map((row) => {
     const state = chatgptRowState(row);
     return {
       mark: state?.remedy === undefined ? null : "warn",

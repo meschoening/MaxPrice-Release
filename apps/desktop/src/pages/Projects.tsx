@@ -48,6 +48,7 @@ import {
   ANTHROPIC_PROVIDER,
   providerOf,
   type Provider,
+  pickScope,
 } from "@maxprice/shared";
 import { useFilters } from "@/state/filters";
 import { useScopeMemberships } from "@/state/use-scope-memberships";
@@ -839,16 +840,14 @@ function PanelDaily({
 }): React.ReactElement {
   const since = ymdShift(PANEL_DAYS_BACK, tz);
   const until = ymdShift(0, tz);
-  // The Scope and the Model filter narrow it; the Machine filter, as before
-  // the rebuild, does not.
+  // The Scope, the Provider switch's choice included (#888), and the Model
+  // filter narrow it; the Machine filter, as before the rebuild, does not.
   const daily = useDaily({
     since,
     until,
     mode: input.mode,
     tz: input.tz,
-    organization: input.organization,
-    account: input.account,
-    memberships: input.memberships,
+    ...pickScope(input),
     projects: filterProjects,
     models: filterModels,
   });

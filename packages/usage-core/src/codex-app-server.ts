@@ -52,7 +52,8 @@ export const CODEX_APP_SERVER_METHODS = [
 ] as const;
 
 // One whole read, from the start to the last answer: a start takes about a
-// second (#819 probe 5), so this is a hung process, killed.
+// second (#819 probe 5), so this is a hung process, killed. A Keychain
+// home's read has no bound (ADR-0175 §2): this is when it is said to wait.
 export const CODEX_READ_TIMEOUT_MS = 30_000;
 // After stdin closes, how long the process has to end before it is killed.
 export const CODEX_EXIT_GRACE_MS = 5_000;
@@ -235,6 +236,10 @@ const answeredError = (method: string, e: z.infer<typeof rpcError>): CodexAppSer
     ? { kind: "signed-out", why: "expired" }
     : { kind: "failed", message: `${method}: ${e.message}` };
 
+// What a read ended from outside says (`CodexAppServerReadOptions.signal`).
+export const CODEX_READ_ENDED = "the read was ended";
+const ENDED = CODEX_READ_ENDED;
+
 // How long the answers already written may take to drain once the process
 // has exited, before the pipe is let go (a wrapper's child can hold it).
 const DRAIN_MS = 1_000;
@@ -247,7 +252,17 @@ export type CodexAppServerReadOptions = {
   home: string;
   // MaxPrice's version, sent as `clientInfo.version`.
   clientVersion: string;
-  timeoutMs?: number;
+  // The whole read's bound, `CODEX_READ_TIMEOUT_MS` by default. Null: none,
+  // as a Keychain home's read (ADR-0175 §2), which ends only when the
+  // app-server answers or exits, or `signal` ends it.
+  timeoutMs?: number | null;
+  // An unbounded read still unanswered this long after its start
+  // (`CODEX_READ_TIMEOUT_MS` by default) calls `onWaiting`, once.
+  waitingAfterMs?: number;
+  onWaiting?: () => void;
+  // Ends the read from outside: the process is killed at once and the read
+  // fails, whatever it was waiting on.
+  signal?: AbortSignal;
   exitGraceMs?: number;
   now?: () => Date;
   // The child's environment before `CODEX_HOME` is set: this process's.
@@ -259,6 +274,7 @@ export async function readCodexAppServer(
   opts: CodexAppServerReadOptions,
 ): Promise<CodexAppServerRead> {
   const now = opts.now ?? (() => new Date());
+  if (opts.signal?.aborted) return { kind: "failed", message: ENDED };
   let proc;
   try {
     proc = Bun.spawn([opts.binary, ...CODEX_APP_SERVER_ARGS], {
@@ -267,10 +283,35 @@ export async function readCodexAppServer(
       stdout: "pipe",
       // Codex logs to stderr; nothing reads it, and an unread pipe would fill.
       stderr: "ignore",
+      // Its own process group off Windows, so a kill reaches what a wrapper
+      // (an npm `codex` script, a shell shim) started too (#893): one waiting
+      // on the keychain prompt has no bound. Windows' Job Object (ADR-0072)
+      // takes the whole tree there.
+      detached: process.platform !== "win32",
     });
   } catch (error) {
     return { kind: "failed", message: `could not start: ${(error as Error).message}` };
   }
+  const spawned = proc;
+  // Off Windows, whatever is left of its group: what a wrapper started.
+  const killGroup = (): void => {
+    if (process.platform === "win32") return;
+    try {
+      process.kill(-spawned.pid, "SIGKILL");
+    } catch {
+      // The group is gone.
+    }
+  };
+  // The process and its group.
+  const kill = (): void => {
+    killGroup();
+    spawned.kill("SIGKILL");
+  };
+  // A wrapper that exits first leaves its child in the group, parked on the
+  // keychain prompt perhaps; the leader's exit kills it (#893). The group's
+  // id stays its own while any member lives; once none is left it may be
+  // reused, so this runs the moment the exit is known.
+  void spawned.exited.then(killGroup);
 
   const pending = new Map<number, (answer: Answer) => void>();
   let ended = false;
@@ -328,20 +369,39 @@ export async function readCodexAppServer(
     }
   })().catch(() => {});
 
-  // The process's end, or the whole read's timeout, settles every call. An
-  // answer written just before the end still wins: the end counts once what
-  // it wrote has drained.
+  // The process's end, the whole read's timeout, or the signal settles every
+  // call. An answer written just before the end still wins: the end counts
+  // once what it wrote has drained.
   const exited = proc.exited
     .then(() => Promise.race([reading, after(DRAIN_MS)]))
     .then(() => "exited" as const);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = opts.timeoutMs === undefined ? CODEX_READ_TIMEOUT_MS : opts.timeoutMs;
   const timedOut = new Promise<"timeout">((resolve) => {
-    timer = setTimeout(() => resolve("timeout"), opts.timeoutMs ?? CODEX_READ_TIMEOUT_MS);
+    if (bound !== null) timer = setTimeout(() => resolve("timeout"), bound);
+  });
+  // An unbounded read says once that it is waiting (ADR-0175 §3).
+  let waitingTimer: ReturnType<typeof setTimeout> | undefined;
+  if (bound === null && opts.onWaiting !== undefined) {
+    const onWaiting = opts.onWaiting;
+    waitingTimer = setTimeout(onWaiting, opts.waitingAfterMs ?? CODEX_READ_TIMEOUT_MS);
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<"aborted">((resolve) => {
+    if (opts.signal === undefined) return;
+    // The kill comes first, synchronously, so a host that ends the read and
+    // then exits leaves no app-server behind.
+    onAbort = () => {
+      kill();
+      resolve("aborted");
+    };
+    opts.signal.addEventListener("abort", onAbort, { once: true });
   });
   const ask = async (method: string, params: Record<string, unknown>): Promise<Answer | string> => {
-    const outcome = await Promise.race([call(method, params), exited, timedOut]);
+    const outcome = await Promise.race([call(method, params), exited, timedOut, aborted]);
     if (outcome === "exited") return "the app-server exited before answering";
     if (outcome === "timeout") return "the app-server did not answer in time";
+    if (outcome === "aborted") return ENDED;
     return outcome;
   };
 
@@ -391,12 +451,15 @@ export async function readCodexAppServer(
     };
   };
 
+  let read: CodexAppServerRead;
   try {
-    return await exchange();
+    read = await exchange();
   } finally {
     clearTimeout(timer);
+    clearTimeout(waitingTimer);
     // Stdin's end ends the process (`app-server-transport`'s stdio); one
-    // that has not ended within the grace is killed.
+    // that has not ended within the grace is killed, and one ended from
+    // outside, before or during the grace, is killed at once.
     ended = true;
     try {
       await proc.stdin.end();
@@ -406,15 +469,19 @@ export async function readCodexAppServer(
     const grace = new Promise<"grace">((resolve) => {
       timer = setTimeout(() => resolve("grace"), opts.exitGraceMs ?? CODEX_EXIT_GRACE_MS);
     });
-    if ((await Promise.race([exited, grace])) === "grace") {
-      proc.kill("SIGKILL");
+    if ((await Promise.race([exited, grace, aborted])) !== "exited") {
+      kill();
       await proc.exited;
     }
     clearTimeout(timer);
+    if (onAbort !== undefined) opts.signal?.removeEventListener("abort", onAbort);
     // What is left drains; a pipe still held open past that is let go.
     await Promise.race([reading, after(DRAIN_MS)]);
     void stdout.cancel().catch(() => {});
   }
+  // Ended from outside after an answer, during the exit grace: ended all the
+  // same.
+  return opts.signal?.aborted ? { kind: "failed", message: ENDED } : read;
 }
 
 // ---------------------------------------------------------------------------
@@ -429,16 +496,26 @@ export type CodexHomeRead =
   | CodexAppServerRead
   | { kind: "no-codex"; binary: Exclude<CodexBinary, { kind: "found" }> };
 
+// What the reader hands each read (ADR-0175 §2, §3): the signal that ends it
+// from outside, and what it calls once it is waiting, unanswered past
+// `CODEX_READ_TIMEOUT_MS` with no bound (`readCodexAppServer`'s `onWaiting`).
+export type CodexReadControl = { signal: AbortSignal; waiting: () => void };
+
 export type CodexAppServerReaderDeps = {
   // Whether to read at all now: ChatGPT is a Tracked provider.
   active: () => boolean;
   // The homes to read, as the Codex feed lists them.
   homes: () => readonly string[];
   // The binary to read with now (`CodexBinaryFinder.find` over the setting).
-  binary: () => Promise<CodexBinary>;
-  read: (binary: string, home: string) => Promise<CodexAppServerRead>;
+  // The binary to read with; `signal` is the read's, aborted once it is
+  // ended, so a lookup no longer wanted stops early.
+  binary: (signal: AbortSignal) => Promise<CodexBinary>;
+  read: (binary: string, home: string, control: CodexReadControl) => Promise<CodexAppServerRead>;
   // Each home's answer, only while it is still listed and reading is active.
   onRead: (home: string, read: CodexHomeRead) => void;
+  // A home's read began waiting (true), and that read ended (false), however
+  // it ended (ADR-0175 §3).
+  onWaiting?: (home: string, waiting: boolean) => void;
   intervalMs?: number;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -448,9 +525,18 @@ export type CodexAppServerReaderDeps = {
 export type CodexAppServerReader = {
   // Reconcile with `active` and `homes`: a newly listed home is read now and
   // every interval after; an unlisted one, or every one while reading is not
-  // active, has its timer cleared, and a read in flight then reports nothing.
+  // active, has its timer cleared, and a read in flight is ended and reports
+  // nothing.
   sync: () => void;
-  // Stop every timer and wait for the reads in flight.
+  // End the reads and timers of homes no longer listed, or of every home
+  // while reading is not active, and start nothing (ADR-0175 §2): for a home
+  // list that moved before its new homes may be read.
+  drop: () => void;
+  // The `codex-binary` setting changed (ADR-0175 §2): each read in flight is
+  // ended, whether it waits on a prompt yet or not, and its home read again at
+  // once, with the binary found now.
+  binaryChanged: () => void;
+  // Stop every timer, end the reads in flight, and wait for them to end.
   stop: () => Promise<void>;
 };
 
@@ -460,9 +546,16 @@ export function createCodexAppServerReader(deps: CodexAppServerReaderDeps): Code
   const clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
   const timers = new Map<string, unknown>();
   const inFlight = new Map<string, Promise<void>>();
+  // Each read in flight's way to be ended, and the homes whose read waits.
+  const controls = new Map<string, AbortController>();
+  const waiting = new Set<string>();
+  // Homes read again as soon as their ended read is done (`binaryChanged`).
+  const again = new Set<string>();
   // Each home's last launch (or its no-binary verdict), kept while its timer
   // is cleared (ChatGPT excluded and tracked again, a home dropped and listed
-  // again): the next one is due an interval after it, never sooner.
+  // again): the next one is due an interval after it, never sooner. A read
+  // that waited counts from its end, so a prompt answered late, or denied,
+  // brings the next start no sooner than an interval after it.
   const lastStart = new Map<string, number>();
   const now = deps.now ?? (() => Date.now());
   let stopped = false;
@@ -471,20 +564,35 @@ export function createCodexAppServerReader(deps: CodexAppServerReaderDeps): Code
     !stopped && deps.active() && deps.homes().includes(home);
   const due = (home: string): number => (lastStart.get(home) ?? -Infinity) + interval - now();
 
-  async function readHome(home: string): Promise<void> {
+  async function readHome(home: string, force: boolean): Promise<void> {
+    const control = new AbortController();
+    controls.set(home, control);
     let result: CodexHomeRead;
     try {
-      const binary = await deps.binary();
+      const binary = await deps.binary(control.signal);
       // Excluded, or the home dropped, while the binary was looked up; or
       // already started within the interval.
-      if (!listed(home) || due(home) > 0) return;
+      if (control.signal.aborted || !listed(home) || (!force && due(home) > 0)) return;
       lastStart.set(home, now());
       result =
-        binary.kind === "found" ? await deps.read(binary.path, home) : { kind: "no-codex", binary };
+        binary.kind === "found"
+          ? await deps.read(binary.path, home, {
+              signal: control.signal,
+              waiting: () => {
+                if (control.signal.aborted || waiting.has(home)) return;
+                waiting.add(home);
+                deps.onWaiting?.(home, true);
+              },
+            })
+          : { kind: "no-codex", binary };
     } catch (error) {
       result = { kind: "failed", message: String(error) };
+    } finally {
+      controls.delete(home);
+      if (waiting.has(home)) lastStart.set(home, now());
     }
-    if (listed(home)) deps.onRead(home, result);
+    // A read ended from outside says nothing.
+    if (!control.signal.aborted && listed(home)) deps.onRead(home, result);
   }
 
   // A home's next read, `wait` from now.
@@ -500,16 +608,25 @@ export function createCodexAppServerReader(deps: CodexAppServerReaderDeps): Code
 
   // Read one home now; once it is done, its next read is due an interval
   // after its launch. A read in flight is not doubled.
-  function start(home: string): void {
+  function start(home: string, force = false): void {
     if (inFlight.has(home)) return;
-    const run = readHome(home).finally(() => {
+    const run = readHome(home, force).finally(() => {
       inFlight.delete(home);
+      if (waiting.delete(home)) deps.onWaiting?.(home, false);
+      if (again.delete(home) && listed(home)) {
+        if (timers.has(home)) clearTimer(timers.get(home));
+        timers.delete(home);
+        start(home, true);
+        return;
+      }
       if (listed(home) && !timers.has(home)) schedule(home, Math.max(0, due(home)));
     });
     inFlight.set(home, run);
   }
 
-  function sync(): void {
+  // The homes to read now, with every other home's timer cleared and read
+  // ended.
+  function drop(): readonly string[] {
     const want = stopped || !deps.active() ? [] : deps.homes();
     for (const [home, handle] of timers) {
       if (!want.includes(home)) {
@@ -517,6 +634,14 @@ export function createCodexAppServerReader(deps: CodexAppServerReaderDeps): Code
         timers.delete(home);
       }
     }
+    for (const [home, control] of controls) {
+      if (!want.includes(home)) control.abort();
+    }
+    return want;
+  }
+
+  function sync(): void {
+    const want = drop();
     for (const home of want) {
       if (timers.has(home) || inFlight.has(home)) continue;
       const wait = due(home);
@@ -527,10 +652,18 @@ export function createCodexAppServerReader(deps: CodexAppServerReaderDeps): Code
 
   return {
     sync,
+    drop: () => void drop(),
+    binaryChanged: () => {
+      for (const [home, control] of controls) {
+        again.add(home);
+        control.abort();
+      }
+    },
     stop: async () => {
       stopped = true;
       for (const handle of timers.values()) clearTimer(handle);
       timers.clear();
+      for (const control of controls.values()) control.abort();
       await Promise.all(inFlight.values());
     },
   };

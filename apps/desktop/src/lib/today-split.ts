@@ -16,7 +16,7 @@ import {
   TOKEN_COLORS,
   type DailyRow,
   type FoldedMachine,
-  type HubMachine,
+  type MachineDirectoryEntry,
   type MembershipTotal,
   type Provider,
 } from "@maxprice/shared";
@@ -188,7 +188,7 @@ export function machineParts(totalUsd: number, machines: readonly MachineDay[]):
 // directory as the chart's machine axis is.
 export function machineDays(
   entries: Readonly<Record<string, { rows: readonly DailyRow[] }>>,
-  directory: HubMachine[],
+  directory: MachineDirectoryEntry[],
   folded: FoldedMachine[],
 ): MachineDay[] {
   const byTarget = new Map<string, MachineDay>();

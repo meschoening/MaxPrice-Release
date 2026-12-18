@@ -3,6 +3,8 @@ import {
   accountFilterSummary,
   accountLabel,
   byCodeUnit,
+  DEFAULT_SCOPE,
+  selectsAll,
   chatgptMostUsedPct,
   formatMembershipToken,
   homeMembershipOf,
@@ -108,11 +110,11 @@ export interface AccountMenuModel {
   unknown: MenuAccount | null;
   // The Providers the tracked Accounts span, in first-seen order.
   providers: Provider[];
-  // Every listed Membership is checked: the "all accounts" state, with no
-  // Selected section.
+  // The Scope leaves nothing out (`selectsAll`): the "all accounts" state,
+  // with no Selected section, and no set filter. Read from the Scope, not
+  // the rows: the bar builds them with no money, so without Account not
+  // known, and a list that leaves it out ticks every row there.
   isAll: boolean;
-  // The persisted Scope is the default (null).
-  isDefault: boolean;
   // Tokens a Membership list holds that no row lists (one naming an
   // Organization or Account no longer tracked): a toggle keeps them as
   // written. Every Account-not-known Membership the Scope holds has a row
@@ -206,10 +208,12 @@ export function accountMenuModel(input: AccountMenuInput): AccountMenuModel {
     );
   }
 
-  const params = scopeQueryParams(settings.scope);
-  // The Scope over both Providers, as the sidecar resolves it (#801): the
-  // default Scope checks each Provider's Home membership.
-  const resolved = providerResolvedScope(settings.scope, settings, input.accounts, "all");
+  // The default (null) is all accounts (ADR-0172).
+  const scope = settings.scope ?? DEFAULT_SCOPE;
+  const params = scopeQueryParams(scope);
+  // The Scope over both Providers, as the sidecar resolves it (#801): all
+  // accounts checks every Provider's Memberships.
+  const resolved = providerResolvedScope(scope, settings, input.accounts, "all");
   const isSelected = (organizationUuid: string, accountKey: string | null): boolean =>
     scopeHoldsMembership(
       resolved,
@@ -301,8 +305,9 @@ export function accountMenuModel(input: AccountMenuInput): AccountMenuModel {
   // evidence names (ADR-0137 §3's note, #635), one Membership per
   // Organization: each the range has money for, so that checking every row
   // is all accounts' total with nothing hidden or counted twice, and each the
-  // current Scope holds, at $0 too (the default's Home Organization, every
-  // tracked one under all accounts), so that nothing is selected unseen.
+  // current Scope holds, at $0 too (a list's named ones, every
+  // tracked one under all accounts, the default), so that nothing is
+  // selected unseen.
   const organizations = new Set<string>([
     ...(trackedOrgs ?? []),
     ...accounts.flatMap((a) => a.memberships.map((m) => m.organizationUuid)),
@@ -361,8 +366,7 @@ export function accountMenuModel(input: AccountMenuInput): AccountMenuModel {
     accounts,
     unknown,
     providers,
-    isAll: listed.length > 0 && listed.every((m) => m.selected),
-    isDefault: settings.scope === null,
+    isAll: selectsAll(scope),
     carry,
     untrackedCount: input.accounts.length - tracked.length,
     trackedAccountCount: tracked.length,
@@ -504,22 +508,20 @@ export function accountsListMode(model: AccountMenuModel): AccountsListMode | nu
   return null;
 }
 
-// The Organization-axis Scope a one-Account choice writes: the Home
-// Organization alone is the default (null), every Organization of the Account
-// is all of them (`all`, money only, as the chip's All organizations was), and
-// anything between is their list. Every row unticked writes nothing: the chip
-// had no empty Scope, and the last box stays checked. Returns undefined for no
-// write.
+// The Organization-axis Scope a one-Account choice writes: every
+// Organization of the Account is all of them (`all`, money only, as the
+// chip's All organizations was), and anything less is their list, the Home
+// Organization alone included, since the default (null) is all accounts
+// (ADR-0172). Every row unticked writes nothing: the chip had no empty Scope,
+// and the last box stays checked. Returns undefined for no write.
 function organizationAxisScope(
   model: AccountMenuModel,
   organizations: ReadonlySet<string>,
-): ScopeSetting | null | undefined {
+): ScopeSetting | undefined {
   const [only] = model.accounts;
   if (only === undefined || organizations.size === 0) return undefined;
   const all = only.memberships.map((m) => m.organizationUuid);
   if (all.every((o) => organizations.has(o))) return { organization: ["all"] };
-  const home = only.memberships.find((m) => m.home)?.organizationUuid;
-  if (organizations.size === 1 && home !== undefined && organizations.has(home)) return null;
   return { organization: [...organizations].sort() };
 }
 
@@ -532,7 +534,7 @@ const tokenOrganizations = (model: AccountMenuModel, tokens: readonly string[]):
 export function toggleOrganizations(
   model: AccountMenuModel,
   tokens: readonly string[],
-): ScopeSetting | null | undefined {
+): ScopeSetting | undefined {
   const selected = new Set(
     (model.accounts[0]?.memberships ?? []).filter((m) => m.selected).map((m) => m.organizationUuid),
   );
@@ -549,7 +551,7 @@ export function toggleOrganizations(
 export function onlyOrganizations(
   model: AccountMenuModel,
   tokens: readonly string[],
-): ScopeSetting | null | undefined {
+): ScopeSetting | undefined {
   return organizationAxisScope(model, new Set(tokenOrganizations(model, tokens)));
 }
 

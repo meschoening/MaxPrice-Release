@@ -10,9 +10,9 @@ import { useSettings } from "./use-settings";
 export type ScopeMemberships = {
   // The known Memberships Live splits by and cards (`liveScopeMemberships`):
   // tracked Memberships of tracked Accounts the Scope holds, Home's first,
-  // while the Account filter shows; none on a one-Account install. The
-  // default Scope's is the Home membership alone (its Unknown usage is no
-  // Membership of its own here), so it counts one.
+  // while the Account filter shows; none on a one-Account install. A Scope
+  // of the Home membership is it alone (its Unknown usage is no Membership
+  // of its own here), so it counts one.
   memberships: ProviderMembership[];
   // How the money tiles split (#637 D6).
   rule: SplitRule;

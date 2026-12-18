@@ -1231,9 +1231,10 @@ export async function pushHubCredential(
  * trees) of `machineId` to the name the directory already holds. Both trees
  * answer it "ok", rewrite the same entry, and emit the poke.
  *
- * Why it is needed: a sidecar caches the Hub's machine directory, joined with
- * the Hub's live per-machine counts (`eventCount`, `lastPushAt`), and refreshes
- * that cache only when it connects, on this poke, and on a five-minute sweep.
+ * Why it is needed: a sidecar before #848 caches the Hub's machine directory,
+ * joined with the Hub's live per-machine counts (`eventCount`, `lastPushAt`),
+ * and refreshes that cache only when it connects, on this poke, and on a
+ * five-minute sweep (a sidecar since #848 keeps none of those counts).
  * At connect the refresh races the sidecar's own first push, so the cache may
  * predate every row: a `--self` run showed `eventCount` 13 on one side and 0 on
  * the other. After the push has settled, one poke makes both caches read the

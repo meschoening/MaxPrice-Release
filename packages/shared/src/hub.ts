@@ -31,6 +31,7 @@ import {
   chatgptWorkspaceIdSchema,
   historySampleSchema,
 } from "./chatgpt-limits";
+import { chatgptShownAnswer, chatgptShownReading } from "./chatgpt-reading";
 import { ANTHROPIC_PROVIDER, OPENAI_PROVIDER, PROVIDERS, type EventProvider } from "./provider";
 import { CODEX_SERVICE_TIERS } from "./pricing/snapshot";
 
@@ -200,6 +201,23 @@ export function hubOpenaiReadability(
 ): MembershipReadability | null {
   if (account.connection !== "connected") return null;
   return account.selected.includes(organizationUuid) ? "readable" : "unreadable";
+}
+
+// A ChatGPT Account as every Hub surface shows it (ADR-0173): each
+// Membership's reading cut to its shown items (`chatgptShownReading`) and its
+// answer read again from them (`chatgptShownAnswer`). The status a Hub serves
+// (hub protocol 9) carries every item; the hub tray app, the Hub page and
+// `maxprice-hub status`, `--json` included, read this. A new object, its keys
+// in the entry's order.
+export function hubOpenaiAccountShown(account: HubOpenaiAccount): HubOpenaiAccount {
+  return {
+    ...account,
+    memberships: account.memberships.map((m) => ({
+      ...m,
+      limits: chatgptShownAnswer(m.limits, m.current ?? null),
+      ...(m.current === undefined ? {} : { current: chatgptShownReading(m.current) }),
+    })),
+  };
 }
 
 // An entry of the status's `accounts`, of either Provider.
@@ -1053,6 +1071,31 @@ export const hubMachineSchema = z
   .passthrough();
 export type HubMachine = z.infer<typeof hubMachineSchema>;
 
+// A client's copy of a Machine directory entry (#848, ADR-0041's amendment):
+// the directory of record alone. The five stats the Hub joins to each row
+// (`live`, `lastSeenAt`, `eventCount`, `lastEventAt`, `lastPushAt`) are as
+// old as the client's last pull, which only a registration, a rename, a
+// merge, a purge or the 5-minute sweep sets off, and no client surface reads
+// them: names, merges and published Homes are what a client uses, and every
+// change to those pokes. So a client strips them, and every other key the
+// Hub's row carries, when it takes the Hub's answer in. The hub console reads
+// the stats from the Hub itself (`hubMachineSchema`).
+export const machineDirectoryEntrySchema = hubMachineSchema
+  .pick({
+    machineId: true,
+    name: true,
+    registeredAt: true,
+    mergedInto: true,
+    homeMemberships: true,
+  })
+  .strip();
+export type MachineDirectoryEntry = z.infer<typeof machineDirectoryEntrySchema>;
+// The Hub's `GET /api/machines` answer as a client takes it in, and the file
+// it keeps for offline names (`machine-directory-cache.ts`).
+export const machineDirectorySchema = z.object({
+  machines: z.array(machineDirectoryEntrySchema),
+});
+
 // Follow a mergedInto chain to its terminal target id. Transitive; cycle-safe
 // (a malformed directory stops at the first repeat rather than spinning).
 // Returns `id` itself when unmerged (mergedInto === null) or unknown; returns
@@ -1061,7 +1104,7 @@ export type HubMachine = z.infer<typeof hubMachineSchema>;
 // (resolveMergeTargetName) and the sidecar's presumption halves
 // (publishedHomeOrganizations, viewerMergeClass) so all three walk
 // identically (ADR-0041).
-export function resolveMergeTarget(machines: readonly HubMachine[], id: string): string {
+export function resolveMergeTarget(machines: readonly MachineDirectoryEntry[], id: string): string {
   const byId = new Map(machines.map((m) => [m.machineId, m]));
   let current = id;
   const seen = new Set<string>();
@@ -1276,10 +1319,11 @@ export type HubConfig = z.infer<typeof hubConfigSchema>;
 
 // GET /api/machines (sidecar loopback, ADR-0041 M5): the sidecar serves its
 // CACHED machine directory plus its own machine id so names render offline.
+// Each row is the directory of record alone, never the Hub's stats (#848).
 // Monorepo-local — not covered by HUB_PROTOCOL_VERSION.
 export const sidecarMachinesResponseSchema = z.object({
   self: z.string(),
-  machines: z.array(hubMachineSchema),
+  machines: z.array(machineDirectoryEntrySchema),
 });
 export type SidecarMachinesResponse = z.infer<typeof sidecarMachinesResponseSchema>;
 

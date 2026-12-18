@@ -663,8 +663,8 @@ body.popout-window {
     radial-gradient(260px 190px at 105% 38%, oklch(24% 0.07 340 / 0.38), transparent 62%);
 }
 
-/* The frame IS the window: a hairline border at the viewport edge (the OS
-   shadow lives outside the opaque window, so no shadow draws here). Headline
+/* The frame IS the window (the OS shadow lives outside the opaque window, so
+   no shadow draws here); its edge is the border below. Headline
    (ADR-0163 §2): the headline, what needs doing, the buttons, 14px apart.
    The buttons sit at the frame's foot, so a window the shell sized for a
    state that has since changed keeps them in place. */
@@ -674,13 +674,19 @@ body.popout-window {
   flex-direction: column;
   gap: 14px;
   padding: 14px;
-  border: 1px solid var(--panel-border);
+  /* Always there, so the box and the shell's heights (popout.rs) are the
+     same on every platform, but drawn only on macOS (the rule below). On
+     Windows the system draws its own frame round the window, in its own
+     colour, and that frame is the Popout's only one (#891): the border stays
+     transparent, showing the ground. */
+  border: 1px solid transparent;
   /* The window keeps the size it opened at (ADR-0050, ADR-0076): a status
      that lists more while it is open scrolls here, and the buttons stay
      reachable. The next open is sized for it. */
   overflow-y: auto;
 }
-/* macOS gets the radius-14 corners the client's popout wears (ADR-0148 §2).
+/* macOS frames the Popout itself: a hairline in the Theme's border colour,
+   with the radius-14 corners the client's popout wears (ADR-0148 §2).
    A window corner, not a Container's: it stays 14 because Rust owns it.
    The curve is TWO halves that must agree: Rust masks the NSWindow's content
    layer to the same radius (lib.rs `round_popout_corners`, which owns the
@@ -688,11 +694,13 @@ body.popout-window {
    curves the frame that runs along it, so the hairline follows the corner
    instead of being cut square by the mask.
 
-   Class-gated rather than platform-queried because the OTHER platform is
-   already rounded by someone else: Win11's DWM curves the undecorated window
-   at its own radius, so drawing ours inside it would show the body's ground
-   in the gap between the two curves. main.tsx stamps the class on macOS. */
+   Class-gated rather than platform-queried because the OTHER platform frames
+   the window itself: Windows 11 rounds the undecorated window and draws its
+   own frame round it, so a hairline of ours inside it would be cut at the
+   corners and, where height × scale is not a whole pixel, lose its bottom
+   edge (#891). main.tsx stamps the class on macOS. */
 .popout-window.popout-rounded .popout-frame {
+  border-color: var(--panel-border);
   border-radius: 14px;
 }
 

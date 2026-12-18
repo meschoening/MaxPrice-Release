@@ -1,4 +1,9 @@
-import { type EventProvider, type HubMachine, type Provider, providerOf } from "@maxprice/shared";
+import {
+  type EventProvider,
+  type MachineDirectoryEntry,
+  type Provider,
+  providerOf,
+} from "@maxprice/shared";
 import { terminalText } from "@maxprice/usage-core/terminal-text";
 import type { Env } from "../paths";
 import { colorEnabled, style, type Style } from "./style";
@@ -72,7 +77,7 @@ export type ReportContext = {
   labels: ReadonlyMap<string, string>;
   // The Machine directory while the machine axis is on, which shows the
   // Machine (Machines) column; null while it is off.
-  machines: HubMachine[] | null;
+  machines: MachineDirectoryEntry[] | null;
   // The Providers the Scope spans (ADR-0156 §2): both show the Provider
   // (Providers) column. Absent is Claude's alone.
   providers?: readonly Provider[];

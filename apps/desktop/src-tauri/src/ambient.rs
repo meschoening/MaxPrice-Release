@@ -104,8 +104,7 @@ pub struct ReadoutMembership {
     #[serde(default)]
     pub model: Option<String>,
     /// A ChatGPT window's own words where its kind's alone would not say
-    /// them (`30-day`, `Astra weekly`), for the tooltip (#801); never on a
-    /// Claude window.
+    /// them (`30-day`), for the tooltip (#801); never on a Claude window.
     #[serde(default)]
     pub name: Option<String>,
     pub pct: f64,
@@ -113,15 +112,15 @@ pub struct ReadoutMembership {
 
 /// Which window a `ReadoutMembership` reads (`READOUT_WINDOW_KINDS`). Claude's
 /// three, and ChatGPT's (#801, ADR-0168 §7): its 5-hour and weekly windows
-/// read as Claude's, its Credit limit as `Credit`, and a window of any other
-/// length as `Named`. An unknown one fails the parse.
+/// read as Claude's, and a window of any other length as `Named`. No extra
+/// bucket's window or Credit limit is ever picked (ADR-0173). An unknown one
+/// fails the parse.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum LimitWindow {
     FiveHour,
     Weekly,
     WeeklyModel,
-    Credit,
     Named,
 }
 
@@ -283,22 +282,20 @@ fn fit_tooltip(s: String) -> String {
 }
 
 /// A window's percent as the title and the short lines word it: `91%` for a
-/// 5-hour window, `91% credit` for a ChatGPT Credit limit, `82% wk` for any
-/// other (ADR-0168 §7; the title adds its own leading space).
+/// 5-hour window, `82% wk` for any other (ADR-0168 §7; the title adds its own
+/// leading space).
 fn short_pct(m: &ReadoutMembership) -> String {
     let pct = m.pct.round() as i64;
     match m.window {
         LimitWindow::FiveHour => format!("{pct}%"),
-        LimitWindow::Credit => format!("{pct}% credit"),
         LimitWindow::Weekly | LimitWindow::WeeklyModel | LimitWindow::Named => {
             format!("{pct}% wk")
         }
     }
 }
 
-/// A window in the tooltip's words: Claude's as before, a ChatGPT window by
-/// its own words where the sidecar sends them (`30-day limit`, `Astra weekly
-/// limit`), and a Credit limit as `credit limit` (#801).
+/// A window in the tooltip's words: Claude's as before, and a ChatGPT window
+/// by its own words where the sidecar sends them (`30-day limit`, #801).
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn window_name(m: &ReadoutMembership) -> String {
     if let Some(name) = m.name.as_deref() {
@@ -310,7 +307,6 @@ fn window_name(m: &ReadoutMembership) -> String {
         LimitWindow::WeeklyModel => {
             format!("{} weekly limit", m.model.as_deref().unwrap_or("Model"))
         }
-        LimitWindow::Credit => "credit limit".to_string(),
         LimitWindow::Named => "limit".to_string(),
     }
 }
@@ -527,15 +523,16 @@ fn non_empty_str(v: Option<&serde_json::Value>) -> Option<&str> {
 /// (`Etc/GMT+8`), which a query parser reads as a space. The Scope's tokens
 /// follow as repeated params in the shared builders' order (`organization`,
 /// `account`, `membership`), none for the default Scope, encoded the same way
-/// (a Pending account key's `:`). A Scope naming Accounts or Memberships adds
-/// `persisted=1` (`PERSISTED_SCOPE_PARAM`, packages/shared/src/readout.ts;
-/// keep in lockstep): the tokens are the persisted Scope, so the sidecar
+/// (a Pending account key's `:`). The default Scope, and a Scope naming
+/// Accounts or Memberships, add `persisted=1` (`PERSISTED_SCOPE_PARAM`,
+/// packages/shared/src/readout.ts; keep in lockstep): the tokens are the persisted Scope, so the sidecar
 /// applies them only as the visible controls can show them
 /// (`effectiveScope`, packages/shared/src/effective-scope.ts), and on an
 /// install tracking one Account answers the default Scope, as the Today tile
-/// does. The shell counts no Accounts itself. The default and an
-/// Organization-axis Scope, which every install applies, send no flag, so
-/// their URLs are unchanged.
+/// does. The default, no tokens, is the Desktop's all accounts (ADR-0172),
+/// not the wire's Home membership, so it is flagged too. The shell counts no
+/// Accounts itself. An Organization-axis Scope, which every install applies,
+/// sends no flag, so its URL is unchanged.
 pub fn readout_url(port: u16, mode: &str, tz: Option<&str>, scope: &ScopeParams) -> String {
     let mut url = format!("http://127.0.0.1:{port}/api/readout?mode={mode}");
     if let Some(tz) = tz {
@@ -554,7 +551,9 @@ pub fn readout_url(port: u16, mode: &str, tz: Option<&str>, scope: &ScopeParams)
             url.push_str(&percent_encode(token));
         }
     }
-    if !scope.account.is_empty() || !scope.membership.is_empty() {
+    let default =
+        scope.organization.is_empty() && scope.account.is_empty() && scope.membership.is_empty();
+    if default || !scope.account.is_empty() || !scope.membership.is_empty() {
         url.push_str("&persisted=1");
     }
     url
@@ -994,32 +993,6 @@ mod tests {
     // --- ChatGPT's windows (#801, ADR-0168 §7) ---
 
     #[test]
-    fn a_credit_limit_is_tagged_credit() {
-        let r = most_used(
-            money(1.0, true),
-            7,
-            member("Labs", LimitWindow::Credit, 91.0),
-            Some(member("Northwind", LimitWindow::FiveHour, 78.0)),
-        );
-        assert_eq!(title_text(Some(&r)), " 91% credit");
-        assert_eq!(
-            tooltip_text(Some(&r)),
-            "MaxPrice — Labs credit limit 91%\nNext: Northwind 78%\n+5 more"
-        );
-        // As `Next:` too.
-        let r = most_used(
-            money(1.0, true),
-            2,
-            member("Northwind", LimitWindow::FiveHour, 95.0),
-            Some(member("Labs", LimitWindow::Credit, 91.0)),
-        );
-        assert_eq!(
-            tooltip_text(Some(&r)),
-            "MaxPrice — Northwind 5-hour limit 95%\nNext: Labs 91% credit"
-        );
-    }
-
-    #[test]
     fn every_other_window_keeps_wk_and_the_tooltip_names_it() {
         let r = most_used(
             money(1.0, true),
@@ -1032,17 +1005,10 @@ mod tests {
             tooltip_text(Some(&r)),
             "MaxPrice — Tyrell 30-day limit 33%\nNext: Personal 21% wk"
         );
-        // An extra bucket's weekly window is a weekly one, named.
-        let r = one(named("Labs", LimitWindow::Weekly, "Astra weekly", 22.0));
-        assert_eq!(title_text(Some(&r)), " 22% wk");
-        assert_eq!(
-            tooltip_text(Some(&r)),
-            "MaxPrice — Labs Astra weekly limit 22%"
-        );
         // An unnamed one-Membership ChatGPT window reads as Claude's do.
-        let r = one(unnamed(LimitWindow::Credit, 40.0));
-        assert_eq!(title_text(Some(&r)), " 40% credit");
-        assert_eq!(tooltip_text(Some(&r)), "MaxPrice — credit limit 40%");
+        let r = one(unnamed(LimitWindow::Weekly, 40.0));
+        assert_eq!(title_text(Some(&r)), " 40% wk");
+        assert_eq!(tooltip_text(Some(&r)), "MaxPrice — weekly limit 40%");
     }
 
     #[test]
@@ -1332,22 +1298,23 @@ mod tests {
         let none = ScopeParams::default();
         assert_eq!(
             readout_url(4242, "auto", Some("America/Chicago"), &none),
-            "http://127.0.0.1:4242/api/readout?mode=auto&tz=America/Chicago"
+            "http://127.0.0.1:4242/api/readout?mode=auto&tz=America/Chicago&persisted=1"
         );
         // `+` in an IANA id must not decode as a space sidecar-side.
         assert_eq!(
             readout_url(4242, "display", Some("Etc/GMT+8"), &none),
-            "http://127.0.0.1:4242/api/readout?mode=display&tz=Etc/GMT%2B8"
+            "http://127.0.0.1:4242/api/readout?mode=display&tz=Etc/GMT%2B8&persisted=1"
         );
         assert_eq!(
             readout_url(80, "auto", None, &none),
-            "http://127.0.0.1:80/api/readout?mode=auto"
+            "http://127.0.0.1:80/api/readout?mode=auto&persisted=1"
         );
     }
 
     #[test]
     fn readout_url_carries_the_scope_tokens_only_when_named() {
-        // The default Scope: today's URL, byte for byte.
+        // The default Scope: no tokens, flagged, so the sidecar reads it as
+        // all accounts (ADR-0172).
         assert_eq!(
             readout_url(
                 4242,
@@ -1355,7 +1322,7 @@ mod tests {
                 Some("America/Chicago"),
                 &scope_of(serde_json::json!({}))
             ),
-            "http://127.0.0.1:4242/api/readout?mode=auto&tz=America/Chicago"
+            "http://127.0.0.1:4242/api/readout?mode=auto&tz=America/Chicago&persisted=1"
         );
         // One Organization: the one param the v0.9.x Organization scope sent.
         assert_eq!(
@@ -1463,16 +1430,21 @@ mod tests {
         assert_eq!(parse_readout(&bad), None);
         // ChatGPT's kinds (#801) and a window's own words.
         let chatgpt = format!(
-            r#"{base},"mostUsed":{{"count":2,"top":{{"label":"Labs","window":"credit","pct":91}},"next":{{"label":"Tyrell","window":"named","name":"30-day","pct":33}}}}}}"#
+            r#"{base},"mostUsed":{{"count":2,"top":{{"label":"Labs","window":"weekly","pct":91}},"next":{{"label":"Tyrell","window":"named","name":"30-day","pct":33}}}}}}"#
         );
         let r = parse_readout(&chatgpt).expect("parses");
         assert_eq!(
             r.most_used,
             Some(MostUsed {
                 count: 2,
-                top: member("Labs", LimitWindow::Credit, 91.0),
+                top: member("Labs", LimitWindow::Weekly, 91.0),
                 next: Some(named("Tyrell", LimitWindow::Named, "30-day", 33.0)),
             })
+        );
+        // No Credit limit is ever picked (ADR-0173): `credit` is no kind.
+        assert_eq!(
+            parse_readout(&chatgpt.replace(r#""weekly""#, r#""credit""#)),
+            None
         );
     }
 

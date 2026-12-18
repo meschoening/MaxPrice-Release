@@ -9,6 +9,7 @@ import {
   type ChatgptConnection,
   hubAnthropicAccounts,
   hubOpenaiAccounts,
+  hubOpenaiAccountShown,
   hubOpenaiReadability,
   hubWorkspaceLabel,
   type HubOpenaiAccount,
@@ -494,7 +495,7 @@ function chatgptRows(
   // and hour cycle: the Hub has no time settings of its own.
   const display = { timeFormat: hostTimeFormat() };
   const lines = named.map((m): Row => {
-    const phrase = chatgptLimitsPhrase(m.reading, { now, display, text: terminalText });
+    const phrase = chatgptLimitsPhrase(m.reading, { now, display });
     return {
       mark: null,
       label: "",
@@ -662,7 +663,9 @@ export async function hubStatus(
     // Its ChatGPT Accounts (ADR-0155 §9, #831): carried and shown only once
     // a client has reported one; their workspaces are named by the Label
     // directory's `organizations` map (ADR-0169 §3, #801), read only then.
-    const chatgpt = hubOpenaiAccounts(status.data.accounts);
+    // Each reading as every surface shows it, in text and under `--json`
+    // alike: no extra bucket's window and no Credit limit (ADR-0173).
+    const chatgpt = hubOpenaiAccounts(status.data.accounts).map(hubOpenaiAccountShown);
     const directory =
       chatgpt.length > 0 || accounts.some((account) => account.accountUuid !== null)
         ? await liveLabelDirectory(hub)

@@ -15,19 +15,13 @@ export type ReadoutWideScope = z.infer<typeof readoutWideScopeSchema>;
 //
 // `window` (#801, ADR-0168 §7 as amended on 2026-12-05):
 // Claude's three kinds, and ChatGPT's (`trayWindowOf`, ./tray-membership.ts):
-// its 5-hour and weekly windows read as Claude's, its Credit limit as
-// `credit` (the title's `91% credit`), and a window of any other length as
-// `named`, which the title tags `wk` as every window that is not the 5-hour
-// one. `name` is a ChatGPT window's own words wherever the kind's alone would
-// not say it (`30-day`, `Astra weekly`), for the tooltip; a Claude window
-// never carries one, so a Claude-only install's body is unchanged.
-export const READOUT_WINDOW_KINDS = [
-  "fiveHour",
-  "weekly",
-  "weeklyModel",
-  "credit",
-  "named",
-] as const;
+// its 5-hour and weekly windows read as Claude's, and a window of any other
+// length as `named`, which the title tags `wk` as every window that is not
+// the 5-hour one. `name` is a ChatGPT window's own words wherever the kind's
+// alone would not say it (`30-day`), for the tooltip; a Claude window never
+// carries one, so a Claude-only install's body is unchanged. No extra
+// bucket's window and no Credit limit is ever picked (ADR-0173).
+export const READOUT_WINDOW_KINDS = ["fiveHour", "weekly", "weeklyModel", "named"] as const;
 export const readoutMembershipSchema = z.object({
   label: z.string().nullable(),
   window: z.enum(READOUT_WINDOW_KINDS),

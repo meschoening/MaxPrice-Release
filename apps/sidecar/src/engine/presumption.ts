@@ -5,7 +5,7 @@ import {
   resolveMergeTarget,
   type EventProvider,
   type HomeMembership,
-  type HubMachine,
+  type MachineDirectoryEntry,
   type Provider,
 } from "@maxprice/shared";
 import type { StoredEvent } from "./store";
@@ -240,7 +240,7 @@ export function withMembershipRoster(
 // Organization is presumed under the viewer's own current Home:
 // `publishedHomeOrganizations` leaves exactly this class out.
 function viewerMergeClass(
-  machines: readonly HubMachine[],
+  machines: readonly MachineDirectoryEntry[],
   selfMachineId: string,
 ): ReadonlySet<string> {
   const selfTarget = resolveMergeTarget(machines, selfMachineId);
@@ -269,7 +269,7 @@ function viewerMergeClass(
 // member's Home. `resolveMergeTarget` re-indexes the directory per call, which
 // is quadratic and fine over a directory of a handful of machines.
 export function publishedHomeOrganizations(
-  machines: readonly HubMachine[],
+  machines: readonly MachineDirectoryEntry[],
   selfMachineId: string,
   provider: Provider = "anthropic",
 ): ReadonlyMap<string, string> {

@@ -40,24 +40,30 @@ import { readSettings } from "../settings";
 
 // `maxprice live`: one snapshot of what the tray popout reads, the limits
 // first (ADR-0142 §2, §7). It asks the popout's own questions: Today's
-// /api/daily under the scope (`popoutQueryInputs`), and the Head
+// /api/daily under the scope (`popoutQueryInputs`), and, while the Scope's
+// multi-Membership set is empty, as on every one-Account install, the Head
 // membership's usage current. It prints `Limits · <Organization> (<plan>)`, a
 // line per window the plan reports, then Today; under `--json`, the two
 // answers verbatim, `{"usage":…,"today":…}`. `--account` and `--org` are its
 // only filters, as the popout has no filter rail.
 //
-// While the Scope holds two or more of the Memberships the Desktop's ranked
+// While the Scope holds one or more of the Memberships the Desktop's ranked
 // Popout lists (`scopeMembershipSet`: two or more tracked Accounts), it asks
-// that Popout's questions instead (#638): every Membership's reading off
-// /api/accounts, which the Scope's resolution has read, and Today's
-// /api/daily, but no usage current. It prints a Limits line per Membership,
-// most used first, none folded (ADR-0140 §3), then Today; under `--json`,
+// that Popout's questions instead (#638, #763): every Membership's reading
+// off /api/accounts, which the Scope's resolution has read, and Today's
+// /api/daily, but no usage current. With two or more it prints a Limits line
+// per Membership, most used first, none folded (ADR-0140 §3), then Today;
+// with one, the panel above filled from that Membership's own entry, its
+// reading, connection and Limits answer, as the Popout's head reads it
+// (`popoutSource`'s `membership`), never its Organization's projection,
+// which reads the Home Account's. Under `--json` either prints
 // `{"accounts":…,"today":…}`.
 //
 // While settings.json tracks ChatGPT (#829), either form also prints a line
 // per Tracked ChatGPT Membership before Today, off the ready status's
 // `chatgpt` entries, and its `--json` gains `"chatgpt":[…]`, those entries:
-// each Membership's reading with its windows, Credit limit and balance. A
+// each Membership's shown reading, its plan's windows and its balance (no
+// extra bucket's window and no Credit limit, ADR-0173). A
 // Claude-only install asks and prints exactly what it did before.
 
 export const LIVE_HELP_REF = "maxprice live --help";
@@ -145,10 +151,11 @@ export async function live(
           await chatgptRoster(daemon, scope, status.chatgpt),
           at,
           await chatgptAccounts(daemon, scope, status.chatgpt),
+          status.codexKeychain,
         )
       : [];
 
-  if (scope.memberships.length >= 2) {
+  if (scope.memberships.length > 0) {
     const today = await daemon.request(todayUrl, dailyResponseSchema);
     if (flags.json) {
       const chatgpt = await chatgptMember();
@@ -157,6 +164,29 @@ export async function live(
     }
     const status = await readyStatus(daemon);
     const at = now ?? Date.now();
+    if (scope.memberships.length === 1) {
+      // Its reading is fresh while it is Readable, as the Popout's head
+      // reads it (`membershipReadability`), whatever the poll last said.
+      const row = rankedMembershipRows(
+        scope.memberships,
+        scope.accounts?.accounts ?? [],
+        new Map(),
+        at,
+      )[0]!;
+      const report: LiveReport = {
+        noData: corpusIsEmpty(status.ready, status.hasData),
+        organization: await organizationOf(daemon, scope, row.organizationUuid),
+        reading: row.reading,
+        connected: row.state === "readable",
+        membership: row.state,
+        today: { label: todayLabel(scope), ...todayOf(today.data, inputs.todayYmd) },
+        chatgpt: await chatgptLines(status, at),
+        now: at,
+        display,
+      };
+      io.stdout.write(renderLive(report, terminalOutput(io.stdout, env)));
+      return EXIT.OK;
+    }
     io.stdout.write(
       renderRankedLive(
         {
@@ -221,7 +251,10 @@ export async function live(
   const at = now ?? Date.now();
   const report: LiveReport = {
     noData: corpusIsEmpty(status.ready, status.hasData),
-    organization: await headOrganization(daemon, scope),
+    organization:
+      scope.quotaOrganization === undefined
+        ? null
+        : await organizationOf(daemon, scope, scope.quotaOrganization),
     reading: usage.data.sample,
     connected: status.usageConnection === "connected",
     today: { label: todayLabel(scope), ...todayOf(today.data, inputs.todayYmd) },
@@ -243,15 +276,15 @@ function todayLabel(scope: ScopeRequest): string {
   return scope.isAll ? "Today · all" : "Today";
 }
 
-// The Head membership's Organization as the header names it: its label over
-// the whole roster, its plan word and its Window states. The roster is read
-// here when the Scope's resolution did not need it.
-async function headOrganization(
+// The Organization the panel's header names, the Head membership's or the
+// set's one Membership's: its label over the whole roster, its plan word and
+// its Window states. The roster is read here when the Scope's resolution did
+// not need it.
+async function organizationOf(
   daemon: Daemon,
   scope: ScopeRequest,
+  uuid: string,
 ): Promise<LiveReport["organization"]> {
-  const uuid = scope.quotaOrganization;
-  if (uuid === undefined) return null;
   const roster: readonly OrganizationEntry[] =
     scope.roster.length > 0
       ? scope.roster

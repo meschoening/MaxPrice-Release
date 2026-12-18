@@ -1,4 +1,4 @@
-import { sessionPairKey } from "@maxprice/shared";
+import { ANTHROPIC_PROVIDER, providerOf, sessionPairKey } from "@maxprice/shared";
 import type { FleetRecord } from "@maxprice/usage-core";
 import { identityFromPath } from "./identity";
 
@@ -37,6 +37,16 @@ import { identityFromPath } from "./identity";
 // `backedSessionsFromPaths` below. Guard 1's `fileErrors` is that walk's error
 // count for the same reason: the guard has to vouch for the enumeration that
 // produced the set it is guarding, not for an unrelated earlier one.
+//
+// CLAUDE ROWS ONLY (#879). That enumeration walks the Claude data roots and
+// nothing else, so it can vouch only for Claude rows: a Codex row's rollout
+// lives in a Codex home it never lists, and would look unbacked however
+// alive it is. A record whose Provider is not Anthropic's therefore never
+// enters the classification — not the totals, the bytes, the sample, the
+// per-Membership disclosure, the tripwire's arithmetic or the sessions the
+// forget request carries — the rule peers' rows and withheld rows follow.
+// The residual is ADR-0063's to name: a Codex thread whose rollout really is
+// gone cannot be forgotten here.
 
 // The guard reasons, exactly as #126 locked them on the wire. Guard 4 (the
 // confirm's second click) is deliberately absent: it is a UI gate fed by `unbackedRows`
@@ -45,8 +55,10 @@ export type UnbackedBlockReason = "scan-incomplete" | "roots-missing" | "ratio-t
 
 export type UnbackedBlock = { reason: UnbackedBlockReason; detail: string };
 
-// One session's worth of unbacked rows. Doubles as the wire's `sampleSessions`
-// element and as the unit #128's `POST /api/events/forget` body carries.
+// One session's worth of unbacked rows: the wire's `sampleSessions` element,
+// and the list the forget route takes. `rows` is a COUNT, for the dialog; the
+// route hands the Hub each session as a bare pair ref (`forgetSessionRef`),
+// since a forget ref's `rows` names the rows themselves (#777, #879).
 export type UnbackedSession = { projectSlug: string; sessionId: string; rows: number };
 
 // One Membership's share of the unbacked rows (#295, per Membership since
@@ -203,7 +215,8 @@ export function classifyUnbacked(input: UnbackedInput): UnbackedClassification {
   // machines are not merely excluded from the unbacked set — they never enter
   // the arithmetic at all, including the tripwire's denominator, because this
   // machine cannot forget them and a peer's history must not dilute a ratio
-  // computed about ours.
+  // computed about ours. Another Provider's rows leave the same way (#879,
+  // CLAUDE ROWS ONLY above).
   let selfRows = 0;
   let unbackedRows = 0;
   let unbackedBytes = 0;
@@ -217,6 +230,7 @@ export function classifyUnbacked(input: UnbackedInput): UnbackedClassification {
 
   for (const record of input.records) {
     if (record.machineId !== input.selfMachineId) continue;
+    if (providerOf(record) !== ANTHROPIC_PROVIDER) continue;
     if (input.withheld?.(record) === true) continue;
     selfRows += 1;
     const key = sessionPairKey(record.projectSlug, record.sessionId);

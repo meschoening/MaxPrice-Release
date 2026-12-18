@@ -1,6 +1,6 @@
 import type { DailyRow } from "./daily";
 import type { DateRangePreset } from "./dates";
-import { resolveMergeTarget, type HubConnection, type HubMachine } from "./hub";
+import { resolveMergeTarget, type HubConnection, type MachineDirectoryEntry } from "./hub";
 import { MACHINE_PALETTE } from "./models";
 import { mergeRows } from "./rollup";
 
@@ -20,7 +20,7 @@ export const MACHINE_FALLBACK_COLOR = "var(--mach-other)";
 // ids resolve to themselves. Delegates to the shared resolver (ADR-0041) so the
 // client and hub console walk aliases identically — the arg order stays
 // (id, machines) for the renderer's many call sites.
-export function resolveMachineTarget(id: string, machines: HubMachine[]): string {
+export function resolveMachineTarget(id: string, machines: MachineDirectoryEntry[]): string {
   return resolveMergeTarget(machines, id);
 }
 
@@ -36,7 +36,7 @@ export type FoldedMachine = {
 // by index from MACHINE_PALETTE. Deliberately NOT window-total rank (the
 // project-axis pattern): machines are few, never top-N-capped, and the list
 // dots must match the chart hue — stability across windows beats rank.
-export function foldMachines(machines: HubMachine[], selfId: string): FoldedMachine[] {
+export function foldMachines(machines: MachineDirectoryEntry[], selfId: string): FoldedMachine[] {
   const selfTarget = resolveMachineTarget(selfId, machines);
   return machines
     .filter((m) => m.mergedInto === null)
@@ -58,13 +58,17 @@ export function shortMachineId(id: string): string {
   return `machine-${id.slice(0, 8)}`;
 }
 
-export function machineName(id: string, machines: HubMachine[]): string {
+export function machineName(id: string, machines: MachineDirectoryEntry[]): string {
   const target = resolveMachineTarget(id, machines);
   const entry = machines.find((m) => m.machineId === target);
   return entry?.name ?? shortMachineId(target);
 }
 
-export function machineColor(id: string, folded: FoldedMachine[], machines: HubMachine[]): string {
+export function machineColor(
+  id: string,
+  folded: FoldedMachine[],
+  machines: MachineDirectoryEntry[],
+): string {
   const target = resolveMachineTarget(id, machines);
   return folded.find((f) => f.machineId === target)?.color ?? MACHINE_FALLBACK_COLOR;
 }
@@ -73,7 +77,10 @@ export function machineColor(id: string, folded: FoldedMachine[], machines: HubM
 // ADR-0041): selecting a target selects every id that resolves into it, so
 // merged history matches. Selected ids ride through verbatim (an id the
 // directory has forgotten still filters exactly). Sorted for stable keys/URLs.
-export function expandMachineFilter(selected: string[], machines: HubMachine[]): string[] {
+export function expandMachineFilter(
+  selected: string[],
+  machines: MachineDirectoryEntry[],
+): string[] {
   if (selected.length === 0) return [];
   const targets = new Set(selected.map((id) => resolveMachineTarget(id, machines)));
   const out = new Set<string>(selected);
@@ -86,7 +93,7 @@ export function expandMachineFilter(selected: string[], machines: HubMachine[]):
 // Dedupe a machine-id list through alias resolution (ADR-0041 M6): an aliased
 // id and its merge target collapse to a single terminal id, first-seen order
 // preserved. The Machines-column / session-detail chip source of truth.
-export function foldMachineIdList(ids: string[], machines: HubMachine[]): string[] {
+export function foldMachineIdList(ids: string[], machines: MachineDirectoryEntry[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const id of ids) {
@@ -120,7 +127,7 @@ export function foldMachineEntries(
     string,
     { rows: DailyRow[]; projects?: Record<string, { path: string; rows: DailyRow[] }> }
   >,
-  machines: HubMachine[],
+  machines: MachineDirectoryEntry[],
   selfId: string,
 ): Record<string, MachineSeriesEntry> {
   const selfTarget = resolveMachineTarget(selfId, machines);

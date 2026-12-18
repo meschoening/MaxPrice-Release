@@ -99,9 +99,11 @@ import type { ReportContext } from "./render/table";
 // report's route answers exactly what it answers the Desktop.
 //
 // - The range defaults to this week, following the Week setting.
-// - The Scope defaults to the Home membership (ADR-0136 §5): no Scope param.
-//   The Desktop's persisted `scope` is never read (ADR-0122 §4); `--account`
-//   and `--org` name one invocation's (ADR-0140 §1).
+// - The Scope defaults to all accounts, as the Desktop client's does
+//   (ADR-0172 §3): no `--account` and no `--org` reads as `--account all
+//   --org all`. The Desktop's persisted `scope` is never read (ADR-0122 §4);
+//   `--account` and `--org` name one invocation's (ADR-0140 §1), and `home`
+//   on either names the Home membership.
 // - The time zone is the `timezone` setting, or the invoking shell's when it
 //   is unset (ADR-0122 §2; `parseSettings` resolves it in this process).
 //
@@ -703,11 +705,29 @@ export async function resolveScopeRequest(
   daemon: Daemon,
   settings: Settings,
 ): Promise<ScopeRequest> {
-  const axes = { ...flags, providers: flags.providers ?? [], models: flags.models ?? [] };
+  // `typed` is what the user typed, for an error that names the flags;
+  // `axes` has the default applied.
+  const typed = { ...flags, providers: flags.providers ?? [], models: flags.models ?? [] };
+  const axes = { ...typed, ...defaultScopeNames(flags) };
   const tracked = resolveTrackedProviders(settings.trackedProviders, PROVIDERS);
   const selected = selectProviders(axes, tracked);
-  if (!tracked.includes(OPENAI_PROVIDER)) return await claudeScopeRequest(axes, daemon, settings);
-  return await providerScopeRequest(axes, selected, tracked, daemon, settings);
+  if (!tracked.includes(OPENAI_PROVIDER)) {
+    return await claudeScopeRequest(axes, typed, daemon, settings);
+  }
+  return await providerScopeRequest(axes, typed, selected, tracked, daemon, settings);
+}
+
+// The Scope's Account and Organization names with the default applied
+// (ADR-0172 §3): neither flag given is all accounts, both axes `all`, the
+// Desktop client's `DEFAULT_SCOPE`, so a report opens on everything, as the
+// app does. Either flag given is taken as named, `home` included.
+function defaultScopeNames(
+  flags: Pick<ReportFlags, "accounts" | "orgs">,
+): Pick<ReportFlags, "accounts" | "orgs"> {
+  if (flags.accounts.length > 0 || flags.orgs.length > 0) {
+    return { accounts: flags.accounts, orgs: flags.orgs };
+  }
+  return { accounts: [SCOPE_ALL], orgs: [SCOPE_ALL] };
 }
 
 // The Providers the flags select among the Tracked ones: those `--provider`
@@ -740,6 +760,7 @@ function selectProviders(
 // what it always asked.
 async function claudeScopeRequest(
   flags: Pick<ReportFlags, "accounts" | "orgs" | "providers">,
+  typed: Pick<ReportFlags, "accounts" | "orgs" | "providers">,
   daemon: Daemon,
   settings: Settings,
 ): Promise<ScopeRequest> {
@@ -793,7 +814,7 @@ async function claudeScopeRequest(
     !scope.unknownAccount &&
     !universe.some((m) => scopeHasMembership(scope, m.organizationUuid, m.accountKey))
   ) {
-    throw new CliError(EXIT.USAGE, `no tracked Membership matches ${scopeFlagsText(flags)}`);
+    throw new CliError(EXIT.USAGE, `no tracked Membership matches ${scopeFlagsText(typed)}`);
   }
 
   const memberships = accounts === null ? [] : scopeMembershipSet(accounts.accounts, state, scope);
@@ -946,9 +967,12 @@ function sameProviderScope(a: ResolvedScope, b: ResolvedScope): boolean {
 // rosters report it. The Scope spans a Provider whose share holds a tracked
 // Membership or the usage whose Account is not known; a Scope spanning none
 // exits 2. Spanning one, it reads as that Provider's install would; spanning
-// both, its header names every Account with its Provider.
+// both, its header reads All accounts while it holds every tracked
+// Membership of both, as the default does, else names every Account with
+// its Provider.
 async function providerScopeRequest(
   flags: Pick<ReportFlags, "accounts" | "orgs" | "providers" | "models">,
+  typed: Pick<ReportFlags, "accounts" | "orgs" | "providers" | "models">,
   selected: readonly Provider[],
   tracked: readonly Provider[],
   daemon: Daemon,
@@ -1055,8 +1079,8 @@ async function providerScopeRequest(
   // A `--model` family narrows the Providers as `--provider` does, so it
   // names the Scope as much (ADR-0157 §5).
   const flagsText = [
-    scopeFlagsText(flags),
-    ...flags.models.map((family) => `--model ${family.toLowerCase()}`),
+    scopeFlagsText(typed),
+    ...typed.models.map((family) => `--model ${family.toLowerCase()}`),
   ]
     .filter((text) => text !== "")
     .join(" ");

@@ -18,7 +18,7 @@ Its [usage limits](concepts/usage-limits.md) come from Codex's logs and from Cod
 
 <!-- /providers -->
 
-![The Live page: today's cost and its tokens, Limits with its 5-hour and weekly limits, and this week's chart by model](../screenshots/landing-live.light.png "Live, in the Desktop client")
+![The Live page: today's cost and its tokens, Limits with a row for each Membership, and this week's chart by model](../screenshots/landing-live.light.png "Live, in the Desktop client")
 
 MaxPrice never changes the Agents' logs. It keeps usage alone: when each request ran, its model, its token counts and cost, and the directory it ran in, never your prompts or the replies. It keeps that history after the Agents delete their old logs. Your usage stays on your machine unless you join it to a Hub.
 

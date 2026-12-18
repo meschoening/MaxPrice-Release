@@ -16,7 +16,11 @@ import {
   type LimitCard,
   type LimitWindowView,
 } from "@/lib/limit-area";
-import { CHATGPT_UNREADABLE_WORDS, CODEX_LOGIN_COMMAND } from "@/lib/chatgpt-connection";
+import {
+  CHATGPT_UNREADABLE_WORDS,
+  CODEX_LOGIN_COMMAND,
+  CODEX_WAITING_EXPLAINED,
+} from "@/lib/chatgpt-connection";
 import { capitalized, cn } from "@/lib/utils";
 import { MembershipNameView } from "./membership-name";
 import { ProviderMark } from "./provider-mark";
@@ -177,9 +181,11 @@ const ROW_CAPTION: Partial<Record<LimitCard["state"], string>> = {
   "no-limits": "No usage limits reported",
 };
 
-// A ChatGPT row's words where its top window's are: no reading yet, or the
+// A ChatGPT row's words where its top window's are: no reading yet, no
+// supported limit (a reading that shows no window, ADR-0173), or the
 // window's, with `Not readable now` after them for an Unreadable membership.
 function chatgptCaption(card: LimitCard, top: LimitWindowView | null, nowMs: number): string {
+  if (card.state === "no-limits") return ROW_CAPTION["no-limits"]!;
   if (card.chatgpt?.noReading === true || top === null) return "No reading yet";
   const words = resetWords(top, nowMs);
   return card.chatgpt?.unreadable === true ? `${words} · ${CHATGPT_UNREADABLE_WORDS}` : words;
@@ -436,6 +442,12 @@ function ChatgptNote({ card }: { card: LimitCard }): React.ReactElement | null {
         terminal. {settings}
       </span>,
     );
+  } else if (info.account === "waiting") {
+    notes.push(
+      <span className="live-note" key="login">
+        {CODEX_WAITING_EXPLAINED} {settings}
+      </span>,
+    );
   } else if (info.account === "no-codex") {
     notes.push(
       <span className="live-note" key="login">
@@ -461,6 +473,12 @@ function ChatgptNote({ card }: { card: LimitCard }): React.ReactElement | null {
     notes.push(
       <span className="live-note" key="none">
         Nothing has been read of it yet. The next Codex session on any machine brings a reading.
+      </span>,
+    );
+  } else if (card.state === "no-limits") {
+    notes.push(
+      <span className="live-note" key="no-limits">
+        No usage limits reported.
       </span>,
     );
   } else if (card.windows.length > 0 && card.windows.every((w) => w.resetAgo != null)) {

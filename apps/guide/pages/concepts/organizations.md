@@ -29,7 +29,7 @@ A ChatGPT workspace nobody renamed is named by its plan, as Codex reports it: **
 
 ## Home
 
-Each machine has one Home per Provider, its [Home membership](#home-membership), one Account in one Organization. Home's Organization is always tracked, the [Scope](#the-scope) starts on the Home membership, and owner-less usage is counted under Home's Organization. At the first launch MaxPrice picks the Organization that owned the most sessions on the machine. MaxPrice picks ChatGPT's Home when you first track ChatGPT. It is the ChatGPT login that ran the most Codex sessions on the machine, in its most used workspace.
+Each machine has one Home per Provider, its [Home membership](#home-membership), one Account in one Organization. Home's Organization is always tracked, and owner-less usage is counted under Home's Organization. At the first launch MaxPrice picks the Organization that owned the most sessions on the machine. MaxPrice picks ChatGPT's Home when you first track ChatGPT. It is the ChatGPT login that ran the most Codex sessions on the machine, in its most used workspace.
 
 To change it, choose another [Home membership](#home-membership) in the **Home membership** row at the top of that Provider's box in [Settings](../desktop-client/settings.md#home-membership), which shows once the Provider has two or more Accounts. The new Home's Account and Organization are tracked, and the old ones stay tracked. Changing Home changes no stored usage, but this machine's owner-less usage then counts under the new Home. If the new Home's Organization was excluded, MaxPrice reads its history as tracking it does. On the Headless client, [`maxprice home set`](../../../cli/README.md#maxprice-home-set) chooses another Home membership, its Account and its Organization together.
 
@@ -86,7 +86,7 @@ With one Account in one Organization, as on most machines, there is one Membersh
 
 ### Home membership
 
-The usage in Home's Organization of the Account MaxPrice counts there, most often your own login, is the **Home membership**. The Scope starts on it. It also holds the usage in that Organization [whose Account MaxPrice can't tell](#presumed-organization). Other tracked Accounts' usage in Home's Organization is left out until you add their Memberships to the Scope.
+The usage in Home's Organization of the Account MaxPrice counts there, most often your own login, is the **Home membership**. It also holds the usage in that Organization [whose Account MaxPrice can't tell](#presumed-organization). Other tracked Accounts' usage in Home's Organization is not part of it.
 
 ## Owner-less usage
 
@@ -116,7 +116,7 @@ Assigning sessions to an Excluded organization asks first, because that usage th
 
 ## The Scope
 
-The Scope is the set of Memberships every report counts. It starts on the [Home membership](#home-membership), or with both Providers tracked on both Home memberships, whose cost and tokens then read as one figure.
+The Scope is the set of Memberships every report counts. It starts on everything, in the Desktop client and in the Headless client's reports alike: every tracked Membership of every tracked Provider, with the usage whose Account isn't known, whose cost and tokens read as one figure.
 
 - **With two or more Tracked accounts**, the Desktop client's [Account filter](../desktop-client/filters.md#the-account-filter), in Filters, chooses it. You choose any Accounts, any of their Memberships, or every one with **All accounts**.
 - **With [one Account in two or more Organizations](../desktop-client/filters.md#one-account-in-several-organizations)**, the same Accounts column chooses it by Organization. You choose Home, marked **⌂ Home**, any other Tracked organizations, or every one, which adds up the money while the limits stay Home's.
@@ -125,7 +125,7 @@ Cost and tokens add up across every Membership in the Scope. [Usage limits](usag
 
 While your Tracked accounts span both Providers, the [top bar](../desktop-client/filters.md#the-top-bar)'s **Provider** switch, **All**, **Claude** or **ChatGPT**, narrows every report to one Provider's share of the Scope. It opens on **All**.
 
-Usage whose Account isn't known counts in the default Scope, under **All accounts** and under an Organization, but never in an Account you choose by name. The Account filter lists it as a row of its own, **Account not known**.
+Usage whose Account isn't known counts under **All accounts**, the Desktop client's default, under the Home membership and under an Organization, but never in an Account you choose by name. The Account filter lists it as a row of its own, **Account not known**.
 
 On the Headless client, reports take [`--account` and `--org`](../../../cli/README.md#report-options), which name the Scope by its Accounts and its Organizations, and `--provider`, which narrows it to one Provider. With two or more Accounts tracked, a Scope of several Memberships makes `live` print [a Limits line for each](../headless-client/overview.md#accounts-and-organizations).
 

@@ -32,7 +32,9 @@
 
 import {
   effectiveScope,
+  isOrganizationAxisScope,
   persistedScopeShown,
+  selectsAll,
   type ProviderScopeState,
   requestScope,
   scopeHeadOrganization,
@@ -112,20 +114,39 @@ export function tokensScopeSetting(tokens: ScopeTokens): ScopeSetting | null {
 export function effectivePersistedScope(
   setting: ScopeSetting | null,
   roster: () => readonly Pick<AccountEntry, "tracked">[] | undefined,
-): ScopeSetting | null {
-  if (effectiveScope(setting, false) === setting) return setting;
+): ScopeSetting {
+  if (!namesAccountsOrMemberships(setting)) return effectiveScope(setting, false);
   return effectiveScope(setting, persistedScopeShown(roster()));
 }
 
 // `effectivePersistedScope` over a request's tokens, the roster read async.
+// The default (no token) reads as all accounts (ADR-0172).
 export async function effectiveScopeTokens(
   tokens: ScopeTokens,
   roster: () => Promise<readonly Pick<AccountEntry, "tracked">[] | undefined>,
 ): Promise<ScopeTokens> {
   const setting = tokensScopeSetting(tokens);
-  if (effectiveScope(setting, false) === setting) return tokens;
-  const accounts = await roster();
-  return settingScopeTokens(effectivePersistedScope(setting, () => accounts));
+  let applied: ScopeSetting;
+  if (namesAccountsOrMemberships(setting)) {
+    const accounts = await roster();
+    applied = effectivePersistedScope(setting, () => accounts);
+  } else {
+    applied = effectiveScope(setting, false);
+  }
+  // A Scope that applies as written keeps the request's tokens whole, its
+  // `provider` too; one replaced keeps `provider` beside the new tokens.
+  if (applied === setting) return tokens;
+  return {
+    ...settingScopeTokens(applied),
+    ...(tokens.provider === undefined ? {} : { provider: tokens.provider }),
+  };
+}
+
+// The one case the roster decides: a Scope naming Accounts or Memberships.
+// The default, an Organization-axis Scope and one that leaves nothing out
+// apply whatever it counts (`effectiveScope`).
+function namesAccountsOrMemberships(setting: ScopeSetting | null): boolean {
+  return setting !== null && !isOrganizationAxisScope(setting) && !selectsAll(setting);
 }
 
 // The Organization the status's usage connection describes (#637): the

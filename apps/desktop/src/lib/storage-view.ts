@@ -2,7 +2,7 @@ import {
   ACCOUNT_NOT_KNOWN,
   accountLabel,
   organizationLabel,
-  type HubMachine,
+  type MachineDirectoryEntry,
   type StorageReport,
   type StorageSegment,
   type StorageSegmentId,
@@ -130,7 +130,7 @@ export function placeNotePopover(
 // whose rows actually go. Falls back to the same
 // `machine-<prefix>` shape the hub registers under when the directory has no
 // entry for us yet.
-export function selfMachineLabel(selfId: string, machines: HubMachine[]): string {
+export function selfMachineLabel(selfId: string, machines: MachineDirectoryEntry[]): string {
   return machines.find((m) => m.machineId === selfId)?.name ?? `machine-${selfId.slice(0, 8)}`;
 }
 

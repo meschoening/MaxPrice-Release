@@ -229,16 +229,13 @@ export function RankedPopoutBody({
 // percent, greyed, beside "key expired"; an idle one an em dash; the rest
 // their state's words (`RANKED_ROW_WORDS`). A name that does not fit keeps
 // its start and ends in an ellipsis (`MembershipNameView`, #872).
-// While both Providers show, its Provider's mark leads it (ADR-0168 §6, §7),
-// and a Credit limit is tagged `credit` (#801).
+// While both Providers show, its Provider's mark leads it (ADR-0168 §6, §7).
 function RankedRow({ row }: { row: RankedPopoutRow }): React.ReactElement {
   const name = (
     <span className="name pname">
       {row.provider !== undefined ? <ProviderMark provider={row.provider} /> : null}
       <MembershipNameView name={row.name} className="pname-text" title={row.label} />
-      {row.windowTag !== null ? (
-        <span className={cn("pwtag", row.windowTag === "credit" && "credit")}>{row.windowTag}</span>
-      ) : null}
+      {row.windowTag !== null ? <span className="pwtag">{row.windowTag}</span> : null}
     </span>
   );
   if (row.state === "readable" && row.pct !== null) {

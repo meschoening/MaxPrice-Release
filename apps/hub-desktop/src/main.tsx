@@ -17,11 +17,11 @@ const label = currentWindowLabel();
 if (label === "popout") {
   document.body.classList.add("popout-window");
   // macOS only, and stamped HERE rather than queried in CSS (ADR-0148 §2):
-  // Win11's DWM curves the undecorated window itself, while macOS rounds
-  // nothing, so Rust masks the window layer and this class curves the frame
-  // to match it. Drawing our radius inside DWM's would leave a sliver of
-  // ground between the two curves. Synchronous by design: a frame of square
-  // corners would show on every open.
+  // Windows 11 rounds the undecorated window and draws its own frame round
+  // it, which is the Popout's only frame there (#891); macOS does neither,
+  // so Rust masks the window layer and this class draws the hairline and
+  // curves it to match. Synchronous by design: a frame of square corners
+  // would show on every open.
   if (isMacOS()) document.body.classList.add("popout-rounded");
 }
 

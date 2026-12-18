@@ -65,8 +65,8 @@ function emptyData(): SessionEventsData {
 // comment in `packages/shared/src/query-keys.ts`.
 //
 // The Scope (ADR-0106 §2, #637) rides as a sixth element (`scopeKeyPart`), and
-// only when named: under the default Scope the key stays the five elements
-// above.
+// only when it has params: with none the key stays the five elements above.
+// The Desktop's default, all accounts, has them (ADR-0172).
 type SessionEventsKey = [string, string, CostMode, string[], string[]];
 
 export function sessionEventsQueryKey(
@@ -85,7 +85,7 @@ export function sessionEventsQueryKey(
 // map onto the query the sidecar validates (ADR-0017 / ADR-0041 M6); an unknown
 // id is not an HTTP error (it streams a zero-event `summary`), so there is no
 // id-encoding subtlety here beyond URL-escaping. Absent machines ⇒ the URL is
-// byte-identical to the pre-M6 shape, and the default Scope adds no param
+// byte-identical to the pre-M6 shape, and a Scope with no params adds none
 // (`appendScopeParams`).
 export function buildSessionEventsUrl(
   id: string,
@@ -320,7 +320,7 @@ export async function streamSessionEvents(
 // Drives the session detail page. `id` is the route param; `mode` is the cost
 // mode; `models` is Filters' Models selection (ADR-0017); `machines`
 // is the alias-expanded machine multi-select (ADR-0041 M6); `organization` is
-// the Scope (ADR-0106, #637), absent under the default Scope. A change to any of the
+// the Scope (ADR-0106, #637), absent when it has no params. A change to any of the
 // five produces a new key → an automatic re-stream.
 export function useSessionEvents(
   id: string,

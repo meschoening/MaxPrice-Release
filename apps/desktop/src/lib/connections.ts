@@ -2,6 +2,7 @@ import { formatRelativeTime, hubConnectionLabel, seedPercent } from "@maxprice/s
 import type {
   ChatgptMembershipStatus,
   CodexBinaryStatus,
+  CodexKeychainStatus,
   HubConnection,
   UsageConnection,
 } from "@maxprice/shared";
@@ -44,6 +45,8 @@ export interface ConnectionsInput {
   // (#801): none while ChatGPT is not tracked, and then no row.
   chatgpt?: readonly ChatgptMembershipStatus[];
   codexBinary?: CodexBinaryStatus | null;
+  // This machine's Keychain homes (#893), null while the status carries none.
+  codexKeychain?: CodexKeychainStatus | null;
   // The Codex homes the sidecar reads, present only while ChatGPT is tracked:
   // none found is Settings' `No Codex home found`, a fault here too.
   codexHomes?: readonly string[] | null;
@@ -146,7 +149,9 @@ export function connectionRows(input: ConnectionsInput): ConnectionRow[] {
 function chatgptRow(input: ConnectionsInput, stale: boolean): ConnectionRow | null {
   const memberships = input.chatgpt ?? [];
   const noHome = noCodexHome(input);
-  if (memberships.length === 0 && !noHome) return null;
+  // A home waiting on Codex (#893) may stand for no Membership yet.
+  const waiting = (input.codexKeychain?.waiting.length ?? 0) > 0;
+  if (memberships.length === 0 && !noHome && !waiting) return null;
   const name = "ChatGPT limits";
   if (stale) return { key: "chatgpt", name, detail: "state unknown", tone: "soft" };
   if (noHome) {
@@ -159,11 +164,14 @@ function chatgptRow(input: ConnectionsInput, stale: boolean): ConnectionRow | nu
     };
   }
   const binary = input.codexBinary ?? undefined;
-  const fault = chatgptStatusFault(memberships, binary);
+  const keychain = input.codexKeychain ?? undefined;
+  const fault = chatgptStatusFault(memberships, binary, keychain);
   if (fault !== null) {
     return { key: "chatgpt", name, detail: lowerFirst(fault), tone: "warn", fix: "accounts" };
   }
-  const states = memberships.map((m) => chatgptAccountState(m.accountUuid, memberships, binary));
+  const states = memberships.map((m) =>
+    chatgptAccountState(m.accountUuid, memberships, binary, keychain),
+  );
   if (!states.includes("signed-in")) {
     return {
       key: "chatgpt",
@@ -189,17 +197,14 @@ const noCodexHome = (input: ConnectionsInput): boolean => input.codexHomes?.leng
 const lowerFirst = (text: string): string =>
   text.startsWith("Codex") ? text : text.charAt(0).toLowerCase() + text.slice(1);
 
-// The newest read time of any item of any Membership's reading.
+// The newest read time of any shown item of any Membership's reading: the
+// sidecar's status carries no hidden item (ADR-0173 §4).
 function newestRead(memberships: readonly ChatgptMembershipStatus[]): string | null {
   let newest: string | null = null;
   for (const m of memberships) {
     const r = m.reading;
     if (r === null) continue;
-    for (const at of [
-      ...r.windows.map((w) => w.readAt),
-      r.creditLimit?.readAt,
-      r.credits?.readAt,
-    ]) {
+    for (const at of [...r.windows.map((w) => w.readAt), r.credits?.readAt]) {
       if (at !== undefined && (newest === null || Date.parse(at) > Date.parse(newest))) newest = at;
     }
   }
@@ -282,7 +287,13 @@ function faultWords(row: ConnectionRow, input: ConnectionsInput): string {
         : "Claude limits unreadable";
     case "chatgpt":
       if (noCodexHome(input)) return NO_CODEX_HOME.title;
-      return chatgptStatusFault(input.chatgpt, input.codexBinary ?? undefined) ?? "ChatGPT limits";
+      return (
+        chatgptStatusFault(
+          input.chatgpt,
+          input.codexBinary ?? undefined,
+          input.codexKeychain ?? undefined,
+        ) ?? "ChatGPT limits"
+      );
     case "hub":
       return HUB_FAULT[presentedHub(input)] ?? "Hub offline";
     case "engine":

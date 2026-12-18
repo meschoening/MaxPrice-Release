@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SCOPE,
   accountFilterVisible,
   ANTHROPIC_PROVIDER,
   canonicalProviders,
@@ -25,8 +26,9 @@ import {
 
 // The Scope over both Providers as the renderer reads it (#801, ADR-0168 §6,
 // ADR-0156 §3). Since ChatGPT can be tracked on the Desktop client, the
-// sidecar resolves every Scope with an OpenAI half (`requestScope`): the
-// default Scope is both Home memberships, `all` each Provider's. Live's
+// sidecar resolves every Scope with an OpenAI half (`requestScope`): on the
+// wire no Scope param is both Home memberships, and `all` each Provider's
+// every Membership. The Desktop's default is all accounts (ADR-0172). Live's
 // Limits, its split and the Provider switch read the same rule here, so what
 // Live lists is what its money sums. Pure.
 
@@ -119,14 +121,15 @@ export function withProviderChoice(
 }
 
 // The persisted Scope with the choice applied, resolved as the sidecar
-// resolves the same params against the same file.
+// resolves the same params against the same file. The default (null) is all
+// accounts (ADR-0172).
 export function providerResolvedScope(
   selection: ScopeSetting | null,
   settings: ScopeSettings,
   accounts: readonly Pick<AccountEntry, "key" | "provider" | "memberships">[],
   choice: ProviderChoice,
 ): ResolvedScope {
-  const params = withProviderChoice(scopeQueryParams(selection), choice, accounts);
+  const params = withProviderChoice(scopeQueryParams(selection ?? DEFAULT_SCOPE), choice, accounts);
   return requestScope(
     {
       account: params.account ?? [],

@@ -2,7 +2,7 @@ import type { CostMode } from "./cost-mode";
 import type { Span } from "./intraday";
 import type { DailyByMachineQueryInput, IntradayQueryInput, QueryInput } from "./query-keys";
 import { SCOPE_HEAD_PATH } from "./scope-head";
-import type { ScopeQueryParams } from "./scope-params";
+import { pickScope, type ScopeQueryParams } from "./scope-params";
 
 // The pure pieces of the ADR-0004 report hooks (ADR-0118 §7): each report's
 // loose input, its normalization into the canonical query input, and its URL
@@ -59,10 +59,7 @@ export function normalize(opts: ReportQueryInput): QueryInput {
     projects: opts.projects,
     models: opts.models,
     machines: opts.machines,
-    organization: opts.organization,
-    account: opts.account,
-    memberships: opts.memberships,
-    provider: opts.provider,
+    ...pickScope(opts),
   };
 }
 
@@ -163,12 +160,11 @@ export type IntradayHookInput = {
   // The machine filter axis (ADR-0041 M6) — raw machine ids, serialized as
   // repeated `machine=` params (same passthrough as `models`).
   machines?: string[];
-  // The Scope's two axes (#278, #632) and its Membership list (#637), as on
-  // `ReportQueryInput`.
-  organization?: string[];
-  account?: string[];
-  memberships?: string[];
-};
+  // The Scope (`ScopeQueryParams`): its two axes (#278, #632), its Membership
+  // list (#637) and the Provider axis (#828, ADR-0156 §3), as on
+  // `ReportQueryInput`; `normalizeIntradayInput` copies it whole
+  // (`pickScope`), so the key and URL carry every Scope field (#888).
+} & ScopeQueryParams;
 
 // Collapse the loose hook input into the canonical `IntradayQueryInput` used
 // for both the cache key and the URL params, defaulting `mode` to "auto". One
@@ -187,9 +183,7 @@ export function normalizeIntradayInput(opts: IntradayHookInput): IntradayQueryIn
     projects: opts.projects,
     models: opts.models,
     machines: opts.machines,
-    organization: opts.organization,
-    account: opts.account,
-    memberships: opts.memberships,
+    ...pickScope(opts),
   };
 }
 

@@ -1,5 +1,7 @@
 import {
   abbreviate,
+  LIMIT_STATE_WORDS,
+  type MembershipLimitState,
   type MembershipWindow,
   membershipWindows,
   noFiveHourLimitWords,
@@ -10,14 +12,17 @@ import {
 } from "@maxprice/shared";
 import { terminalText } from "@maxprice/usage-core/terminal-text";
 import { type ChatgptRow, chatgptRowPhrase } from "./chatgpt-limits";
-import { limitsText, type MembershipRow, resetText, tonedPct } from "./membership-limits";
+import { limitsText, type MembershipRow, resetText, STALE, tonedPct } from "./membership-limits";
 import type { Style } from "./style";
 import type { Output } from "./table";
 
 // `maxprice live`: the limits first, a line per window the plan reports, then
 // Today (ADR-0142 §2, §7). A snapshot of what the tray popout reads, printed
 // once: one Membership's limits as `Limits · <Organization> (<plan>)`, or,
-// while the Scope holds two or more Memberships, a Limits line for each. A
+// while the Scope holds two or more Memberships, a Limits line for each. The
+// one Membership is the head Organization's projection while the Scope's
+// multi-Membership set is empty, else the set's one Membership's own reading,
+// which says its state as the Limits lines do (#763). A
 // percent with no fresh reading prints `—` (ADR-0030), with no reset beside
 // it. Nothing is estimated, and limits are never summed across Memberships.
 // The panel is never truncated: its lines are short, and a pipe keeps them
@@ -62,9 +67,10 @@ function rowsAt(lines: readonly Line[], s: Style): string[] {
 export type LiveReport = {
   // The corpus is scanned and empty: the popout's first-launch copy.
   noData: boolean;
-  // The Head membership's Organization (`scope-head.ts`): its uuid, its label
-  // over the whole roster, its plan word, and what its last read said of each
-  // window. Null with no Home.
+  // The Organization whose limits print: the Head membership's
+  // (`scope-head.ts`), or the set's one Membership's (`membership`). Its
+  // uuid, its label over the whole roster, its plan word, and what its last
+  // read said of each window. Null with no Home.
   organization: {
     uuid: string;
     label: string;
@@ -73,10 +79,17 @@ export type LiveReport = {
   } | null;
   // Its usage current's reading, null when it holds none. It names the
   // windows the plan reports, a Model-scoped one included.
-  reading: UsageReading | null;
+  reading: Pick<UsageReading, "fiveHour" | "weekly" | "weeklyModel"> | null;
   // The limits connection is up. Down, no percent is fresh (ADR-0030): every
   // window prints —.
   connected: boolean;
+  // The Scope's multi-Membership set holds one Membership (#763): its state
+  // (`membershipLimitState`), `reading` its own and `connected` whether it is
+  // Readable. Readable, the windows print as a connected head's do; an expired
+  // key's last reading prints each percent marked stale, with no reset; any
+  // other state prints its words on every window's line, as the Limits
+  // lines say it (`LIMIT_STATE_WORDS`). Absent for the head Organization.
+  membership?: MembershipLimitState;
   today: LiveToday;
   // The Tracked ChatGPT Memberships (`chatgptRows`), none while ChatGPT is
   // excluded or the Scope spans no ChatGPT Membership.
@@ -118,6 +131,19 @@ function windowKey(w: MembershipWindow): string {
   return `${terminalText(w.model ?? "Model")} limit`;
 }
 
+// A window's value: its percent and reset while fresh, else —; for the
+// set's one Membership, its state's words where it is not readable.
+function windowValue(w: MembershipWindow, report: LiveReport, s: Style): string {
+  const state = report.membership ?? "readable";
+  if (state === "stale") {
+    return s.dim(`${w.pct === null ? DASH : `${Math.round(w.pct)}%`} · ${STALE}`);
+  }
+  if (state !== "readable") return s.dim(LIMIT_STATE_WORDS[state]);
+  if (!report.connected || w.pct === null || w.resetAtMs === null) return s.dim(DASH);
+  const reset = resetText(w.kind, w.resetAtMs, report.now, report.display);
+  return `${tonedPct(Math.round(w.pct), true, s)}  ${s.dim(reset)}`;
+}
+
 // The first-launch copy shows only while no ChatGPT Membership holds a
 // reading either: Codex can write a reading before any usage.
 const empty = (report: { noData: boolean; chatgpt: readonly ChatgptRow[] }): boolean =>
@@ -143,14 +169,19 @@ export function renderLive(report: LiveReport, out: Output): string {
   );
   const lines: Line[] = windows.map((w) => ({
     key: windowKey(w),
-    value:
-      !report.connected || w.pct === null || w.resetAtMs === null
-        ? s.dim(DASH)
-        : `${tonedPct(Math.round(w.pct), true, s)}  ${s.dim(resetText(w.kind, w.resetAtMs, now, display))}`,
+    value: windowValue(w, report, s),
   }));
-  // A plan with no 5-hour limit says so where the limit would be (ADR-0142 §2).
+  // A plan with no 5-hour limit says so where the limit would be (ADR-0142 §2),
+  // unless no window prints and the one Membership has a state's words to
+  // say (an Organization reporting no limit has neither window), which then
+  // stand there instead.
   if (organization?.windowStates?.fiveHour === "absent") {
-    lines.unshift({ key: "5-hour limit", value: s.dim(noFiveHourLimitWords(organization.plan)) });
+    const state = report.membership ?? "readable";
+    const words =
+      windows.length === 0 && state !== "readable" && state !== "stale"
+        ? LIMIT_STATE_WORDS[state]
+        : noFiveHourLimitWords(organization.plan);
+    lines.unshift({ key: "5-hour limit", value: s.dim(words) });
   }
   lines.push(...chatgptLimitLines(report.chatgpt, { now, display }, s));
   lines.push(todayLine(report.today, s));

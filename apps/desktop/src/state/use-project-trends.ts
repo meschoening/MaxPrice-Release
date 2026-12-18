@@ -1,5 +1,11 @@
 import { useMemo } from "react";
-import { tzClockParts, type DateRangePreset, type ReportQueryInput } from "@maxprice/shared";
+import {
+  pickScope,
+  tzClockParts,
+  type DateRangePreset,
+  type IntradayHookInput,
+  type ReportQueryInput,
+} from "@maxprice/shared";
 import {
   daysBetween,
   stepCount,
@@ -41,23 +47,7 @@ export function useProjectTrends(
   extentSince: string | undefined,
 ): ProjectTrends | undefined {
   const hourly = range === "today";
-  const intraday = useIntraday(
-    {
-      mode: input.mode ?? "auto",
-      tz: input.tz,
-      organization: input.organization,
-      account: input.account,
-      memberships: input.memberships,
-      projects: input.projects,
-      models: input.models,
-      machines: input.machines,
-      span: "today",
-      bucketMs: HOUR_MS,
-      includePrevious: false,
-      includeByProject: true,
-    },
-    { enabled: hourly },
-  );
+  const intraday = useIntraday(todayTrendsInput(input), { enabled: hourly });
   // No placeholder data: a trend from the last range's query would sit beside
   // the new range's cost, so a row draws none until its own arrives.
   const daily = useDailyByProject(input, { enabled: !hourly });
@@ -85,6 +75,24 @@ export function useProjectTrends(
       length: stepCount(days, step),
     };
   }, [hourly, intraday.data, daily.data, days, step]);
+}
+
+// Today's trend request: the page's report input as an hourly `today` span,
+// its Scope whole (the Provider switch's choice included, #888) and its
+// filters. The Date range's bounds are the span's own (local midnight to now).
+export function todayTrendsInput(input: ReportQueryInput): IntradayHookInput {
+  return {
+    mode: input.mode ?? "auto",
+    tz: input.tz,
+    ...pickScope(input),
+    projects: input.projects,
+    models: input.models,
+    machines: input.machines,
+    span: "today",
+    bucketMs: HOUR_MS,
+    includePrevious: false,
+    includeByProject: true,
+  };
 }
 
 // The first day the trend covers: a dated bound as it is, an anchored Week's

@@ -34,7 +34,7 @@ Tick one or more rows in a column to narrow every report to them. With none tick
 
 The costs in the panel follow the page behind it, as the line at its top says. On Live that is the period its lists show: today, this week or the last 30 days, by the chart's span. On Projects it is the Date range, and elsewhere this week.
 
-With the panel closed, the **Filters** button counts the filters in use. In a window wider than about 1500 pixels each one also shows as a chip beside it, as **Models Opus**, with **×** to clear it.
+With the panel closed, the **Filters** button counts the filters in use. A filter is in use while it leaves something out, so with none in use, as when MaxPrice opens, every report shows everything, and **All accounts** counts as none. In a window wider than about 1500 pixels each one also shows as a chip beside it, as **Models Opus**, with **×** to clear it, which for Accounts counts every Account again.
 
 **Open in Live** on a project in [Projects](projects.md) sets the Projects filter to that project alone.
 
@@ -44,7 +44,7 @@ Beside the pages, a dot and a few words say how MaxPrice's connections are. Whil
 
 - **Reconnecting** or **Offline**, when the window has lost the engine that reads the logs.
 - **Claude session expired** or **Claude limits unreadable**.
-- **Codex signed out**, **No Codex to read limits with**, **Codex is too old to read limits** or **No Codex home found**, when Codex can't read ChatGPT's limits.
+- **Codex has not answered**, **Codex signed out**, **No Codex to read limits with**, **Codex is too old to read limits** or **No Codex home found**, when Codex can't read ChatGPT's limits.
 - **Hub offline**, **Hub version mismatch**, **Hub password rejected** or **Hub has no Claude key**.
 - **Catching up**, while a burst of usage is being read.
 - **Watcher stalled**.
@@ -65,7 +65,7 @@ Under the rows, Connections says when new usage last arrived and holds **Refresh
 
 ## The Scope
 
-The Scope is the set of Memberships every report, tile and the [Popout](tray.md) count. It starts on your [Home membership](../concepts/organizations.md#home-membership), with the usage in Home's Organization whose Account isn't known. Cost and tokens add up across every Membership in the Scope. Usage limits never do. Each Membership has its own, so with two or more Accounts tracked [Live](live.md#several-memberships) shows one row per Membership.
+The Scope is the set of Memberships every report, tile and the [Popout](tray.md) count. It starts on everything: **All accounts**, every tracked Membership, with the usage whose Account isn't known. Cost and tokens add up across every Membership in the Scope. Usage limits never do. Each Membership has its own, so with two or more Accounts tracked [Live](live.md#several-memberships) shows one row per Membership.
 
 How you choose it depends on what this machine tracks:
 
@@ -87,7 +87,7 @@ Each row is a tracked Account: a box to tick, its label, its email when MaxPrice
 - **Others** lists the rest. **Most used** ranks them with the highest use first, and **Most free** with the most room left first. Accounts with no limits read come last.
 - **Search and the fold.** With more than six Accounts, a search box finds an Account by its label or email, or by one of its Organizations, which opens that Account's matching Memberships. The list then shows the top five and folds the rest under one line, as **4 more · none above 32% used**, or under **Most free** as **4 more · none more than 68% free**. The line adds **· 2 with no limits read** when some have none. Click it to show them all, and **Show the top 5** to fold them again.
 - **Pending accounts.** An [Account](../concepts/organizations.md#accounts) MaxPrice knows only by an email has an **@** in place of its letter and reads **Known by email only**. It is ticked and counted like any other.
-- **Account not known.** When the page's period holds usage whose Account MaxPrice can't tell, or the Scope counts such usage, a last row, **Account not known**, holds it, with one Membership per Organization, at **$0.00** where the period has none. The default Scope ticks the one in Home's Organization, and **All accounts** every Organization's, so nothing counts without a ticked box. Tick it to count that usage too. An Account you tick never includes it, so ticking every row is exactly **All accounts**.
+- **Account not known.** When the page's period holds usage whose Account MaxPrice can't tell, or the Scope counts such usage, a last row, **Account not known**, holds it, with one Membership per Organization, at **$0.00** where the period has none. **All accounts**, the default, ticks every Organization's, so nothing counts without a ticked box. Tick it to count that usage too. An Account you tick never includes it, so ticking every row is exactly **All accounts**.
 
 The footer counts the Accounts MaxPrice has seen but doesn't track, which the column leaves out, or reads **Every Account seen is tracked.** **Manage Accounts ›** opens [Settings](settings.md#accounts), where you track them under **Claude**.
 
@@ -95,11 +95,11 @@ The column's costs follow the page's period and the other filters, never the Sco
 
 Once your Tracked accounts span two Providers, as when you track ChatGPT beside Claude, the column lists each Provider's Accounts under its mark and name, **Claude** with an orange **C** and **ChatGPT** with a **G**. The top bar then shows the **Provider** switch: **All**, **Claude** or **ChatGPT**. Choosing one Provider narrows every report to that Provider's share of the Scope. The column then lists that Provider's Accounts alone, Limits lists its Memberships alone, and rows lose their marks. **All** puts both back. The switch is not remembered, and the app opens on **All**.
 
-![Filters with both Providers tracked: the Accounts column with Account 7b2e4d6f and Account not known under Claude and alex@example.invalid under ChatGPT under Selected, Account 3c9a1e5f under Claude and Account user-4Bl under ChatGPT under Others, then Projects, Models with Claude's four families and ChatGPT's Astra, Sol, Terra and Luna, each led by its mark, and Machines](../../screenshots/filters-providers.light.png "Filters, both Providers")
+![Filters with both Providers tracked, as it opens on All accounts: the Accounts column with every box ticked, Account 7b2e4d6f and Account 3c9a1e5f under Claude, alex@example.invalid and Account user-4Bl under ChatGPT, and Account not known, then Projects, Models with Claude's four families and ChatGPT's Astra, Sol, Terra and Luna, each led by its mark, and Machines](../../screenshots/filters-providers.light.png "Filters, both Providers")
 
 ### One Account in several Organizations
 
-While one Account is tracked and it is in two or more [Organizations](../concepts/organizations.md), the Accounts column lists that Account with its Organizations under it, and chooses the Scope by Organization. It starts on [Home](../concepts/organizations.md#home), marked **⌂ Home**.
+While one Account is tracked and it is in two or more [Organizations](../concepts/organizations.md), the Accounts column lists that Account with its Organizations under it, and chooses the Scope by Organization. It starts with every Organization ticked, [Home](../concepts/organizations.md#home) marked **⌂ Home**.
 
 - **Tick an Organization**, or choose **only** on it, and every report, its cost, its tokens and its limits, is about the Organizations ticked.
 - **Every Organization ticked** is all of them. Cost and tokens add up across every Tracked organization, while [Usage limits](../concepts/usage-limits.md) stay Home's. [Whose limits a page shows](../concepts/organizations.md#whose-limits-a-page-shows) explains the split.
@@ -109,7 +109,7 @@ Once you track a second Account the column lists Accounts instead, as above.
 
 ### A saved selection not applied
 
-If you go back to one Account after choosing Accounts or Memberships in the Account filter, MaxPrice keeps that choice but counts the Home membership until you track a second Account again, since nothing on screen could show or undo it. Filters says so at its top. Choosing an Organization in the column replaces the kept choice.
+If you go back to one Account after choosing Accounts or Memberships in the Account filter, MaxPrice keeps that choice but counts everything until you track a second Account again, since nothing on screen could show or undo it. Filters says so at its top. Choosing an Organization in the column replaces the kept choice.
 
 ### Where the Scope shows
 

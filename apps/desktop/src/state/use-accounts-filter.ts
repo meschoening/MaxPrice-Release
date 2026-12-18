@@ -25,7 +25,7 @@ import { useModelFilter } from "./use-model-filter";
 export interface AccountsFilter {
   model: AccountMenuModel;
   mode: AccountsListMode;
-  // The Scope is not the default: the filter counts as set.
+  // The Scope leaves something out (`model.isAll` is false).
   set: boolean;
   // What the closed filter says: the bar's chip and the column's head.
   summary: string;
@@ -34,9 +34,9 @@ export interface AccountsFilter {
   write: (scope: ScopeSetting | null | undefined) => void;
   toggle: (tokens: readonly string[]) => void;
   only: (tokens: readonly string[]) => void;
+  // Every Membership: all accounts, or all the one Account's Organizations.
+  // The column's Clear and the chip's.
   clear: () => void;
-  // Back to the default Scope, the Home membership: the chip's clear.
-  reset: () => void;
 }
 
 // The Accounts list's model and writes, or null when there is nothing to
@@ -106,7 +106,7 @@ export function useAccountsFilter(
   return {
     model,
     mode,
-    set: selection !== null,
+    set: !model.isAll,
     summary: mode === "organizations" ? organizationsSummary(model) : triggerSummary(model),
     hiddenSelection,
     write,
@@ -117,7 +117,6 @@ export function useAccountsFilter(
     only: (tokens) =>
       write(mode === "organizations" ? onlyOrganizations(model, tokens) : onlyScope(model, tokens)),
     clear: () => write(mode === "organizations" ? { organization: ["all"] } : clearScope()),
-    reset: () => write(null),
   };
 }
 

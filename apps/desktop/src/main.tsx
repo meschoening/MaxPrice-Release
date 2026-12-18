@@ -22,13 +22,13 @@ const label = currentWindowLabel();
 // recipe under this body class, the hub's pattern.
 if (label === "popout") {
   document.body.classList.add("popout-window");
-  // macOS only, and stamped HERE rather than queried in CSS: the popout's
-  // corners are rounded on both platforms but by different hands — Win11's DWM
-  // curves the undecorated window itself, while macOS rounds nothing, so Rust
-  // masks the window layer and this class curves the frame to match it.
-  // Drawing our radius inside DWM's would leave a sliver of ground between the
-  // two curves. Synchronous by design: a frame of square corners would be
-  // visible on every open.
+  // macOS only, and stamped HERE rather than queried in CSS: the popout is
+  // framed on both platforms but by different hands. Windows 11 rounds the
+  // undecorated window and draws its own frame round it, which is the
+  // popout's only frame there (#891); macOS does neither, so Rust masks the
+  // window layer and this class draws the hairline and curves it to match.
+  // Synchronous by design: a frame of square corners would be visible on
+  // every open.
   if (isMacOS()) document.body.classList.add("popout-rounded");
 }
 

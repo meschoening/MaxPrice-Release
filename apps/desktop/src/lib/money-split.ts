@@ -17,8 +17,7 @@ import {
 // (`today-split.ts`, ADR-0165 §2). The rule counts the Scope's known
 // Memberships (`scopeMembershipSet`): "account" while they span two or more
 // Accounts, "organization" while they are one Account's two or more, and none
-// for one (the default Scope, the Home membership with its Unknown usage, is
-// one).
+// for one (the Home membership with its Unknown usage is one).
 
 export type SplitRule = "none" | "account" | "organization";
 

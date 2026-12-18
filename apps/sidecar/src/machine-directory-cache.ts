@@ -1,5 +1,5 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { hubMachinesResponseSchema, type HubMachine } from "@maxprice/shared";
+import { machineDirectorySchema, type MachineDirectoryEntry } from "@maxprice/shared";
 
 // ADR-0041 — the client-side [[Machine directory]] cache. A tiny RAM copy of the
 // hub's authoritative directory (machineId → display name), persisted to one
@@ -14,24 +14,28 @@ import { hubMachinesResponseSchema, type HubMachine } from "@maxprice/shared";
 // disk write is a pure offline nicety, so a persist failure only warns while
 // RAM keeps serving.
 //
-// The file holds the Hub's `/api/machines` answer as `hubMachinesResponseSchema`
-// reads it, so each entry's published Home is `homeMemberships` (ADR-0139 §6,
-// #635). A file a v6 client cached carries `homeOrganization` instead, which
-// the schema passes through and nothing reads: offline, its peers' rows are
-// presumed as though they had published nothing (under this machine's Home
-// Organization, with no Account: its peers are still peers, as its
-// `mergedInto` chains say, ADR-0137 §4's 2026-11-09 note) until the first
-// refresh replaces the file. No migration, as the cache is disposable.
+// The file holds the directory of record alone (`machineDirectorySchema`,
+// #848): each entry's `machineId`, `name`, `registeredAt`, `mergedInto` and
+// published Home, `homeMemberships` (ADR-0139 §6, #635). The Hub's joined
+// stats (`live`, `lastSeenAt`, `eventCount`, `lastEventAt`, `lastPushAt`) are
+// never kept: they were as old as the last pull, and no client reads them. A
+// file an older build cached still carries them, and a v6 client's carries
+// `homeOrganization` too; `load` strips every such key, so they are never
+// served, and the next refresh rewrites the file without them. A v6 file's
+// peers are presumed, offline, as though they had published nothing (under
+// this machine's Home Organization, with no Account: its peers are still
+// peers, as its `mergedInto` chains say, ADR-0137 §4's 2026-11-09 note)
+// until that refresh. No migration, as the cache is disposable.
 
 export type MachineDirectoryCache = {
   load: () => void;
-  update: (machines: HubMachine[]) => void;
-  list: () => HubMachine[];
+  update: (machines: MachineDirectoryEntry[]) => void;
+  list: () => MachineDirectoryEntry[];
 };
 
 export function createMachineDirectoryCache(opts: { path: string }): MachineDirectoryCache {
   const path = opts.path;
-  let machines: HubMachine[] = [];
+  let machines: MachineDirectoryEntry[] = [];
 
   return {
     // Synchronous read at the caller's chosen moment. A MISSING file is the
@@ -63,7 +67,7 @@ export function createMachineDirectoryCache(opts: { path: string }): MachineDire
         console.warn(`[sidecar] machine directory cache at ${path} was corrupt — starting empty`);
         return;
       }
-      const result = hubMachinesResponseSchema.safeParse(parsed);
+      const result = machineDirectorySchema.safeParse(parsed);
       if (!result.success) {
         machines = [];
         console.warn(

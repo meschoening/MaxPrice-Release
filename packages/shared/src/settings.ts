@@ -321,9 +321,10 @@ export const settingsObjectSchema = z
       .catch([...DEFAULT_TRACKED_PROVIDERS]),
     // The Scope (GLOSSARY.md, ADR-0136 §6, #637): the Memberships every report
     // describes, persisted as the raw tokens the sidecar's query grammar takes
-    // (`scopeSettingSchema`), or `null` for the default Scope, the Home
-    // membership, which sends no Scope param at all. Renderer-owned
-    // (ADR-0014): every reader passes the tokens through as repeated
+    // (`scopeSettingSchema`), or `null` for the default Scope, which the
+    // Desktop reads as all accounts (`DEFAULT_SCOPE`, ADR-0172); on the wire
+    // no Scope param is the Home membership. Renderer-owned (ADR-0014): every
+    // reader passes the tokens through as repeated
     // `account`, `organization` and `membership` params (`scopeQueryParams`),
     // and only the sidecar resolves them (`resolveScope`), so a stale token
     // answers alike wherever it is read. The sidecar reads it from the file

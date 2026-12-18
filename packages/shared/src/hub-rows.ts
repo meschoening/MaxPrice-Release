@@ -6,6 +6,7 @@ import {
   hubAnthropicAccounts,
   hubKeyCounts,
   hubOpenaiAccounts,
+  hubOpenaiAccountShown,
   type HubChatgptLogins,
   hubKeyHeld,
   type HubAccount,
@@ -38,7 +39,9 @@ import { usageConnectionDot } from "./usage-status";
 // `chatgpt`, so every key and limit surface that reads Claude reads exactly
 // what it read before Map 11, and the surfaces that show ChatGPT (the
 // console's Accounts and Needs attention, the hub Popout) read its entries
-// beside them. Nothing is dropped (#801).
+// beside them. No Account is dropped (#801); each ChatGPT one is as the
+// surfaces show it, no extra bucket's window or Credit limit in its readings
+// (`hubOpenaiAccountShown`, ADR-0173).
 export type HubAppStatus = Omit<HubStatus, "accounts"> & {
   accounts: HubAccount[];
   chatgpt: HubOpenaiAccount[];
@@ -47,7 +50,7 @@ export function hubAppStatus(status: HubStatus): HubAppStatus {
   return {
     ...status,
     accounts: hubAnthropicAccounts(status.accounts),
-    chatgpt: hubOpenaiAccounts(status.accounts),
+    chatgpt: hubOpenaiAccounts(status.accounts).map(hubOpenaiAccountShown),
   };
 }
 

@@ -2,7 +2,7 @@ import type {
   DailyByMachineResponse,
   DailyByProjectResponse,
   DailyRow,
-  HubMachine,
+  MachineDirectoryEntry,
   IntradaySpan,
   TimeDisplay,
   WeekWindow,
@@ -240,7 +240,7 @@ export type LiveChartSlice = {
 // self id fold wire machineIds into named targets; `folded` is the canonical
 // order/color list composeSeries consumes as machineOrder.
 export type MachineContext = {
-  directory: HubMachine[];
+  directory: MachineDirectoryEntry[];
   self: string | null;
   folded: FoldedMachine[];
 };

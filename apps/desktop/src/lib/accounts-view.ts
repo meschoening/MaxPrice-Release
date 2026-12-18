@@ -23,6 +23,7 @@ import {
   type AccountsResponse,
   type ChatgptMembershipStatus,
   type CodexBinaryStatus,
+  type CodexKeychainStatus,
   type GatewayState,
   type LocalGatewaysResponse,
   type OrganizationAssertionsResponse,
@@ -41,6 +42,8 @@ import {
   CHATGPT_ACCOUNT_WORDS,
   CHATGPT_UNREADABLE_WORDS,
   CODEX_LOGIN_COMMAND,
+  CODEX_WAITING_EXPLAINED,
+  chatgptKeychainSignedOut,
   type ChatgptAccountState,
 } from "./chatgpt-connection";
 import type { DisconnectTarget } from "./credential-ops";
@@ -88,11 +91,11 @@ export const HUB_STRIP = {
 
 export const HOME_SECTION = {
   title: "Home membership",
-  description: "The default Scope, and where usage with no attribution evidence counts.",
+  description: "Where usage with no attribution evidence counts.",
 } as const;
 export const HOME_BADGE = {
   text: "⌂ Home",
-  title: "Home membership: the default Scope, and where usage with no evidence counts",
+  title: "Home membership: where usage with no evidence counts",
 } as const;
 
 export const PROVIDER_SECTION = {
@@ -134,10 +137,20 @@ export const NOT_TRACKED = {
   chatgptHint: "Seen in Codex's logs; nothing of theirs counts.",
 } as const;
 
-// A signed-out Codex's fix, one line under its Account, always in view
-// (ADR-0168 §2): what happened, where limits come from until `codex login`
-// runs in a terminal, that MaxPrice never signs in itself, and the command to
-// copy. No button opens a flow: there is nothing to paste.
+// A ChatGPT Account's fix, one line under it, always in view (ADR-0168 §2):
+// what happened and what to do, with the command to copy where one fixes it.
+// No button opens a flow: there is nothing to paste.
+export type ChatgptFix = {
+  before: string;
+  command: string | null;
+  after: string;
+  copy: string;
+  copied: string;
+};
+
+// A signed-out Codex's fix (ADR-0168 §2): what happened, where limits come
+// from until `codex login` runs in a terminal, that MaxPrice never signs in
+// itself, and the command to copy.
 export const CHATGPT_FIX = {
   before:
     "Codex is signed out on this machine. Its login expired, or it uses an API key. Limits come from Codex's logs until you run ",
@@ -145,7 +158,25 @@ export const CHATGPT_FIX = {
   after: " in a terminal. MaxPrice never signs in to ChatGPT itself.",
   copy: "Copy",
   copied: "Copied",
-} as const;
+} as const satisfies ChatgptFix;
+
+// A signed-out Keychain home's fix (#893, ADR-0175 §4): MaxPrice cannot tell
+// a Deny on macOS's keychain prompt from a sign-out, so it says both ways out.
+export const CHATGPT_KEYCHAIN_FIX = {
+  ...CHATGPT_FIX,
+  before:
+    'Codex is signed out on this machine, or you chose Deny when macOS asked whether "codex" may use its keychain login. If you signed out, run ',
+  after:
+    " in a terminal. If you chose Deny, choose Always Allow the next time it asks, or set Codex binary in Data to the codex you signed in with. Limits come from Codex's logs until then. MaxPrice never signs in to ChatGPT itself.",
+} as const satisfies ChatgptFix;
+
+// A waiting Keychain home's fix (#893, ADR-0175 §4): no command fixes it.
+export const CHATGPT_WAITING_FIX = {
+  ...CHATGPT_FIX,
+  before: CODEX_WAITING_EXPLAINED,
+  command: null,
+  after: "",
+} as const satisfies ChatgptFix;
 
 // An Unreadable ChatGPT membership's pill (ADR-0168 §2's table).
 export const CHATGPT_UNREADABLE_TITLE =
@@ -364,6 +395,8 @@ export interface AccountsViewInput {
 export interface ChatgptViewInput {
   memberships: readonly ChatgptMembershipStatus[];
   codexBinary: CodexBinaryStatus | null;
+  // This machine's Keychain homes (#893), null while the status carries none.
+  codexKeychain?: CodexKeychainStatus | null;
   codexHomes: readonly string[] | null;
   codexPaths: readonly string[] | undefined;
 }
@@ -459,8 +492,9 @@ export interface AccountCardView {
   connection: { state: UsageConnection; text: string; tone: Tone } | null;
   // A ChatGPT Account's connection (ADR-0168 §2), else null.
   chatgptState: ChatgptAccountState | null;
-  // A signed-out Codex's fix line under the Account (ADR-0168 §2), else null.
-  fix: typeof CHATGPT_FIX | null;
+  // A signed-out or waiting Codex's fix line under the Account (ADR-0168 §2,
+  // ADR-0175 §4), else null.
+  fix: ChatgptFix | null;
   action: "Connect" | "Reconnect" | null;
   track: { on: boolean; canToggle: boolean; title: string };
   tools: {
@@ -724,6 +758,7 @@ function chatgptConnectionTone(state: ChatgptAccountState): Tone {
     case "logs-only":
       return "soft";
     case "signed-out":
+    case "waiting":
     case "no-codex":
     case "too-old":
       return "warn";
@@ -767,7 +802,12 @@ export function accountsView(input: AccountsViewInput): AccountsView {
     const state = effectiveConnection(entry);
     const chatgptState =
       isChatgpt && accountUuid !== null
-        ? chatgptAccountState(accountUuid, chatgpt?.memberships, chatgpt?.codexBinary ?? undefined)
+        ? chatgptAccountState(
+            accountUuid,
+            chatgpt?.memberships,
+            chatgpt?.codexBinary ?? undefined,
+            chatgpt?.codexKeychain ?? undefined,
+          )
         : null;
     const tracked = accountTracked(entry, settings, provider);
     const home = homeOf(provider);
@@ -786,7 +826,18 @@ export function accountsView(input: AccountsViewInput): AccountsView {
     const source = sourceBy.get(entry.key);
     const hubHoldsKey =
       !isChatgpt && hub.hubSourced && !entry.pending && entry.connection !== "disconnected";
-    const fix = chatgptState === "signed-out" ? CHATGPT_FIX : null;
+    const fix =
+      chatgptState === "waiting"
+        ? CHATGPT_WAITING_FIX
+        : chatgptState === "signed-out" && accountUuid !== null
+          ? chatgptKeychainSignedOut(
+              accountUuid,
+              chatgpt?.memberships,
+              chatgpt?.codexKeychain ?? undefined,
+            )
+            ? CHATGPT_KEYCHAIN_FIX
+            : CHATGPT_FIX
+          : null;
     const setAt = accountUuid === null ? undefined : input.keySetAt?.get(accountUuid);
     const orgPart =
       memberships.length === 1
@@ -973,7 +1024,11 @@ export function accountsView(input: AccountsViewInput): AccountsView {
       fault:
         isChatgpt &&
         (trouble !== null ||
-          chatgptStatusFault(chatgpt?.memberships, chatgpt?.codexBinary ?? undefined) !== null),
+          chatgptStatusFault(
+            chatgpt?.memberships,
+            chatgpt?.codexBinary ?? undefined,
+            chatgpt?.codexKeychain ?? undefined,
+          ) !== null),
       filterPlaceholder: foldable ? filterPlaceholder(all.length) : null,
       cards: ranked,
       notTracked:

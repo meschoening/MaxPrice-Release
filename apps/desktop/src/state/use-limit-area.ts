@@ -15,7 +15,8 @@ import { useSettings } from "./use-settings";
 // roster's plan words and Window states. `kind: "single"` while the Scope
 // holds one Membership: the head Membership's card, undefined until settings
 // and `/api/accounts` answer. ChatGPT's Memberships read their limits and
-// connections off the status (`chatgpt`, `codexBinary`; #801).
+// connections off the status (`chatgpt`, `codexBinary`; #801), and this
+// machine's Keychain homes (`codexKeychain`; #893).
 export function useLimitArea(nowMs: number): LimitArea {
   const { memberships, accounts } = useScopeMemberships();
   const { data: settings } = useSettings();
@@ -25,6 +26,7 @@ export function useLimitArea(nowMs: number): LimitArea {
   const roster = data?.organizations;
   const chatgpt = useLiveStatus((s) => s.chatgpt);
   const codexBinary = useLiveStatus((s) => s.codexBinary);
+  const codexKeychain = useLiveStatus((s) => s.codexKeychain);
   const choice = useProviderChoice((s) => s.provider);
   const head = useMemo(
     () =>
@@ -58,8 +60,9 @@ export function useLimitArea(nowMs: number): LimitArea {
         windowState: (uuid, window) => rosterWindowState(roster, uuid, window),
         chatgpt,
         codexBinary,
+        codexKeychain,
         nowMs,
       }),
-    [memberships, lone, head, accounts, labels, roster, chatgpt, codexBinary, nowMs],
+    [memberships, lone, head, accounts, labels, roster, chatgpt, codexBinary, codexKeychain, nowMs],
   );
 }

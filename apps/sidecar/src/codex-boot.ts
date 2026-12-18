@@ -54,6 +54,9 @@ export type CodexBootDeps = {
   // `unlistedCodexHome`. `null` homes while OpenAI is excluded, when none is
   // resolved and nothing is flagged.
   homesResolved?: (homes: readonly string[] | null, unlisted: string | null) => void;
+  // The feed's homes just moved (#893), before `$CODEX_HOME`'s check, which
+  // may stall on a slow mount, and before `homesResolved`.
+  homesSet?: () => void;
   // Where the homes' Logged readings go (#829, `chatgpt-limits.ts`): each
   // batch the feed takes, and a reset whenever the sets they are admitted
   // under move, after which every reading is taken again. `whole` says the
@@ -157,6 +160,7 @@ export function createCodexBoot(deps: CodexBootDeps): CodexBoot {
       dirExists: deps.dirExists,
     };
     feed.setHomes(await resolveCodexHomes(params));
+    deps.homesSet?.();
     deps.homesResolved?.(feed.homes(), await unlistedCodexHome(params));
   }
 

@@ -3,9 +3,9 @@ import {
   chatgptCreditsText,
   chatgptMostUsedPct,
   chatgptReadTimeShows,
+  chatgptShownReading,
   chatgptWindowLabel,
   chatgptWindowReset,
-  compareChatgptWindows,
   DAY_MS,
   formatRelativeTime,
   formatWallClock,
@@ -23,6 +23,7 @@ import {
   type ChatgptMembershipStatus,
   type ChatgptWindowLength,
   type CodexBinaryStatus,
+  type CodexKeychainStatus,
   type MembershipName,
   type Provider,
   membershipWindows,
@@ -64,8 +65,8 @@ import { capitalized } from "./utils";
 //
 // ChatGPT's Memberships (#801, ADR-0168 §4–§5) rank with Claude's in the one
 // list, each row led by its Provider's mark while both Providers show. Their
-// windows are named by length, an extra bucket by ChatGPT's name for it, and
-// the Credit limit is one more window; a reading older than 15 minutes says
+// windows are the plan's own, named by length (ADR-0173: no extra bucket's
+// window and no Credit limit is shown); a reading older than 15 minutes says
 // so after its reset, a window whose reset passed with no reading since is an
 // em dash, and nothing is greyed. A credits-only Membership is no row: it is
 // a line of the Credits list under the rows, beside every other shown
@@ -77,8 +78,7 @@ export const LIMIT_ROWS_SHOWN = 4;
 export type LimitCardState = MembershipLimitState;
 
 export type LimitWindowView = {
-  // Unique within its card: Claude's window kind, or ChatGPT's bucket and
-  // length (`credit` for the Credit limit).
+  // Unique within its card: Claude's window kind, or ChatGPT's length.
   key: string;
   label: string;
   // The percent used, or null for an idle window (no reading: "—").
@@ -89,9 +89,9 @@ export type LimitWindowView = {
   // (ADR-0165 §3); null with no reset to measure from.
   through: number | null;
   // The window's length, from which one Membership's Limits draws when it
-  // opened (ADR-0171 §3); null for a window that reports none, such as the
-  // Credit limit (ADR-0154 §3).
-  lengthMs: number | null;
+  // opened (ADR-0171 §3). Every shown window has one: the Credit limit, which
+  // reports none, is not shown (ADR-0173).
+  lengthMs: number;
   // A ChatGPT window's read time once it is older than 15 minutes ("40m
   // ago", ADR-0152 §4), else null. Claude's windows never carry one.
   readAgo?: string | null;
@@ -199,6 +199,8 @@ export type LimitAreaInput = {
   // Codex binary (#801); none while ChatGPT is not tracked.
   chatgpt?: readonly ChatgptMembershipStatus[];
   codexBinary?: CodexBinaryStatus | null;
+  // This machine's Keychain homes (#893), null while the status carries none.
+  codexKeychain?: CodexKeychainStatus | null;
   nowMs: number;
 };
 
@@ -312,7 +314,7 @@ function rankedClaude(
 }
 
 // A ChatGPT row ranks by its reading, which is never stale (ADR-0152 §4), by
-// its most used live window, the Credit limit among them. It ranks among the
+// its most used shown window (ADR-0173). It ranks among the
 // first group unless it is Unreadable, as the tray ranks it (`rankTray`) and
 // as Claude's Unreadable membership does not (#801); a row with no reading
 // yet holds no percent, so it follows every row that holds one.
@@ -353,33 +355,20 @@ const CHATGPT_LENGTH_MS: Readonly<Record<ChatgptWindowLength, number>> = {
   yearly: 365 * 86_400_000,
 };
 
-// A ChatGPT reading's windows, as the rows draw them: by length, each extra
-// bucket's after the plan's own (`compareChatgptWindows`), then the Credit
-// limit. A plan shows only the windows it reports.
+// A ChatGPT reading's shown windows (`chatgptShownReading`, ADR-0173), as
+// the rows draw them: the plan's own, by length. No extra bucket's window and
+// no Credit limit is drawn. A plan shows only the windows it reports.
 export function chatgptWindowsOf(
   reading: ChatgptLiveReading | null,
   nowMs: number,
 ): LimitWindowView[] {
   if (reading === null) return [];
-  const items: Array<{
-    key: string;
-    label: string;
-    lengthMs: number | null;
-    window: { utilizationPct: number; resetAt: string; readAt: string };
-  }> = [...reading.windows].sort(compareChatgptWindows).map((w) => ({
-    key: `${w.bucket ?? ""}/${w.length ?? ""}`,
-    label: capitalized(chatgptWindowLabel(w)),
-    lengthMs: w.length === undefined ? null : CHATGPT_LENGTH_MS[w.length],
+  const items = chatgptShownReading(reading).windows.map((w) => ({
+    key: w.length,
+    label: capitalized(chatgptWindowLabel(w.length)),
+    lengthMs: CHATGPT_LENGTH_MS[w.length],
     window: w,
   }));
-  if (reading.creditLimit !== undefined) {
-    items.push({
-      key: "credit",
-      label: "Credit limit",
-      lengthMs: null,
-      window: reading.creditLimit,
-    });
-  }
   return items.map(({ key, label, lengthMs, window }) => {
     const resetAtMs = Date.parse(window.resetAt);
     const reset = chatgptWindowReset(window, nowMs);
@@ -406,8 +395,7 @@ export function chatgptWindowsOf(
       label,
       pct: window.utilizationPct,
       resetAtMs,
-      through:
-        lengthMs === null ? null : Math.min(1, Math.max(0, 1 - (resetAtMs - nowMs) / lengthMs)),
+      through: Math.min(1, Math.max(0, 1 - (resetAtMs - nowMs) / lengthMs)),
       lengthMs,
       readAgo,
       resetAgo: null,
@@ -434,11 +422,17 @@ function chatgptCardOf(
   const name = scopeMembershipName(organization, account, spansAccounts(set));
   const topPct = chatgptMostUsedPct(reading, nowMs);
   const plan = input.plans.get(m.organizationUuid) ?? null;
+  const credits = reading?.credits === undefined ? null : creditBalance(reading.credits);
   const card: LimitCard = {
     key: m.token,
     provider: m.provider,
     chatgpt: {
-      account: chatgptAccountState(m.accountKey, input.chatgpt, input.codexBinary ?? undefined),
+      account: chatgptAccountState(
+        m.accountKey,
+        input.chatgpt,
+        input.codexBinary ?? undefined,
+        input.codexKeychain ?? undefined,
+      ),
       unreadable: status?.readability === "unreadable",
       noReading: reading === null,
     },
@@ -449,15 +443,16 @@ function chatgptCardOf(
     plan: plan === organizationLabelParts(name.organization).label ? null : plan,
     home: m.home,
     // A ChatGPT reading is a real reading whatever its Account's login now
-    // (ADR-0168 §4): never stale, never greyed.
-    state: "readable",
+    // (ADR-0168 §4): never stale, never greyed. One that shows neither a
+    // window nor a balance, an extra bucket or a Credit limit alone
+    // included, reports no supported limit (ADR-0173).
+    state: reading !== null && windows.length === 0 && credits === null ? "no-limits" : "readable",
     topPct,
     tone: usageTone(topPct),
     windows,
     noFiveHour: false,
     lastReadAtMs: null,
   };
-  const credits = reading?.credits === undefined ? null : creditBalance(reading.credits);
   return {
     card,
     creditsOnly: windows.length === 0 && credits !== null,
@@ -618,9 +613,8 @@ export function passedWords(w: LimitWindowView): string {
 const HOUR_MS = 3_600_000;
 
 // A window drawn as its stretch of time (ADR-0171 §3–§4): where the marks
-// under its track fall, 0 to 1, and the words under its two ends. A window
-// with no length has no start and no marks, only its reset; an idle or passed
-// window has neither, only its words.
+// under its track fall, 0 to 1, and the words under its two ends. An idle or
+// passed window has neither marks nor a start, only its words.
 export type WindowInTime = {
   marks: number[];
   start: string | null;
@@ -637,9 +631,7 @@ export function windowInTime(
     return { marks: [], start: null, end: "No window open" };
   }
   const left = w.resetAtMs - nowMs;
-  // With no length, the reset's moment is named on the scale of the time left.
-  const end = `Resets ${windowMoment(w.resetAtMs, w.lengthMs ?? left, display)}, in ${resetIn(left)}${readSuffix(w)}`;
-  if (w.lengthMs === null) return { marks: [], start: null, end };
+  const end = `Resets ${windowMoment(w.resetAtMs, w.lengthMs, display)}, in ${resetIn(left)}${readSuffix(w)}`;
   return {
     marks: windowMarks(w.lengthMs),
     start: windowMoment(w.resetAtMs - w.lengthMs, w.lengthMs, display),

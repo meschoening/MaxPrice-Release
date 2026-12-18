@@ -3,14 +3,16 @@ import {
   CHATGPT_REPORT_HOMES_MAX,
   CHATGPT_REPORT_MEMBERSHIPS_MAX,
   CHATGPT_REPORT_WINDOWS_MAX,
-  chatgptLimitsAnswerOf,
+  chatgptCarriedAnswerOf,
   chatgptMembershipKey,
+  chatgptShownStatus,
   chatgptUserIdSchema,
   chatgptWorkspaceIdSchema,
   hubOpenaiReadability,
   type ChatgptConnection,
   type ChatgptMembershipRef as MembershipRef,
   type ChatgptMembershipStatus,
+  type CodexKeychainStatus,
   type HomeMembership,
   type HubChatgptReport,
   type HubOpenaiAccount,
@@ -63,6 +65,19 @@ const isMembership = (home: HomeMembership | null, m: MembershipRef): boolean =>
 // ChatGPT is tracked, whatever the tracked sets (an Excluded workspace is
 // named in the Not tracked group too), and forgotten when it is excluded.
 //
+// What the status carries of each Membership is what every surface shows
+// (#876, ADR-0173): its joined reading's shown items, the plan's own windows
+// and the balance, and its Limits answer from them (`chatgptShownStatus`).
+// The joined reading itself, every extra bucket's window and the Credit
+// limit in it, stays whole in the reading model, the Usage history and the
+// report to the Hub.
+//
+// This machine's Keychain homes (#893, ADR-0175 §3, §4), on the status as
+// `codexKeychain`: each listed home whose read waits on Codex, with the
+// Account it stands for, and each Account a Keychain home that answered
+// signed out stands for. Neither is a login state: a waiting home keeps the
+// login it last read, and neither the connection nor the report moves.
+//
 // The Hub's side (#831, ADR-0155 §5, §9–§12): `report` is what this machine
 // tells its Hub after each read, and on each connect: every listed home's
 // login, and every admitted Membership this process has read, with its Limits
@@ -89,6 +104,9 @@ export type ChatgptLimitsDeps = {
   };
   // Puts the Memberships on the status; undefined takes them off.
   publish: (memberships: ChatgptMembershipStatus[] | undefined) => void;
+  // Puts this machine's Keychain homes on the status (#893); undefined takes
+  // them off. Called only when they change.
+  publishKeychain?: (keychain: CodexKeychainStatus | undefined) => void;
   // A reader's reading was taken in (or the sets moved): the report to the
   // Hub may have changed (#831).
   changed?: () => void;
@@ -103,8 +121,12 @@ export type ChatgptLimits = {
   // first after a reset), not a watcher's new readings alone.
   ingest: (readings: readonly FiledReading[], whole?: boolean) => Promise<void>;
   // One home's app-server answer (#830): its login's state, and its reading,
-  // recorded once the history has loaded; then publish.
-  appServerRead: (home: string, read: CodexHomeRead) => Promise<void>;
+  // recorded once the history has loaded; then publish. `keychain`: the home
+  // was a Keychain home when it was read (#893, ADR-0175 §1).
+  appServerRead: (home: string, read: CodexHomeRead, keychain?: boolean) => Promise<void>;
+  // A home's read began waiting on Codex, or that read ended (#893, ADR-0175
+  // §3): the status says so, and nothing else moves.
+  codexWaiting: (home: string, waiting: boolean) => void;
   // The tracked sets or the Provider moved: forget every reading joined so
   // far and publish what is left; the caller feeds every reading again.
   // Excluded, every home's login state goes too.
@@ -134,6 +156,8 @@ type HomeLogin = {
   // The email its app-server last read for `account`, kept through a later
   // sign-out (#801).
   email: string | null;
+  // Whether it was a Keychain home when it last answered (#893).
+  keychain: boolean;
 };
 
 const CONNECTION_RANK: Readonly<Record<ChatgptConnection, number>> = {
@@ -182,15 +206,15 @@ export function createChatgptLimits(deps: ChatgptLimitsDeps): ChatgptLimits {
   };
 
   // Each listed home's login, with the Account it stands for.
-  function homeLogins(): Array<HomeLogin & { account: string }> {
+  function homeLogins(): Array<HomeLogin & { account: string; home: string }> {
     const codex = deps.codexHomes;
     if (codex === undefined) return [];
-    const out: Array<HomeLogin & { account: string }> = [];
+    const out: Array<HomeLogin & { account: string; home: string }> = [];
     for (const home of codex.listed()) {
       const login = logins.get(home);
       if (login === undefined) continue;
       const account = login.account ?? codex.loginOf(home);
-      if (account !== null) out.push({ ...login, account });
+      if (account !== null) out.push({ ...login, account, home });
     }
     return out;
   }
@@ -261,13 +285,15 @@ export function createChatgptLimits(deps: ChatgptLimitsDeps): ChatgptLimits {
           organizationUuid: m.organizationUuid,
           home: isHome(m),
           // The Hub's answer for a Membership it lists (ADR-0155 §10), else
-          // this machine's.
-          limits: remote !== undefined ? remote.limits : chatgptLimitsAnswerOf(reading),
+          // this machine's, over the joined reading; both cut below to what
+          // is shown.
+          limits: remote !== undefined ? remote.limits : chatgptCarriedAnswerOf(reading),
           connection: account !== undefined ? account.connection : connectionOf(m.accountUuid),
           readability: readabilityOf(m),
           reading,
         };
-      });
+      })
+      .map(chatgptShownStatus);
   }
 
   // The report (`ChatgptLimits.report`). Ids the Hub's schema would refuse
@@ -305,7 +331,7 @@ export function createChatgptLimits(deps: ChatgptLimitsDeps): ChatgptLimits {
         accountUuid: membership.accountUuid,
         organizationUuid: membership.organizationUuid,
         limits: appServerReadings.has(chatgptMembershipKey(membership))
-          ? chatgptLimitsAnswerOf(reading)
+          ? chatgptCarriedAnswerOf(reading)
           : null,
         reading: { ...reading, windows: reading.windows.slice(0, CHATGPT_REPORT_WINDOWS_MAX) },
         ...(cleared.creditLimit === undefined && cleared.credits === undefined ? {} : { cleared }),
@@ -325,13 +351,19 @@ export function createChatgptLimits(deps: ChatgptLimitsDeps): ChatgptLimits {
       onStatus = false;
       deps.publish(undefined);
     }
+    publishKeychain();
   };
 
   // A home's login after an answer, or undefined when the answer says
   // nothing of it.
-  function loginAfter(home: string, read: CodexHomeRead): HomeLogin | undefined {
+  function loginAfter(home: string, read: CodexHomeRead, keychain: boolean): HomeLogin | undefined {
     const last = logins.get(home);
-    const kept = { account: last?.account ?? null, workspace: null, email: last?.email ?? null };
+    const kept = {
+      account: last?.account ?? null,
+      workspace: null,
+      email: last?.email ?? null,
+      keychain,
+    };
     switch (read.kind) {
       case "read":
         return {
@@ -340,6 +372,7 @@ export function createChatgptLimits(deps: ChatgptLimitsDeps): ChatgptLimits {
           workspace: read.accountId,
           // A read that names no email keeps the one read for this Account.
           email: read.email ?? (last?.account === read.userId ? last.email : null),
+          keychain,
         };
       case "signed-out":
         return { connection: "signed-out", ...kept };
@@ -350,6 +383,58 @@ export function createChatgptLimits(deps: ChatgptLimitsDeps): ChatgptLimits {
         return undefined;
     }
   }
+
+  // The homes whose read waits on Codex now (#893), listed or not: the
+  // status names the listed ones.
+  const waitingHomes = new Set<string>();
+  // The homes whose last app-server read answered with limits (#893). A
+  // home's login outlives a failed read, so `connected` alone does not say a
+  // home still reads its Account.
+  const answeredHomes = new Set<string>();
+  const isUserId = (id: string | null): id is string =>
+    id !== null && chatgptUserIdSchema.safeParse(id).success;
+  function keychainStatus(): CodexKeychainStatus | undefined {
+    const codex = deps.codexHomes;
+    if (!deps.tracked() || codex === undefined) return undefined;
+    const byHome = homeLogins();
+    const waiting = codex
+      .listed()
+      .filter((home) => waitingHomes.has(home))
+      .map((home) => {
+        const account = logins.get(home)?.account ?? codex.loginOf(home);
+        return {
+          home,
+          accountUuid: isUserId(account) ? account : null,
+          // Another listed home, not waiting, whose last read answered
+          // with this Account's limits.
+          readElsewhere: byHome.some(
+            (l) =>
+              l.home !== home &&
+              !waitingHomes.has(l.home) &&
+              answeredHomes.has(l.home) &&
+              l.account === account &&
+              l.connection === "connected",
+          ),
+        };
+      });
+    const signedOut = [
+      ...new Set(
+        byHome
+          .filter((l) => l.connection === "signed-out" && l.keychain)
+          .map((l) => l.account)
+          .filter(isUserId),
+      ),
+    ].sort(byCodeUnit);
+    return waiting.length === 0 && signedOut.length === 0 ? undefined : { waiting, signedOut };
+  }
+  let keychainShown: string | undefined;
+  const publishKeychain = (): void => {
+    const now = keychainStatus();
+    const key = now === undefined ? undefined : JSON.stringify(now);
+    if (key === keychainShown) return;
+    keychainShown = key;
+    deps.publishKeychain?.(now);
+  };
 
   function emailOf(account: string): string | null {
     const read = homeLogins().filter((l) => l.account === account && l.email !== null);
@@ -384,14 +469,16 @@ export function createChatgptLimits(deps: ChatgptLimitsDeps): ChatgptLimits {
       publish();
       deps.changed?.();
     },
-    appServerRead: async (home, read) => {
+    appServerRead: async (home, read, keychain = false) => {
       if (!deps.tracked()) return;
       await deps.store.ready;
       // Excluded while the history loaded: the answer is dropped.
       if (!deps.tracked()) return;
       const emailsBefore = emailsKey();
-      const login = loginAfter(home, read);
+      const login = loginAfter(home, read, keychain);
       if (login !== undefined) logins.set(home, login);
+      if (read.kind === "read") answeredHomes.add(home);
+      else answeredHomes.delete(home);
       const planMoved =
         read.kind === "read" && notePlan(read.accountId, read.plan, read.input.readAt);
       if (planMoved || emailsKey() !== emailsBefore) deps.namesChanged?.();
@@ -410,12 +497,19 @@ export function createChatgptLimits(deps: ChatgptLimitsDeps): ChatgptLimits {
       publish();
       deps.changed?.();
     },
+    codexWaiting: (home, waiting) => {
+      if (waiting) waitingHomes.add(home);
+      else waitingHomes.delete(home);
+      publishKeychain();
+    },
     reset: () => {
       readings.clear();
       if (!deps.tracked()) {
         logins.clear();
         plans.clear();
         appServerReadings.clear();
+        waitingHomes.clear();
+        answeredHomes.clear();
       }
       refeeding = deps.tracked();
       publish();

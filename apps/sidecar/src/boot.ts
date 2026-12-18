@@ -825,6 +825,10 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     // #827: the Codex homes on the status, and an unlisted `$CODEX_HOME`,
     // only while ChatGPT is tracked, so a Claude-only status never carries
     // either. Patched only when they move.
+    // #893: an unlisted home's read, waiting on a keychain prompt as it may
+    // be, ends the moment the list moves, not once the feed has ingested it
+    // or `$CODEX_HOME` has been checked.
+    homesSet: () => codexAppServer?.drop(),
     homesResolved: (homes, unlisted) => {
       // #830: excluded, no home is read by its app-server any more. A home
       // newly listed is read only once the feed has ingested its readings,
@@ -1438,6 +1442,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     // #830: each home's login, from its app-server reads.
     codexHomes: { listed: () => codex.feed.homes(), loginOf: (home) => codex.feed.loginOf(home) },
     publish: (memberships) => liveHub.patchStatus({ chatgpt: memberships }),
+    // #893 (ADR-0175 §3): this machine's Keychain homes, beside the binary.
+    publishKeychain: (keychain) => liveHub.patchStatus({ codexKeychain: keychain }),
     // #831: a reading taken in may change this machine's report to its Hub.
     // The hub-client is built below; nothing reports before it exists.
     changed: () => chatgptReported?.(),
@@ -1455,7 +1461,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       tracked: openaiTrackedNow,
       homes: () => codex.feed.homes(),
       configuredBinary: () => currentCodexBinary,
-      onRead: (home, read) => void chatgptLimits?.appServerRead(home, read),
+      onRead: (home, read, keychain) => void chatgptLimits?.appServerRead(home, read, keychain),
+      onWaiting: (home, waiting) => chatgptLimits?.codexWaiting(home, waiting),
       publishBinary: (binary) => liveHub.patchStatus({ codexBinary: binary }),
     });
   }
@@ -1472,7 +1479,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // and the Scope applies as written, as the renderer's does before
   // /api/accounts answers.
   let statusRosterKnown = false;
-  const statusScope = (): ScopeSetting | null =>
+  const statusScope = (): ScopeSetting =>
     effectivePersistedScope(currentScope, () =>
       statusRosterKnown ? composeAccountRoster(new Map()).accounts : undefined,
     );
@@ -2688,6 +2695,12 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   let shutdownPromise: Promise<void> | null = null;
   const shutdown = (exitCode = 0): Promise<void> => {
     shutdownPromise ??= (async () => {
+      // #893: first, before any step that can fail or stall, every app-server
+      // in flight is killed (synchronously, by `stop`'s abort) and no other
+      // starts; a Keychain home's has no bound of its own.
+      const appServerStopped = codexAppServer
+        ?.stop()
+        .catch((err: unknown) => console.error("[sidecar] app-server stop error:", err));
       try {
         // Sever the hub client BEFORE the poller (ADR-0035): the hub client may
         // void-call poller.stop() when it connects/fails, so tearing it down
@@ -2720,8 +2733,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
         if (watcher) await watcher.close();
         // The Codex watcher (#826), after any step queued before it.
         await codex.stop();
-        // #830: no app-server starts after this, and each in flight ends.
-        await codexAppServer?.stop();
+        // #830: each app-server in flight has ended (stopped at entry).
+        await appServerStopped;
         // ADR-0098: cancel the repair's hub retry timer so no tick fires
         // post-teardown — and, since a tick reaches the archive, before the
         // archive is closed below.
@@ -2953,6 +2966,9 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
             const previousProviders = currentProviders;
             const nextProviders = trackedProvidersFrom(s);
             currentProviders = nextProviders;
+            // #893: ChatGPT excluded ends every app-server read now, not once
+            // the Codex feed's queue reaches this edit.
+            if (!openaiTrackedNow()) codexAppServer?.drop();
             // #827 (ADR-0153 §3): excluding a Provider is the Organization
             // driver's restrictive change below, which rebuilds and repairs;
             // tracking one is the Codex feed's rebuild here.
@@ -2969,8 +2985,11 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
               narrowed: providersNarrowed,
             });
             // #830: a codex binary set, changed or unset is read with from
-            // each home's next read.
+            // each home's next read; #893 (ADR-0175 §2): a read waiting on
+            // Codex is ended, and its home read with it at once.
+            const codexBinaryMoved = s.codexBinary !== currentCodexBinary;
             currentCodexBinary = s.codexBinary;
+            if (codexBinaryMoved) codexAppServer?.binaryChanged();
             // #827 (ADR-0153 §1): while Anthropic is excluded no claude.ai
             // key lists or reads; tracked again, a client with no Hub lists
             // each key it holds at once, as a Hub turned off does (#646).

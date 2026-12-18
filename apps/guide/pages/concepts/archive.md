@@ -30,7 +30,7 @@ Settings › Storage shows what MaxPrice keeps on this machine. Its first line g
 
 **Clean up** frees the space MaxPrice can rebuild: the Parse cache and unused space in its databases. It keeps your usage history and what this machine shares with a Hub.
 
-With a Hub and the Fleet replica, a second button, **Forget N rows…**, deletes the usage this machine shared whose session logs are gone, from the Hub and from this machine's archive. It asks first, with **Forget history** and then **Click again to forget**, because it can't be undone. While every shared row still has its log, it reads **Nothing unbacked**.
+With a Hub and the Fleet replica, a second button, **Forget N rows…**, deletes the Claude usage this machine shared whose Claude Code session logs are gone, from the Hub and from this machine's archive. It never touches ChatGPT usage: its count names Claude rows alone. It asks first, with **Forget history** and then **Click again to forget**, because it can't be undone. While every Claude row this machine shared still has its log, it reads **Nothing unbacked**.
 
 ## Where data lives
 
