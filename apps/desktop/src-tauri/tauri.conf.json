@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "MaxPrice",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "identifier": "com.maxprice.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -45,7 +45,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/meschoening/MP-Updates/releases/latest/download/latest.json"
+        "https://github.com/meschoening/MaxPrice-Release/releases/download/update-channel/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJCNTM3RTIyNkY3RTc0MzEKUldReGRINXZJbjVUdTliT3VoZW5kZHRseDMzY0JFSkcvR1gzbVd2eXo5ZWFaTlZLY2p5WnhaV2cK"
     }

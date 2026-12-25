@@ -14,8 +14,7 @@ import { dataDir, socketPath } from "./paths";
 // a spread of the test process's, so nothing of the real one reaches it, and
 // the helper refuses to run if any of its dirs is under the real home.
 //
-// The update channel is build-time (update-channel.ts, ADR-0123 §9 as amended
-// by #472), so it rides the command line, not the environment: every spawn
+// The update channel is build-time (update-channel.ts, ADR-0123 §9), so it rides the command line, not the environment: every spawn
 // runs `bun --define MAXPRICE_TEST_UPDATE_CHANNEL=<the sandbox's channel>`.
 
 // This workspace's src dir, and its entry.

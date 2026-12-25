@@ -83,6 +83,7 @@ export async function sessions(parsed: Parsed, io: Io, env: Env = process.env): 
       {
         ...reportContext(request, Date.now()),
         rows: data.sessions,
+        identity,
         total: projectsTotal(foldProjectRows(strip.data.projects, identity)),
         accounts,
       },

@@ -23,7 +23,7 @@ export const MAXPRICE_UNIT: UserUnit = {
   // The variables baked in when the installing shell sets them, since the
   // user manager never sees a shell's variables: CLAUDE_CONFIG_DIR, which the
   // watched roots follow, and XDG_DATA_HOME, which the data dir follows
-  // (ADR-0120 §4 as amended by #462). An empty value counts as unset. A
+  // (ADR-0120 §4). An empty value counts as unset. A
   // relative CLAUDE_CONFIG_DIR entry names a dir under the shell's working
   // directory, but the unit's daemon runs in the home directory, so it is a
   // path list; a relative XDG_DATA_HOME is ignored by the daemon and by every

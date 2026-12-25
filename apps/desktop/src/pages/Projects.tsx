@@ -71,7 +71,7 @@ import { useEscapeToDeselect } from "@/state/use-escape-deselect";
 import { densifyDays } from "@/lib/daily-rows";
 import { rangePeriod } from "@/lib/page-period";
 import { DATE_RANGE_PRESETS, DATE_RANGE_WORDS, dateRangeDates } from "@/lib/date-range-words";
-import { foldTrend, trendStep, trendTitle } from "@/lib/project-trend";
+import { foldTrend, trendHeading } from "@/lib/project-trend";
 import {
   DEFAULT_PROJECT_SORT,
   folderRowId,
@@ -198,7 +198,13 @@ export function ProjectsPage(): React.ReactElement {
     () => corpusExtent(query.data?.projects ?? [], today)?.since,
     [query.data, today],
   );
-  const trends = useProjectTrends(dateRange, input, today, extentSince);
+  const { firstDay, trends } = useProjectTrends(dateRange, input, today, extentSince);
+  const heading = trendHeading({
+    range: dateRange,
+    firstDay,
+    today,
+    timeFormat: display.timeFormat,
+  });
 
   // Every line's chosen-row shape, by its id: a project with all its
   // directories, a folder with its own. `aliases` takes any member's parent
@@ -396,7 +402,10 @@ export function ProjectsPage(): React.ReactElement {
             <SortHead sort={sort} onSort={setSort} k="name">
               Project
             </SortHead>
-            <span className="tr">{trendTitle(trendStep(dateRange))}</span>
+            <span className="tr" role="columnheader" aria-label="Trend" title={heading.tooltip}>
+              <span aria-hidden>{heading.start}</span>
+              <span aria-hidden>{heading.end}</span>
+            </span>
             <SortHead sort={sort} onSort={setSort} k="cost" num>
               Cost
             </SortHead>

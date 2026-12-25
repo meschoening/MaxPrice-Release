@@ -46,7 +46,7 @@ export function targetSpec(target: CliTarget): TargetSpec {
 }
 
 // The compile's command line. `--define` folds the update channel's test seam
-// away (src/update-channel.ts, ADR-0123 §9 as amended by #472): defined as
+// away (src/update-channel.ts, ADR-0123 §9): defined as
 // `undefined`, its `typeof` check is constant, so the binary carries
 // UPDATE_CHANNEL alone and never looks the global up. Without it a compiled
 // binary would read MAXPRICE_TEST_UPDATE_CHANNEL at runtime, which

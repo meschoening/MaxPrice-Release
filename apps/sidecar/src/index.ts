@@ -5,6 +5,7 @@ import { cors } from "hono/cors";
 import { stream, streamSSE } from "hono/streaming";
 import {
   ALL_ORGANIZATIONS,
+  LONG_QUERY_TYPE,
   PERSISTED_SCOPE_PARAM,
   costModeSchema,
   displayOrganizationLabels,
@@ -248,15 +249,16 @@ export type BuildAppDeps = {
   pricing: {
     refreshNow: () => Promise<PricingRefreshResponse>;
   };
-  // Fired (fire-and-forget) once POST /api/rescan's walk has landed — the
-  // Identity directory's re-probe trigger (ADR-0062). Optional and deliberately
-  // NOT part of `fleetSync`: `buildApp` stays engine-pure, and this is the boot's
-  // side channel for "the corpus was just re-read on the user's say-so", the
-  // one gesture that can surface a project whose directory appeared (or moved)
+  // Called (fire-and-forget) as POST /api/rescan's walk starts, with a promise
+  // that settles when it ends — the Identity directory's re-probe trigger
+  // (ADR-0062). Before the walk rather than after it, so `identityReady` is
+  // false from the first row it lands. Optional and deliberately NOT part of
+  // `fleetSync`: `buildApp` stays engine-pure, and this is the boot's side
+  // channel for "the corpus is being re-read on the user's say-so", the one
+  // gesture that can surface a project whose directory appeared (or moved)
   // since boot.
-  // Returns a promise since #183 made the probe asynchronous, and the rescan
-  // handler deliberately does NOT await it — see the call site.
-  onRescan?: () => Promise<void>;
+  // The handler deliberately does NOT await it — see the call site.
+  onRescan?: (walk: Promise<void>) => Promise<void>;
   // The Settings › Storage report (map #124). A dedicated accessor rather than
   // a field on the status snapshot: status is patch-merged and broadcast ~1/min
   // to every client, so putting a directory walk behind it would mean paying
@@ -824,6 +826,19 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
       return c.json(body, 403);
     }
     return next();
+  });
+
+  // A GET whose query is too long for a request line (`longQueryRequest`): it
+  // arrives as a form POST and is answered as that GET, past the two guards
+  // above and through them again. No route takes a form body of its own.
+  app.post("/api/*", async (c, next) => {
+    if (c.req.header("content-type")?.split(";")[0] !== LONG_QUERY_TYPE) return next();
+    const url = new URL(c.req.url);
+    url.search = await c.req.text();
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete("content-type");
+    headers.delete("content-length");
+    return app.fetch(new Request(url.href, { headers, signal: c.req.raw.signal }), c.env);
   });
 
   app.onError((err, c) => {
@@ -1739,8 +1754,7 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
         const wide = readoutWideScope(resolved, scope, accounts);
         if (wide !== null) body.wideScope = wide;
 
-        // The multi-Membership set (#638; ADR-0136 §6's #610/#622 rows as
-        // ADR-0142 §2 amended them): two or more tracked Accounts, the
+        // The multi-Membership set (#638; ADR-0136 §6, ADR-0142 §2): two or more tracked Accounts, the
         // Memberships the Scope holds, the set Live's limit area reads. With
         // two or more of them the Readout and the ranked Popout read the set,
         // so a one-Account install's tray and Popout keep the head
@@ -2249,23 +2263,38 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
         // rescan racing the initial boot scan can't count the boot scan's
         // events as its own `added` count.
         await deps.engineReady();
+        // Re-probe the Repo identity of every locally-resolvable project once
+        // the walk ends (ADR-0062). The refresh gesture is the one moment a user
+        // asserts "my world changed" — a repo cloned, a remote re-pointed, a
+        // directory restored — none of which the watcher can see, since they
+        // touch no JSONL. A stat and a small config read per local project.
+        // Logged and dropped, never awaited: nothing about the identity side
+        // channel may turn a rescan that in fact succeeded into a 500 (this
+        // handler's errors reach the user as "refresh failed", ADR-0059), nor a
+        // wedged probe hold the gesture open (#183).
+        const walk = Promise.withResolvers<void>();
+        void deps.onRescan?.(walk.promise).catch((err: unknown) => {
+          console.error("[sidecar] rescan identity probe failed:", err);
+        });
         // The walk runs through the shared gate (ADR-0059): serialized against
         // the boot / roots-change / fleet-rebuild walks, and coalesced against
         // other rescans — a second gesture arriving while this one is queued
         // joins it rather than putting a third walk on the loop. A gesture
         // arriving once this walk has STARTED gets its own follow-up walk, so
         // nobody is ever told about a disk read that predates their keypress.
-        const { changed, total } = await scanGate.runCoalesced(rescanWalkKey, async () => {
-          // Bind the live store ONCE per walk (ADR-0041): a concurrent fleet
-          // rebuild could swap `deps.store()` between the scan and the size
-          // read, and reporting one store's `total` beside another store's
-          // scan would describe a store this response never touched. Bound
-          // HERE rather than at request arrival so a queued walk uses the
-          // store that is live when it actually runs.
-          const store = deps.store();
-          const walked = await store.scan(deps.getRoots());
-          return { changed: walked, total: store.size() };
-        });
+        const { changed, total } = await scanGate
+          .runCoalesced(rescanWalkKey, async () => {
+            // Bind the live store ONCE per walk (ADR-0041): a concurrent fleet
+            // rebuild could swap `deps.store()` between the scan and the size
+            // read, and reporting one store's `total` beside another store's
+            // scan would describe a store this response never touched. Bound
+            // HERE rather than at request arrival so a queued walk uses the
+            // store that is live when it actually runs.
+            const store = deps.store();
+            const walked = await store.scan(deps.getRoots());
+            return { changed: walked, total: store.size() };
+          })
+          .finally(walk.resolve);
         // A manual rescan can be the first to surface data for a first-launch
         // user whose session the watcher hadn't ingested yet — flip `hasData`
         // so the renderer's empty state clears. Mirrors `bootSidecar`'s
@@ -2306,32 +2335,6 @@ export function buildApp(deps: BuildAppDeps): SidecarApp {
         // reports on the first half only. The second half lands moments later
         // through usage:new, which is what the pill's normal live label is for.
         deps.fleetSync.kickPull();
-        // …and re-probe the Repo identity of every locally-resolvable project
-        // (ADR-0062). The refresh gesture is the one moment a user asserts "my
-        // world changed" — a repo cloned, a remote re-pointed, a directory
-        // restored — none of which the watcher can see, since they touch no
-        // JSONL. Synchronous, and it costs more than "a stat per project": it
-        // first walks every stored event to recover which project lives where
-        // (O(events), the fleet corpus included), THEN stats + reads a small
-        // config per local project. Measured on the real corpus, ~18 ms over
-        // 77,669 events plus ~75 ms cold / ~3 ms warm for 15 projects ≈ 95 ms
-        // cold — against the ~300 ms local walk it rides behind and a
-        // saturation detector that trips at 30% of a 60 s window (ADR-0056), so
-        // it stays inline. Revisit if the fleet corpus or the local project
-        // count grows by an order of magnitude. Logged and dropped, never
-        // awaited: nothing about the identity side channel may
-        // turn a rescan that in fact succeeded into a 500 (this handler's
-        // errors reach the user as "refresh failed", ADR-0059).
-        //
-        // Since #183 the probe is asynchronous, so "never awaited" now also
-        // means the refresh returns while the reads are still in flight — which
-        // is the improvement: a wedged probe can no longer hold the gesture
-        // open. The catch moved onto the promise for the same reason; a
-        // synchronous try/catch around a promise-returning call would guard
-        // nothing.
-        void deps.onRescan?.().catch((err: unknown) => {
-          console.error("[sidecar] rescan identity probe failed:", err);
-        });
         const body: RescanResponse = { added: changed, total };
         return c.json(body);
       },

@@ -7,7 +7,7 @@ import {
   type WindowState,
 } from "./usage-limits";
 
-// The one "most used" ordering (ADR-0136 §6 as amended by #610/#622, ADR-0138
+// The one "most used" ordering (ADR-0136 §6, ADR-0138
 // §8, #633): Live's limit area, the Readout, the Popout head, the Hub console
 // and the Headless views all rank Memberships by it, and the poller's per-Organization projection breaks a tie between two Memberships of
 // one Organization with it. Pure: each surface maps its own rows onto

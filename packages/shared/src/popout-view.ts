@@ -524,8 +524,7 @@ export function headOrganizationStatus(
 // --- The ranked Popout (#638) -------------------------------------------------
 //
 // The Popout over the Scope's multi-Membership set (`scopeMembershipSet`, two
-// or more Memberships): #610's "head + ranked" (ADR-0136 §6's Popout
-// paragraph, #622 item 6), as ADR-0163 §1 rebuilt it. A head, then the next
+// or more Memberships): #610's "head + ranked" (ADR-0136 §6, #622 item 6), as ADR-0163 §1 rebuilt it. A head, then the next
 // three most used Memberships a row each, leaving out the one the head
 // names, then one `N more` row for the rest, then Today: four Memberships are
 // named in all, the first of them in the head. The shell sizes the window by

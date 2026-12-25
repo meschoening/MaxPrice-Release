@@ -29,8 +29,8 @@ import { PRODUCT } from "./update-channel";
 import { VERSION } from "./version";
 
 // `maxprice-hub update [--check [--json]]` (ADR-0129 §4–§5, ADR-0127 §10):
-// the Headless client's `maxprice update` (ADR-0123 §4–§7, as its amendments
-// built it, apps/cli/src/commands/update.ts) for the Headless Hub. It installs
+// the Headless client's `maxprice update` (ADR-0123 §4–§7,
+// apps/cli/src/commands/update.ts) for the Headless Hub. It installs
 // the newest release on the Hub's own channel, headless-hub-latest.json
 // (update-channel.ts), over this binary, then restarts the unit that runs it
 // and waits for the new Hub to report the new version. The five checks, the
@@ -357,7 +357,7 @@ async function restart(ctx: Context, from: string, to: string): Promise<number> 
   // /proc, read without the lock, as `service status` finds it (ADR-0127 §6),
   // so a pid the kernel has since given to another process can print this
   // line spuriously, and a `serve` that has taken the lock but not yet written
-  // its pid is missed (ADR-0120 §7's note, which the Headless client's
+  // its pid is missed (ADR-0120 §7, which the Headless client's
   // `update` shares). A residual the Hub alone has, since only the Hub's
   // other commands take its lock: the operator verbs, password and key
   // set|clear and restore hold serve.lock and record their pid while they

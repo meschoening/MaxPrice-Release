@@ -1,8 +1,8 @@
 import { UPDATE_CHANNEL } from "@maxprice/shared";
 import { channelEntry, type SelfUpdateProduct } from "@maxprice/usage-core/self-update";
 
-// The Headless client's view of the update channel (ADR-0123 §3, §9, amended by
-// #472; ADR-0144 §5): `headless-latest.json` on the `MP-Updates` release,
+// The Headless client's view of the update channel (ADR-0123 §3, §9; ADR-0144
+// §5): `headless-latest.json` on the `update-channel` release (ADR-0179),
 // signed by the key UPDATE_CHANNEL carries, holding a linux-x86_64 and a
 // darwin-aarch64 entry, each pointing at a tarball that holds `maxprice`.
 // `update` installs from this host's entry, and `serve` checks it at boot and

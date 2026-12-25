@@ -116,7 +116,7 @@ export function requestedTargets(args: readonly string[], host: () => string): T
 /**
  * The `bun build --compile` argv for one target. `--define` folds the update
  * channel's test seam away on every target (src/update-channel.ts, ADR-0129
- * §7 with ADR-0123 §9 as amended by #472): defined as `undefined`, its
+ * §7 with ADR-0123 §9): defined as `undefined`, its
  * `typeof` check is constant, so the binary carries UPDATE_CHANNEL alone and
  * never looks the global up. Without it a compiled binary would read
  * MAXPRICE_TEST_UPDATE_CHANNEL at runtime, which BUN_OPTIONS=--preload can

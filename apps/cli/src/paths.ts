@@ -24,8 +24,8 @@ export function xdgDataHome(env: Env): string {
   return join(home(env), ".local", "share");
 }
 
-// The data dir: `${XDG_DATA_HOME:-~/.local/share}/maxprice` (ADR-0120, as
-// amended by the route's Q21). The socket, the lock and every file the
+// The data dir: `${XDG_DATA_HOME:-~/.local/share}/maxprice` (ADR-0120
+// §3). The socket, the lock and every file the
 // sidecar writes live in it (ADR-0119 §1).
 export function dataDir(env: Env): string {
   return join(xdgDataHome(env), "maxprice");

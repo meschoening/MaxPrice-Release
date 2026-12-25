@@ -36,8 +36,8 @@ import {
 // and `merge` judges each incoming entry against the held one whole, so a
 // newer edit from another machine replaces the entry Account and all, and the
 // Hub's echo of this machine's own edit is that edit and changes nothing. A
-// claim stored before Accounts names none and loads unchanged, taking its
-// Account by ADR-0137 §3 at query time. An entry whose Account is not an
+// claim stored before Accounts names none and loads unchanged, its
+// usage's Account not known (ADR-0137 §3). An entry whose Account is not an
 // account uuid (a Pending key or an address, which a #631 build's PUT could
 // store) is refused at load like any unreadable entry, so it never reaches
 // the push, and so is a tombstone naming an Account: the shared entry
@@ -301,8 +301,8 @@ export function createOrganizationAssertions(opts: {
 // no-op boot or an echo mints no identity and clears no report cache.
 // `claims` must be a snapshot no one mutates afterwards (`claims()` above
 // hands out a fresh map): every cache compares the presumption's identity, so
-// its contents may never change under it. A claim with no Account takes its
-// Account by ADR-0137 §3 at query time (`eventAccount`); one naming an
+// its contents may never change under it. A claim with no Account leaves
+// its rows' Account not known (ADR-0137 §3, `eventAccount`); one naming an
 // Excluded or never-seen Account makes its session's owner-less rows Dormant
 // usage (`dormantSessions`).
 export function presumptionWithAssertions(

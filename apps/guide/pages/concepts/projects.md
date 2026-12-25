@@ -6,13 +6,22 @@ A directory both Agents worked in is one Project, whose cost adds up Claude's an
 
 ## Worktrees
 
-A worktree Claude Code makes is under the project's `.claude/worktrees/` directory. MaxPrice folds it into its project by its path alone, so the fold holds after the worktree is deleted. Any directory under `.claude/worktrees/` folds this way, a Codex session's included. A worktree elsewhere doesn't fold by its path. In Projects a project with more than one directory gets a chevron that expands it into one row per directory.
+MaxPrice folds the worktrees of two tools by their path alone, so the fold holds after the worktree is deleted. It doesn't matter which Agent worked in them.
+
+- **Claude Code** puts a worktree under the project's `.claude/worktrees/` directory. It folds into that project.
+- **T3 Code** puts one at `.t3/worktrees/<repo folder>/<name>`, usually in your home directory. It folds into the project whose folder has the same name as `<repo folder>`. MaxPrice looks on the worktree's own machine first, then on your other machines.
+
+If MaxPrice has read a T3 Code worktree's [Repo identity](#repo-identity), that decides instead of the folder name. If more than one project has that folder name, MaxPrice doesn't guess: the worktree stays a project of its own until you [merge it](#merging-projects). If none has, the T3 Code worktrees with that repo folder are one project, named after the folder, unless MaxPrice has read different Repo identities from them. Then the ones it couldn't read one from each stay a project of their own.
+
+A worktree anywhere else folds only by its Repo identity.
+
+In Projects a project with more than one directory gets a chevron that expands it into one row per directory. The project takes its name from a checkout on this machine if it has one, else from a checkout on another machine, never from a T3 Code worktree that folded into it.
 
 ## Repo identity
 
-Checkouts of one Git repository fold into one Project too, on this machine or on others. MaxPrice reads each checkout's `origin` remote from its `.git` folder. It never runs Git. A checkout's Repo identity is that remote plus the checkout's place inside the repository, and two checkouts with the same Repo identity fold. An SSH and an HTTPS address for the same remote count as the same. A repository with no remote folds with nothing.
+Checkouts of one Git repository fold into one Project too, on this machine or on others. MaxPrice reads each checkout's `origin` remote from its `.git` folder. It never runs Git. A checkout's Repo identity is that remote plus the checkout's place inside the repository, and two checkouts with the same Repo identity fold. An SSH and an HTTPS address for the same remote count as the same. A repository with no remote folds with nothing this way; its worktrees still fold by their path.
 
-MaxPrice remembers each checkout's remote, so a fold holds after the checkout is deleted. Folding with another machine's checkouts needs a [Hub](hubs.md) with **Share usage events** and **Fleet replica** on.
+MaxPrice reads a new directory's remote soon after it is first used, and remembers it, so a fold holds after the checkout is deleted. Folding with another machine's checkouts needs a [Hub](hubs.md) with **Share usage events** and **Fleet replica** on.
 
 ## Merging projects
 

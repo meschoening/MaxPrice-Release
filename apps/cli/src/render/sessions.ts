@@ -1,6 +1,7 @@
 import {
   formatCalendarDay,
   formatCost,
+  type IdentityIndex,
   machineName,
   organizationCellLabels,
   PROVIDER_NAMES,
@@ -32,6 +33,8 @@ import {
 export type SessionsReport = ReportContext & {
   // The route's answer, in its order.
   rows: readonly SessionRow[];
+  // The Identity directory's index, which names each session's Project.
+  identity: IdentityIndex;
   // The Projects strip's filter total for the same request (`projectsTotal`
   // over `/api/projects` folded as the Desktop folds it).
   total: ProjectsTotal;
@@ -75,10 +78,17 @@ function organizationCell(s: SessionRow, labels: ReadonlyMap<string, string>): s
 export function sessionsColumns(
   report: Pick<
     SessionsReport,
-    "tz" | "now" | "spansOrganizations" | "labels" | "machines" | "accounts" | "providers"
+    | "tz"
+    | "now"
+    | "spansOrganizations"
+    | "labels"
+    | "machines"
+    | "accounts"
+    | "providers"
+    | "identity"
   >,
 ): Column<Line>[] {
-  const { tz, now, labels, machines, accounts } = report;
+  const { tz, now, labels, machines, accounts, identity } = report;
   const machine: Column<Line>[] =
     machines === null
       ? []
@@ -116,7 +126,11 @@ export function sessionsColumns(
         () => "Total",
       ),
     },
-    { header: "Project", text: text(sessionProjectName), min: NAME_MIN.project },
+    {
+      header: "Project",
+      text: text((s) => sessionProjectName(s, identity)),
+      min: NAME_MIN.project,
+    },
     ...provider,
     ...machine,
     ...account,

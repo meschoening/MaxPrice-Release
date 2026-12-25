@@ -84,8 +84,7 @@ export const readoutResponseSchema = z.object({
   // organizations", the v0.9.x All organizations wording); `memberships`: any
   // other set of `count` Memberships. Absent under a one-Membership Scope.
   wideScope: readoutWideScopeSchema.optional(),
-  // The Readout's percent, at every count (ADR-0142 §2, ADR-0136 §6's note
-  // of 2026-11-21): present while some Readable membership the Readout reads
+  // The Readout's percent, at every count (ADR-0142 §2, ADR-0136 §6): present while some Readable membership the Readout reads
   // holds a window in flight, of any kind. Those are the Scope's
   // multi-Membership set (`scopeMembershipSet`) while it holds two or more,
   // its one Membership's own `/api/accounts` reading while it holds one

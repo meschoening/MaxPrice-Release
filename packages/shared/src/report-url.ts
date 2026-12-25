@@ -124,6 +124,30 @@ export function buildReportUrl(path: string, input: QueryInput): string {
   return `${path}?${params.toString()}`;
 }
 
+// Bun's server refuses a request whose line and headers pass 16 KB (HTTP 431),
+// and a filter on one Project names every directory it folds, hundreds once T3
+// Code worktrees fold (ADR-0178). So a GET with a query past half of that goes
+// as a POST with the query as its form body, which the sidecar answers as the
+// GET it stands for. A form body needs no CORS preflight.
+export const LONG_QUERY_CHARS = 8 * 1024;
+export const LONG_QUERY_TYPE = "application/x-www-form-urlencoded";
+
+// The POST a GET of `url` becomes, or null while its query is short enough.
+export function longQueryRequest(
+  url: string,
+): { url: string; init: { method: "POST"; headers: Record<string, string>; body: string } } | null {
+  const at = url.indexOf("?");
+  if (at === -1 || url.length - at <= LONG_QUERY_CHARS) return null;
+  return {
+    url: url.slice(0, at),
+    init: {
+      method: "POST",
+      headers: { "content-type": LONG_QUERY_TYPE },
+      body: url.slice(at + 1),
+    },
+  };
+}
+
 // --- /api/intraday (the renderer's `use-intraday.ts`) ------------------------
 
 // The hook's loose input. `mode` is optional and defaults to "auto" in

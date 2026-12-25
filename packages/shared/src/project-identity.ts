@@ -31,6 +31,15 @@ export const projectIdentityRowSchema = z
   .passthrough();
 export type ProjectIdentityRow = z.infer<typeof projectIdentityRowSchema>;
 
+// A directory some machine's usage names: its slug beside the real path that
+// encodes to it exactly.
+export const projectDirectorySchema = z.object({
+  machineId: z.string(),
+  projectSlug: z.string(),
+  path: z.string(),
+});
+export type ProjectDirectory = z.infer<typeof projectDirectorySchema>;
+
 // One route name on hub and client loopback alike, distinct from the hub's
 // /api/machines and the client's /api/projects so logs stay readable.
 export const PROJECT_IDENTITY_PATH = "/api/project-identity";
@@ -68,6 +77,10 @@ export const sidecarProjectIdentityResponseSchema = z.object({
   self: z.string(),
   rows: z.array(projectIdentityRowSchema),
   assertions: z.array(projectMergeAssertionSchema),
+  // Every project directory the engine holds usage for, whatever its age
+  // (ADR-0178): what lets the fold place a directory that was never probed,
+  // and so has no row above.
+  directories: z.array(projectDirectorySchema).readonly(),
 });
 export type SidecarProjectIdentityResponse = z.infer<typeof sidecarProjectIdentityResponseSchema>;
 
@@ -83,9 +96,10 @@ export type AutomaticProjectIdentityIndex = {
   localSlugs: ReadonlySet<string>;
 };
 
-// ONE automatic-fold implementation for renderer and sidecar validation. The
-// latter must reject a user-created cycle against the exact same graph the UI
-// will render, including newest-row and deterministic tie-break semantics.
+// The Repo identity half of the automatic fold: what each probed directory's
+// newest row says. `buildIdentityIndex` adds the T3 Code worktrees and the
+// user's merges, and is what both the clients and the sidecar's merge
+// validation read.
 export function buildAutomaticProjectIdentity(
   rows: readonly ProjectIdentityRow[],
   selfMachineId: string | null,

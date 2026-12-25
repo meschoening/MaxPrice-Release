@@ -28,6 +28,7 @@ import type { SplitRule } from "@/lib/money-split";
 import { LIST_ROWS_WIDE, modelRows, type ModelRow } from "@/lib/live-lists";
 import { livePeriod } from "@/lib/page-period";
 import { useModelFilter } from "./use-model-filter";
+import { useRoundHeld } from "./round-hold";
 
 // Live's data (ADR-0165): the Today tile's day, its lower halves' splits, and
 // the lists. The chart's span is a window of its own (`useChartSource`); the
@@ -89,7 +90,11 @@ export function useLiveData(): LiveData {
 
   // The Today tile's day: the local calendar day's row, whose total the
   // chart's `today` Span reconciles with to the penny (ADR-0020).
-  const todayQ = useDaily({ since: today, until: today, ...filters });
+  // Each query's params, named once: the queries take them and the hold key
+  // below is built from them, so the two cannot drift.
+  const dayParams = { since: today, until: today, ...filters };
+  const listParams = { since: listSince, until: listUntil, ...filters };
+  const todayQ = useDaily(dayParams);
   // The chart window is mounted here too, so the boot gate's body publisher
   // waits for it; `useChartSource` reads the same query, deduped.
   const chart = useChartWindow();
@@ -101,26 +106,20 @@ export function useLiveData(): LiveData {
   // spans both. The tile's figure stays the day row's (ADR-0020).
   const providersOn = spansBoth(scopeMemberships);
   const providerDay = (provider: Provider) => ({
-    since: today,
-    until: today,
-    ...filters,
+    ...dayParams,
     ...withProviderChoice(scope, provider, accounts ?? []),
   });
-  const claudeDayQ = useDaily(providerDay("anthropic"), { enabled: providersOn });
-  const chatgptDayQ = useDaily(providerDay("openai"), { enabled: providersOn });
-  const todaySplitQ = useMembershipTotals(
-    { since: today, until: today, ...filters },
-    { enabled: splitOn },
-  );
+  const claudeDayParams = providerDay("anthropic");
+  const chatgptDayParams = providerDay("openai");
+  const claudeDayQ = useDaily(claudeDayParams, { enabled: providersOn });
+  const chatgptDayQ = useDaily(chatgptDayParams, { enabled: providersOn });
+  const todaySplitQ = useMembershipTotals(dayParams, { enabled: splitOn });
   // The Machines half: the day per machine, while the machine axis is on.
-  const todayMachinesQ = useDailyByMachine(
-    { since: today, until: today, ...filters },
-    { enabled: machineAxis.enabled },
-  );
-  const sessionsQ = useSessions({ since: listSince, until: listUntil, ...filters });
-  const projectsQ = useProjects({ since: listSince, until: listUntil, ...filters });
+  const todayMachinesQ = useDailyByMachine(dayParams, { enabled: machineAxis.enabled });
+  const sessionsQ = useSessions(listParams);
+  const projectsQ = useProjects(listParams);
 
-  return useMemo<LiveData>(() => {
+  const data = useMemo<LiveData>(() => {
     const todayIso = isoFromYmd(today);
     const todayRow = (todayQ.data?.daily ?? []).find((r) => r.date === todayIso) ?? null;
     const topSessions = (sessionsQ.data?.sessions ?? [])
@@ -179,6 +178,17 @@ export function useLiveData(): LiveData {
     claudeDayQ.data,
     chatgptDayQ.data,
   ]);
+  // A round's answers land one by one; the tile and the lists change once it
+  // settles, with the chart (ADR-0176). The key is every query's params and
+  // which of them run.
+  const holdKey = JSON.stringify({
+    day: dayParams,
+    list: listParams,
+    providers: providersOn ? [claudeDayParams, chatgptDayParams] : null,
+    split: splitOn,
+    machines: machineAxis.enabled,
+  });
+  return useRoundHeld(data, holdKey, !data.isPending);
 }
 
 // One day's cost from a `/api/daily` answer, undefined while it loads; a day

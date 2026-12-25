@@ -1,6 +1,6 @@
 # Live
 
-Live is the page the Desktop client opens on. It shows what you have spent today, your [Usage limits](../concepts/usage-limits.md), a chart of your usage over time, and where the money went. It updates as Claude Code and Codex write their logs.
+Live is the page the Desktop client opens on. It shows what you have spent today, your [Usage limits](../concepts/usage-limits.md), a chart of your usage over time, and where the money went. It updates as Claude Code and Codex write their logs. On a Mac, a ChatGPT conversation that is still open in Codex or the ChatGPT app can be up to a minute behind.
 
 ![Live as it opens, on all accounts: Today at $6.40 with 5.1M tokens split by token type, Limits most used first, a row for each Membership: Personal · Account 7b2e4d6f at 64% of its weekly limit, Northwind Labs · Account 7b2e4d6f at 44% and Northwind Labs · Account 3c9a1e5f at 29%, and the chart for this week at $75.39, a running total by model](../../screenshots/landing-live.light.png "Live")
 
@@ -161,7 +161,7 @@ The **by model** menu groups the chart **by machine**, **by provider**, **by mod
 
 ## Where it went
 
-![Where it went this week, on Sessions: five sessions, four in northwind-api and one in checkout-redesign, from $2.13 to $1.72, each with its id, a bar coloured by its models and the day it was last active](../../screenshots/live-lists.light.png "Where it went")
+![Where it went this week, on Sessions: five sessions, four in northwind-api and one in northwind-web, from $2.13 to $1.72, each with its id, a bar coloured by its models and the day it was last active](../../screenshots/live-lists.light.png "Where it went")
 
 **Where it went** lists what cost the most in the chart's [span](#spans), counted in whole days: **today** for **15m**, **1h** and **Today**, **this week** for **Week**, and **in the last 30 days** for **30d**. Its title names the period. It has three tabs:
 

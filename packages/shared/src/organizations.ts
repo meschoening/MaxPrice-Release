@@ -460,8 +460,8 @@ export const sessionIdKeySchema = z.string().min(1).max(SESSION_ID_KEY_MAX);
 // the wire between them: the Organization a session's owner-less usage is
 // claimed for and, optionally, the Account, or a null Organization for a
 // cleared claim (a tombstone, so an older copy can never resurrect it). A
-// claim made before Accounts names none and carries over unchanged, taking
-// its Account by ADR-0137 §3 at query time. An Account without an
+// claim made before Accounts names none and carries over unchanged, its
+// usage's Account not known (ADR-0137 §3). An Account without an
 // Organization is refused: a tombstone names nothing. The Account is an
 // account uuid (`accountUuidSchema`), never a Pending key or an address.
 export const membershipAssertionEntrySchema = z

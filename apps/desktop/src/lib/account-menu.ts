@@ -302,7 +302,7 @@ export function accountMenuModel(input: AccountMenuInput): AccountMenuModel {
   }
 
   // [proposed, #637] The "Account not known" row: the usage whose Account no
-  // evidence names (ADR-0137 §3's note, #635), one Membership per
+  // evidence names (ADR-0137 §3, #635), one Membership per
   // Organization: each the range has money for, so that checking every row
   // is all accounts' total with nothing hidden or counted twice, and each the
   // current Scope holds, at $0 too (a list's named ones, every

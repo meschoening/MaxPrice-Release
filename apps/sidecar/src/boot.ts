@@ -26,6 +26,7 @@ import {
   type GatewayConfigEntry,
   NO_LOGIN_PLAN,
   OPENAI_PROVIDER,
+  type ProjectDirectory,
 } from "@maxprice/shared";
 import {
   createHubClient,
@@ -677,7 +678,13 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     mergesFleet: bootFleetReplica && bootHubConfigured,
   });
 
+  // Both assigned beside the identity prober, which needs the engine and the
+  // fleet built first; the live hub, the Codex feed and `installStore` call them.
+  let noticeSlugs: (slugs: Iterable<string>) => void = () => {};
+  let announceDirectories: () => void = () => {};
+
   const liveHub = createLiveHub({
+    beforeUsage: () => announceDirectories(),
     initialStatus: {
       // Seeded so the field EXISTS on every emitted frame from the first
       // subscribe on — patchStatus merges, so an edge-triggered saturation
@@ -808,6 +815,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       currentPresumption = withOpenaiHome(currentPresumption, home);
     },
     publishHomes: () => fleet.setHome(homeMembershipNow(), codex.home()),
+    noticeSlugs: (slugs) => noticeSlugs(slugs),
     appended: (changed) => {
       markHasData();
       fleet.notifyLocalChange();
@@ -938,7 +946,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   });
   // One lock for every step that checks the union of both label maps and
   // grows it: both renames' cap check and write, and the fleet's adoption
-  // (ADR-0139 §7's note).
+  // (ADR-0139 §7).
   const labelUnionLock = createLabelUnionLock();
   const labelsReady: Promise<void> = Promise.all([
     organizationLabels
@@ -1112,6 +1120,10 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // archive subscription, fleet source, report readers, or watcher writes.
   function installStore(next: EventStore): void {
     engineStore = next;
+    // A rebuild can admit directories no feeder batch carried: a Provider, an
+    // Organization or an Account newly tracked, or ChatGPT's first Home.
+    const own = next.directories().filter((d) => d.machineId === machineId);
+    noticeSlugs(own.map((d) => d.projectSlug));
     localArchive.attachStore(next);
     // #777 (ADR-0149 §1): once the boot's disk feeders have run, a store is
     // installed holding the Local archive's and the replica's rows, so a line
@@ -1328,9 +1340,10 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // The Repo identity prober (ADR-0062 §2) — the ONE producer of this
   // machine's own directory rows. It reads the engine (which projects live at
   // which local paths) and hands stamped rows to the fleet, which persists,
-  // emits identity:changed, and offers them to the hub. Three triggers, all
-  // wired below: boot (off engineReady), the manual rescan, and a first-seen
-  // slug in the watcher's flush.
+  // emits identity:changed, and offers them to the hub. Its triggers, all wired
+  // below: boot (off engineReady), the manual rescan, and a first-seen slug in
+  // the watcher's flush, the Codex feed's batch or a rebuild's store.
+  let initialIdentityProbeStarted = false;
   let initialIdentityProbeSettled = false;
   let identityProbePending = false;
   const identityProber = createIdentityProber({
@@ -1342,6 +1355,28 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       liveHub.patchStatus({ identityReady: initialIdentityProbeSettled && !pending });
     },
   });
+  // Nothing before the boot round starts: that round probes every directory the
+  // store holds by then, and until it settles `identityReady` is false.
+  //
+  // Guarded here for every caller: a rejection must cost neither the live
+  // pipeline that noticed the slug nor, unhandled, the whole sidecar.
+  noticeSlugs = (slugs) => {
+    if (!initialIdentityProbeStarted) return;
+    void identityProber.noticeSlugs(slugs).catch((err: unknown) => {
+      console.error("[sidecar] identity probe failed:", err);
+    });
+  };
+
+  // A directory new to the reports is new to the fold (ADR-0178), probed or
+  // not: another machine's never is here. The list is one array until it
+  // changes, so this is a comparison on every usage:new that brought none.
+  let announcedDirectories: readonly ProjectDirectory[] | null = null;
+  announceDirectories = () => {
+    const directories = fleet.reportStore().directories();
+    if (directories === announcedDirectories) return;
+    announcedDirectories = directories;
+    liveHub.emitIdentityChanged();
+  };
 
   // The Settings › Storage report (map #124). Built here rather than inside
   // buildApp because everything it needs is the boot's: the app-data directory,
@@ -1590,8 +1625,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
 
   // The held keys' roster (#633, `keyRoster`): the held keys' listings only.
   // The Hub's keyed Accounts are not part of it (#634 left the Hub's half to
-  // #660). It names no usage row's Account since #635 (ADR-0137 §3's current
-  // rule), only the Account an unstamped usage-limits reading presumes to
+  // #660). It names no usage row's Account since #635 (ADR-0137 §3), only the Account an unstamped usage-limits reading presumes to
   // (`sampleAccount`). A change swaps the presumption, so every report
   // rebinds, and pokes the Account roster.
   function installKeyRoster(): void {
@@ -1982,6 +2016,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       };
     },
     // The Identity directory + self id, for GET /api/project-identity (ADR-0062).
+    // Its directories are the report store's (ADR-0178).
     projectIdentity: () => fleet.identity(),
     projectMerge: (request) => fleet.setProjectMerge(request),
     // The Settings › Storage report (map #124) — single-flight, freshly walked.
@@ -2097,7 +2132,14 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     // The rescan's identity side channel (ADR-0062): a re-probe of every
     // locally-resolvable project, so a repo cloned/moved/re-pointed since boot
     // is picked up by the one gesture that means "re-read my world".
-    onRescan: () => identityProber.runAll(),
+    // A directory the walk found is announced here: the route emits no
+    // usage:new, and one that is gone from disk records no probe either.
+    onRescan: (walk) =>
+      identityProber.probeAfter(async () => {
+        await walk;
+        announceDirectories();
+        await identityProber.runAll();
+      }),
   });
   appScopeHead = app.scopeHead;
 
@@ -2447,6 +2489,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       // Every source of Codex evidence is seeded now (`bootPollSet`, #827).
       if (openaiTrackedNow()) usagePoller.setOrganizations(pollSetNow(), pollHomeNow());
       trackUnsent(getEngineStore());
+      announceDirectories();
       fleet.notifyLocalChange();
       // The status's head Organization over the installed corpus: a Scope
       // the Home membership does not head is headed by the store's candidates
@@ -2489,7 +2532,10 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
     "identity-probe",
     wireIdentityProbe(
       engineReady,
-      () => identityProber.runAll(),
+      () => {
+        initialIdentityProbeStarted = true;
+        return identityProber.runAll();
+      },
       () => {
         initialIdentityProbeSettled = true;
         liveHub.patchStatus({ identityReady: !identityProbePending });
@@ -2664,12 +2710,14 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       // change, a newly-added root's history lands outside the watcher path;
       // after a recovery, so do the writes the dead watches missed. Either way
       // `scanAndPoke` pushes them and invalidates local reports now.
-      void scanAndPoke(
-        getEngineStore,
-        fleet,
-        roots,
-        reason === "roots" ? "root change" : "watch recovery",
-      );
+      // The replacement watcher ignores the files already there, so the walk's
+      // new directories are probed here (ADR-0178).
+      const label = reason === "roots" ? "root change" : "watch recovery";
+      void identityProber
+        .probeAfter(() => scanAndPoke(getEngineStore, fleet, roots, label))
+        .catch((err: unknown) => {
+          console.error(`[sidecar] ${label} identity probe failed:`, err);
+        });
     },
     // A restart that failed leaves the PREVIOUS watcher installed — after a
     // roots change on the PREVIOUS roots, after a recovery closed — so file
@@ -2788,27 +2836,14 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
       // A project the app has not probed this process — a brand-new checkout,
       // or a new worktree — gets its Repo identity resolved now (ADR-0062),
       // AFTER the append so the flush's own cwd capture is visible to the
-      // prober's query. Every later flush for the same slug is a Set hit.
-      // No await separates append from noticeSlug's synchronous pending
+      // prober. Every later flush for the same slug is a Set hit.
+      // No await separates append from noticeSlugs' synchronous pending
       // transition: an HTTP reader cannot see the new events between them.
       //
-      // Guarded like the other two prober call sites (boot, rescan), and for a
-      // sharper reason here: this one shares a `flush()` with the watcher's
+      // `noticeSlugs` guards itself: this shares a `flush()` with the watcher's
       // `onEvent`, so a throw would unwind past `markHasData`,
-      // `fleet.notifyLocalChange` AND the SSE `usage:new` emit for the batch —
-      // the identity side channel would take the live pipeline down with it.
-      // No live throw path exists today (probeRepoId, persist and broadcast all
-      // catch); this is symmetry and defence against a future one, not a fix
-      // for an observed crash.
-      //
-      // Since #183 the probe is asynchronous, and this call site is the one
-      // that gains the most from it: it shares a `flush()` with the watcher's
-      // `onEvent`, so a blocking read here used to stop the live pipeline for
-      // as long as it lasted. The guard moved onto the promise — a synchronous
-      // try/catch around a promise-returning call would guard nothing.
-      void identityProber.noticeSlug(projectSlug).catch((err: unknown) => {
-        console.error("[sidecar] watcher identity probe failed:", err);
-      });
+      // `fleet.notifyLocalChange` AND the SSE `usage:new` emit for the batch.
+      noticeSlugs([projectSlug]);
       // First data for a first-launch user who started a Claude session while
       // the app was open — broadcast `hasData: true` so the renderer's empty
       // state clears live. No-op once already `true`.
@@ -3003,7 +3038,7 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
               hubShareEvents: s.hubShareEvents,
               hubFleetReplica: s.hubFleetReplica,
             });
-            // ADR-0098 as amended by #277 (D8) and #276: a Home change always
+            // ADR-0098 §1, §5: a Home change always
             // installs a new presumption, and the RESOLVED tracked set decides
             // the work — nothing, an additive re-walk, or a scoped repair. A
             // null setting falls back to the SEEDED organization, never the

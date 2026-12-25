@@ -28,9 +28,7 @@ export type SplitRule = "none" | "account" | "organization";
 // switch's choice (`providerScopeMemberships`); Claude's alone are the shared
 // rule's (`scopeMembershipSet`), which the tray readout's sidecar half reads
 // too, so the tray, the Popout and Live switch together (#638). A single-Account user sees no split bars and one
-// limit card, the head Membership's (ADR-0142 §2), under every Organization
-// scope chip choice, All organizations included (#613 §8, ADR-0106 §9's #637
-// note). Empty, with no split, until
+// limit card, the head Membership's, under every Scope (ADR-0142 §2). Empty, with no split, until
 // settings and `/api/accounts` answer.
 export function liveScopeMemberships(
   accounts: readonly AccountEntry[] | undefined,

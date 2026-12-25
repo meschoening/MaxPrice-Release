@@ -1,5 +1,10 @@
 import { existsSync } from "node:fs";
-import { errorResponseSchema, statusSnapshotSchema, type StatusSnapshot } from "@maxprice/shared";
+import {
+  errorResponseSchema,
+  longQueryRequest,
+  statusSnapshotSchema,
+  type StatusSnapshot,
+} from "@maxprice/shared";
 import type { ZodType, ZodTypeDef } from "zod";
 import { CliError, EXIT, type Hint } from "./exit";
 import { shellTarget } from "@maxprice/usage-core/launchd-agent";
@@ -150,12 +155,14 @@ async function exchange(
 ): Promise<Exchange> {
   const signal = timeoutMs === null ? undefined : AbortSignal.timeout(timeoutMs);
   try {
-    const response = await fetch(`http://localhost${path}`, {
+    const long = init.method === undefined ? longQueryRequest(path) : null;
+    const response = await fetch(`http://localhost${long?.url ?? path}`, {
       unix: socket,
       method: init.method ?? "GET",
       ...(init.body === undefined
         ? {}
         : { body: JSON.stringify(init.body), headers: { "content-type": "application/json" } }),
+      ...long?.init,
       ...(signal === undefined ? {} : { signal }),
     });
     return { status: response.status, ok: response.ok, text: await response.text() };

@@ -19,8 +19,9 @@ export type LiveMessage =
   // this machine's own directory-cache refresh.
   | { type: typeof SSE_EVENT.machinesChanged; data: Record<string, never> }
   // Identity-directory poke (ADR-0062) — empty data, a pure refetch signal for
-  // GET /api/project-identity. Broadcast whenever the directory's rows change:
-  // a local probe recording something new, or a hub pull adopting the union.
+  // GET /api/project-identity. Broadcast whenever the directory's rows change,
+  // a local probe recording something new or a hub pull adopting the union, and
+  // when usage names a project directory not seen before (ADR-0178).
   | { type: typeof SSE_EVENT.identityChanged; data: Record<string, never> }
   // Organization-roster poke (#287, ADR-0105) — empty data, a pure refetch
   // signal for GET /api/organizations. Broadcast when a settings edit starts
@@ -82,6 +83,10 @@ export type CreateLiveHubOptions = {
   // `pricing` from the boot literal in boot.ts is a compile error rather than
   // a silent em dash in Settings' App info row.
   initialStatus: EmittedStatusSnapshot;
+  // Runs before each usage:new goes out, whoever emits it. bootSidecar() pokes
+  // identity:changed from it when the usage brings a new directory (ADR-0178),
+  // so a client refolds with the figures it refetches.
+  beforeUsage?: () => void;
   // SSE heartbeat cadence — a comment line keeps proxies / WebView2 from
   // dropping an idle connection. Default 15s.
   heartbeatMs?: number;
@@ -157,7 +162,10 @@ export function createLiveHub(opts: CreateLiveHubOptions): LiveHub {
 
   return {
     subscribe,
-    emitUsage: (event) => broadcast({ type: SSE_EVENT.usageNew, data: event }),
+    emitUsage: (event) => {
+      opts.beforeUsage?.();
+      broadcast({ type: SSE_EVENT.usageNew, data: event });
+    },
     emitUsageSample: (event) => {
       usageCurrent.set(event.organizationUuid, event);
       broadcast({ type: SSE_EVENT.usageSample, data: event });

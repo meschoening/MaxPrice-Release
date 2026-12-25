@@ -27,7 +27,11 @@ In a narrow window they read **Today**, **Week**, **30d**, **90d** and **All**. 
 | **Cost**        | Its cost                                |
 | **Last active** | The day of its last request             |
 
-[Every figure answers the Date range](../concepts/projects.md#projects-and-the-date-range), the trend too. The trend's title says its step: **by hour** on Today, **by day** on This week and 30 days, **by week** on 90 days and **by month** on All time. Each trend is drawn to its own scale, so it shows when a project was busy, not how it compares with the others.
+[Every figure answers the Date range](../concepts/projects.md#projects-and-the-date-range), the trend too. Each trend is drawn to its own scale, so it shows when a project was busy, not how it compares with the others.
+
+The trend's title is the two ends of its line. On **Today** that is midnight and **Now**. On the other ranges it is the first day the line covers and **Today**, as **Sep 25** and **Today**. On **All time** the first day is the earliest first activity among the projects, so a filter can move it, but the search box doesn't. One in an earlier year reads as its month and year, as **Jun 2026**.
+
+The line has one point an hour on Today, one a day on This week and 30 days, and one a week on 90 days and All time. A week is seven days counted back from today, so only the oldest can be short. Hover over the title to see the step.
 
 The list starts with the most expensive project. Click **Project**, **Cost** or **Last active** to sort by it, and again to reverse.
 

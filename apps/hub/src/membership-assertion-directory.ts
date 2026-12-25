@@ -75,8 +75,8 @@ function directoryText(assertions: Assertions): string {
 
 // A v6 Organization assertion directory as parsed, converted to the
 // Membership assertion directory's bytes (ADR-0139 §7): every claim carries
-// over unchanged, with no Account, and takes its Account by ADR-0137 §3 at
-// query time. Null when `raw` is no v1 file. Pure, so the boot (below) and
+// over unchanged, with no Account, which leaves its usage's Account not known
+// (ADR-0137 §3). Null when `raw` is no v1 file. Pure, so the boot (below) and
 // `restore` of a v6 backup (restore.ts) convert one way; `skipped` counts the
 // entries the conversion could not read and dropped.
 export function migrateOrganizationAssertionDirectoryFile(

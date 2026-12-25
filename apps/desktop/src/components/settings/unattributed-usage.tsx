@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { homeOrganizationOf, organizationLabel, sessionProjectName } from "@maxprice/shared";
+import { useProjectAxis } from "@/state/use-project-axis";
 import { useSettings } from "@/state/use-settings";
 import { useOrganizationLabels } from "@/state/use-organizations";
 import {
@@ -82,6 +83,7 @@ export function UnattributedUsage({
   const shown = options !== undefined && unattributedShown(loadedRows, query.error !== null);
   const navigate = useNavigate();
 
+  const identity = useProjectAxis().index;
   const [selection, setSelection] = useState<ReadonlySet<string>>(NONE);
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<ReadonlySet<string>>(NONE);
@@ -99,8 +101,13 @@ export function UnattributedUsage({
   if (live !== selection) setSelection(live);
 
   const groups = useMemo(
-    () => groupOwnerless(rows, { search, projectName: sessionProjectName, labels }),
-    [rows, search, labels],
+    () =>
+      groupOwnerless(rows, {
+        search,
+        projectName: (row) => sessionProjectName(row, identity),
+        labels,
+      }),
+    [rows, search, identity, labels],
   );
   const selectedRows = useMemo(() => rows.filter((s) => live.has(s.sessionId)), [rows, live]);
   const clearSelection = useCallback(() => setSelection(NONE), []);

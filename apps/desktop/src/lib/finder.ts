@@ -1,5 +1,7 @@
 import {
   deriveProjectName,
+  type IdentityIndex,
+  parentProjectPath,
   sessionProjectName,
   type ProjectGroup,
   type ProjectRow,
@@ -154,8 +156,9 @@ export interface FinderInput {
   query: string;
   sessions: readonly SessionRow[];
   // The folded project groups (`foldProjectRows` through the project axis's
-  // index), which also name each session's project.
+  // index), and that index, which names each session's project.
   projects: readonly ProjectGroup[];
+  identity: IdentityIndex;
   // The Account menu's tracked Accounts; null while the Account filter is
   // hidden, where there is no Account filter to set.
   accounts: readonly MenuAccount[] | null;
@@ -199,8 +202,9 @@ export function finderResults(input: FinderInput): FinderGroup[] {
   const listUnknown = input.multi && q === UNKNOWN_QUERY;
   const sessions: FinderHit[] = input.sessions
     .map((row) => {
-      const own = sessionProjectName(row);
-      const project = names.get(row.projectPath) ?? own;
+      const project = names.get(row.projectPath) ?? sessionProjectName(row, input.identity);
+      // Its own checkout's folder, or its T3 Code worktree's, finds it too.
+      const own = deriveProjectName(parentProjectPath(row.path));
       const unknown = input.multi && isUnknown(row);
       const matches = listUnknown
         ? unknown

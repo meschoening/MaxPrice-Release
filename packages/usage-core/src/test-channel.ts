@@ -123,7 +123,7 @@ export const script = (version: string, exit = 0): string =>
 // The manifest
 // ---------------------------------------------------------------------------
 
-/** A Tauri updater manifest with one platform entry, as `MP-Updates` serves it. */
+/** A Tauri updater manifest with one platform entry, as the update channel serves it. */
 export function manifest(version: string, platform: string, url: string, signature: string) {
   return {
     version,

@@ -24,7 +24,7 @@ import { machineDirectorySchema, type MachineDirectoryEntry } from "@maxprice/sh
 // served, and the next refresh rewrites the file without them. A v6 file's
 // peers are presumed, offline, as though they had published nothing (under
 // this machine's Home Organization, with no Account: its peers are still
-// peers, as its `mergedInto` chains say, ADR-0137 §4's 2026-11-09 note)
+// peers, as its `mergedInto` chains say, ADR-0137 §4)
 // until that refresh. No migration, as the cache is disposable.
 
 export type MachineDirectoryCache = {

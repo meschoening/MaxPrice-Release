@@ -87,8 +87,7 @@
 //                it and step 5 minisigns the tarball, so notarizing that
 //                binary later (ADR-0144 §4) changes no byte step 5 covers.
 //   3. version   `<binary> --version` exits 0 and prints the tag minus its v,
-//                exactly. Each binary prints its bare version (ADR-0123 §4's
-//                amendment, ADR-0129 §2), and each one's `update`, as ADR-0123
+//                exactly. Each binary prints its bare version (ADR-0123 §4, ADR-0129 §2), and each one's `update`, as ADR-0123
 //                §4 and ADR-0129 §4 specify it, runs this same check on the
 //                binary it extracts (check 5), so a binary that failed it here
 //                would fail every install's update.
@@ -96,8 +95,7 @@
 //                then the archive is read back. The update's reader
 //                (packages/usage-core/src/self-update.ts) takes one regular
 //                file named exactly for its product, `maxprice` or
-//                `maxprice-hub`, and refuses anything else (ADR-0123 §2's
-//                amendment, ADR-0129 §1). `-C <dir> <binary>` writes that
+//                `maxprice-hub`, and refuses anything else (ADR-0123 §2, ADR-0129 §1). `-C <dir> <binary>` writes that
 //                name, where `.` would write `./<binary>`. `--format=gnu`
 //                because `--format=posix` writes a pax header ahead of the
 //                file, an entry of its own; it is GNU tar's default today, and

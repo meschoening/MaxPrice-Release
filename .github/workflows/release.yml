@@ -6,7 +6,7 @@ name: release
 #
 # Flow:
 #   1. preflight        — gates the release by asserting the tag matches every
-#                         product's declared versions, and that the updater
+#                         product's declared versions, and that the signing
 #                         secrets exist. A red gate blocks every job below —
 #                         nothing builds or releases on a mismatched tag.
 #   2. create-release   — opens a DRAFT GitHub Release for the tag.
@@ -34,29 +34,38 @@ name: release
 #                         Desktop client's and the hub tray app's (ADR-0148
 #                         §6), and the darwin tarballs' `maxprice` and
 #                         `maxprice-hub` (ADR-0144 §4, ADR-0147 §5).
-#   7. compose-updater  — moves the updater freight OFF this release and onto the
-#                         MP-Updates repo, as a PRERELEASE.
+#   7. compose-updater  — uploads the macOS updater bundles to the update
+#                         channel's release and composes the four manifests,
+#                         which it keeps for verify-updater.
+#  7b. strip-updater-freight — takes the .sig files and the macOS updater
+#                         bundles off the draft.
 #   8. publish          — un-drafts the release.
-#   9. verify-updater   — proves every manifest URL resolves, then flips the
-#                         MP-Updates prerelease to switch the channel over.
+#   9. verify-updater   — proves every manifest URL resolves, then replaces the
+#                         manifests on the update channel's release, which is
+#                         what offers this version to installed copies.
 #
-# THE UPDATE CHANNEL LIVES IN A SEPARATE REPO (ADR-0071).
+# THE UPDATE CHANNEL IS ONE PERMANENT RELEASE HERE, `update-channel` (ADR-0179).
 #
-# This release's asset list is nine: five installers, the hub tray app's
+# A version's own asset list is nine: five installers, the hub tray app's
 # macOS DMG among them (ADR-0148 §6), and the four Headless tarballs, each
-# Headless product's two, Linux x64 and darwin-arm64, and stays that. The
-# updater freight — both Tauri apps' macOS .app.tar.gz and the four manifests —
-# goes to MP-Updates instead, so what a human sees when they open the releases
-# page is only the things a human downloads. Detached .sig files are published nowhere
-# at all: a signature travels INSIDE the manifest, which is the only place an
-# updater reads one from.
+# Headless product's two, Linux x64 and darwin-arm64, and stays that. What only
+# the updater reads, both Tauri apps' macOS .app.tar.gz and the four manifests,
+# goes to `update-channel` instead, so what a human sees when they open a
+# version is only the things a human downloads. Detached .sig files are
+# published nowhere at all: a signature travels INSIDE the manifest, which is
+# the only place an updater reads one from.
+#
+# `update-channel` is a published PRERELEASE and is never anything else, so
+# GitHub never serves it as releases/latest. Its tag starts with no `v`, so
+# pushing it starts neither this workflow nor guide.yml's deploy. It keeps the
+# macOS bundles of this version and the one before; older ones are deleted.
 #
 # A manifest is just URLs, so nothing is copied that does not have to be:
-# Windows entries point straight back at the .exe on THIS release, and each
+# Windows entries point straight at the .exe on the version's release, and each
 # headless product's entry at its tarball (ADR-0123 §3, ADR-0129 §3). Only
-# macOS needs a home in MP-Updates, because a .app.tar.gz is not an installer.
-# Each Tauri app has one there, the Desktop client's universal bundle and the
-# hub tray app's arm64 one (ADR-0148 §7).
+# macOS needs a file on `update-channel`, because a .app.tar.gz is not an
+# installer. Each Tauri app has one there, the Desktop client's universal
+# bundle and the hub tray app's arm64 one (ADR-0148 §7).
 #
 # ASSET NAMES SAY THE PLATFORM. Tauri names its bundles after the ARCHITECTURE
 # ("_universal.dmg", "_amd64.deb", "_x64-setup.exe"), which on a release page
@@ -77,8 +86,8 @@ name: release
 # it), and each product keeps its prefix (compose-updater stages a .sig by it:
 # the dot in "MaxPrice.Hub_" is the hub, "maxprice-hub_" the Headless Hub,
 # "maxprice_" the Headless client, and anything else the desktop app). Both
-# macOS .app.tar.gz bundles are untouched — neither appears on this release at
-# all.
+# macOS .app.tar.gz bundles are untouched — neither stays on a version's
+# release at all.
 # Neither are the four Headless tarballs, maxprice_<v>_linux-x64.tar.gz,
 # maxprice_<v>_darwin-arm64.tar.gz, maxprice-hub_<v>_linux-x64.tar.gz and
 # maxprice-hub_<v>_darwin-arm64.tar.gz,
@@ -97,15 +106,17 @@ name: release
 # recorded in ADR-0071: a fallback release serves no update, and the channel
 # resumes at the next CI release.
 #
-# The ORDER of the last three jobs is the safety property, not an accident.
-# compose-updater strips the draft BEFORE it is published, so the extra assets
-# are never publicly visible even briefly; it uploads to MP-Updates as a
-# PRERELEASE, which GitHub excludes from `releases/latest`, so the live channel
-# still points at the previous good release throughout. Only verify-updater —
-# after every URL has been fetched — flips that prerelease off, and that flip is
-# the single moment the channel switches. Every failure path leaves the old
-# channel serving the old release, which is the one outcome that is never worse
-# than doing nothing.
+# The ORDER of the last four jobs is the safety property, not an accident.
+# strip-updater-freight strips the draft BEFORE it is published, so the extra
+# assets are never publicly visible even briefly; compose-updater, before it,
+# uploads only the two new macOS bundles to `update-channel`, which no live
+# manifest names yet, so installed copies are still offered the previous version
+# throughout. Only verify-updater, after the version is public and every URL has
+# been fetched, replaces the live manifests, and that is the moment the channel
+# switches. Every failure before it leaves the previous version offered, which
+# is the one outcome that is never worse than doing nothing. A failure from
+# there on is finished by `gh run rerun --failed`: every step of
+# verify-updater can be run again.
 #
 # Four products ship from one tag and their platform sets DIFFER: the desktop
 # app (`build`, step 3) targets macOS / Windows / Linux, while the MaxPrice Hub
@@ -135,17 +146,12 @@ name: release
 #   - APPLE_API_KEY_ID               the key's 10-char Key ID
 #   - APPLE_API_ISSUER               the account's Issuer ID (a UUID)
 #
-# Updater secrets — REQUIRED, unlike every Apple secret above. `preflight`
-# asserts all three before a single job compiles, because each one fails late
-# and expensively otherwise: a missing signing key kills `tauri build` at the
-# END of a release compile, and a missing token kills compose-updater after
-# every artifact has already been built.
+# Updater signing secrets — REQUIRED, unlike every Apple secret above.
+# `preflight` asserts both before a single job compiles, because a missing one
+# fails late and expensively otherwise: it kills `tauri build` at the END of a
+# release compile.
 #   - TAURI_SIGNING_PRIVATE_KEY           the minisign private key's file contents
 #   - TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (must be non-empty)
-#   - UPDATES_REPO_TOKEN                  fine-grained PAT, contents:write on
-#                                         meschoening/MP-Updates. GITHUB_TOKEN
-#                                         cannot reach another repository, which
-#                                         is the whole reason this one exists.
 #
 # The signing key must be the half matching the `pubkey` committed in BOTH
 # tauri.conf.json files and in packages/shared's UPDATE_CHANNEL, which the
@@ -154,7 +160,8 @@ name: release
 # every installed copy — so compose-updater re-checks the key id out of each
 # signature against that committed pubkey rather than trusting it.
 #
-# `GITHUB_TOKEN` is provided automatically by GitHub Actions.
+# `GITHUB_TOKEN` is provided automatically by GitHub Actions. It reaches this
+# repository alone, which holds both the version's release and the channel's.
 
 on:
   push:
@@ -166,17 +173,17 @@ permissions:
   contents: write
 
 env:
-  # The repo serving the update channel (ADR-0071). This must stay in lockstep
-  # with the `plugins.updater.endpoints` URL committed in BOTH tauri.conf.json
-  # files and with packages/shared's UPDATE_CHANNEL.baseUrl — they are what an
-  # installed copy polls, and nothing here can correct a shipped binary that
-  # points somewhere else.
-  UPDATES_REPO: meschoening/MP-Updates
+  # The release of this repo that serves the update channel (ADR-0179). It must
+  # stay in lockstep with the `plugins.updater.endpoints` URL committed in BOTH
+  # tauri.conf.json files and with packages/shared's UPDATE_CHANNEL.baseUrl —
+  # they are what an installed copy polls, and nothing here can correct a
+  # shipped binary that points somewhere else.
+  UPDATE_CHANNEL_TAG: update-channel
   # Every manifest this release composes, one per channel, named as the
-  # composer's manifestNameOf names them. compose-updater uploads this list and
-  # verify-updater downloads, verifies and confirms it, naming no manifest of
-  # its own (ADR-0129 §3), so a channel joins all four steps here. Space-
-  # separated, and word-split on purpose wherever it is read.
+  # composer's manifestNameOf names them. verify-updater verifies, uploads and
+  # confirms this list, naming no manifest of its own (ADR-0129 §3), so a
+  # channel joins all those steps here. Space-separated, and word-split on
+  # purpose wherever it is read.
   UPDATE_MANIFESTS: "latest.json hub-latest.json headless-latest.json headless-hub-latest.json"
 
 jobs:
@@ -235,11 +242,10 @@ jobs:
           fi
 
       - name: Assert the updater secrets exist
-        # Every one of these fails LATE if it is missing, which is the only
-        # reason this step exists so early. Without the signing key `tauri build`
-        # runs the entire release compile and dies at the bundling step; without
-        # the token, compose-updater dies after every build leg has finished.
-        # Both cost 20+ minutes to discover something knowable in a second.
+        # Both fail LATE if missing, which is the only reason this step exists
+        # so early: without the signing key `tauri build` runs the entire
+        # release compile and dies at the bundling step, which costs 20+ minutes
+        # to discover something knowable in a second.
         #
         # The password must be NON-EMPTY: minisign accepts an empty passphrase
         # and Tauri will happily sign with it, so an accidentally-blank secret
@@ -248,12 +254,10 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          UPDATES_REPO_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
         run: |
           missing=""
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]          || missing="$missing TAURI_SIGNING_PRIVATE_KEY"
           [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] || missing="$missing TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
-          [ -n "$UPDATES_REPO_TOKEN" ]                 || missing="$missing UPDATES_REPO_TOKEN"
           if [ -n "$missing" ]; then
             echo "::error::Updater secrets absent ($missing ) — refusing to release. See this workflow's header for what each one is."
             exit 1
@@ -349,8 +353,8 @@ jobs:
             args: "--target universal-apple-darwin --bundles app,dmg --config src-tauri/tauri.updater.conf.json -- --locked"
             sidecar-targets: "darwin-universal"
             # The .app.tar.gz is deliberately NOT renamed: it is not an installer
-            # and never appears on this release — compose-updater rehomes it to
-            # MP-Updates under a name it picks itself.
+            # and never appears on this release — compose-updater uploads it to
+            # the update channel's release under a name it picks itself.
             rename-glob: "MaxPrice_*"
             rename-from: "_universal.dmg"
             rename-to: "_mac.dmg"
@@ -498,9 +502,9 @@ jobs:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
           releaseId: ${{ needs.create-release.outputs.release_id }}
-          # tauri-action would upload a latest.json to THIS release; the channel
-          # lives in MP-Updates and its manifests are composed later, from the
-          # signatures, by compose-updater. Leave this off.
+          # tauri-action would upload a latest.json to THIS release; the
+          # manifests go on the update channel's release, and are composed
+          # later, from the signatures, by compose-updater. Leave this off.
           includeUpdaterJson: false
           args: ${{ matrix.args }}
 
@@ -619,7 +623,8 @@ jobs:
           # See the desktop matrix for what `args` and the `rename-*` keys
           # mean. `app` is bundled beside `dmg` because the .app.tar.gz updater
           # bundle is derived from it; like the desktop's, it is not renamed:
-          # compose-updater rehomes it to MP-Updates under a name of its own.
+          # compose-updater uploads it to the update channel's release under
+          # a name of its own.
           - platform: macos-latest
             args: "--target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.updater.conf.json -- --locked"
             hub-targets: "darwin-arm64"
@@ -780,9 +785,10 @@ jobs:
   #
   #    Both tarballs stay on the release, beside build-headless-macos's two: they
   #    are what a human downloads to install, and what headless-latest.json and
-  #    headless-hub-latest.json point at. Their .sigs are read and stripped by
-  #    compose-updater like every other; that job's `*.sig | *.app.tar.gz`
-  #    strip leaves the tarballs themselves alone.
+  #    headless-hub-latest.json point at. Their .sigs are read by
+  #    compose-updater and stripped by strip-updater-freight like every other;
+  #    that job's `*.sig | *.app.tar.gz` strip leaves the tarballs themselves
+  #    alone.
   # --------------------------------------------------------------------------
   build-headless:
     needs: [preflight, create-release]
@@ -1172,20 +1178,20 @@ jobs:
           if [ -n "$failed" ] || [ -n "${NOTARIZE_RED:-}" ]; then exit 1; fi
 
   # --------------------------------------------------------------------------
-  # 7. Move the updater freight off this release and onto MP-Updates (ADR-0071).
+  # 7. Compose the update channel's files (ADR-0179).
   #
   #    Runs BEFORE publish, which is the whole point: the draft is not public,
-  #    so the .sig files and the .app.tar.gz are removed from it without ever
-  #    having been visible. Publishing first and tidying afterwards would leave
-  #    a window where the asset list is wrong, and would leave it wrong forever
-  #    if this job failed.
+  #    so the .sig files and the .app.tar.gz are read off it, and then removed
+  #    by strip-updater-freight (7b), without ever having been visible.
+  #    Publishing first and tidying afterwards would leave a window where the
+  #    asset list is wrong, and would leave it wrong forever if the strip
+  #    failed. This job deletes nothing, so a rerun re-reads intact inputs.
   #
-  #    What lands in MP-Updates is a PRERELEASE. GitHub excludes prereleases
-  #    from `releases/latest`, so `latest/download/<manifest>` — the URL every
-  #    installed app and headless product polls (the Headless Hub's check is
-  #    ADR-0129 §6's) — keeps serving the PREVIOUS
-  #    release throughout. Nothing here changes what any installed copy sees;
-  #    only verify-updater's flip does.
+  #    The two macOS bundles go up to `update-channel` here, beside the live
+  #    ones, under names with the version: no live manifest names them yet, so
+  #    nothing an installed copy sees changes. The manifests do not go up. They
+  #    are kept with this run, and verify-updater uploads those very bytes once
+  #    it has verified them.
   # --------------------------------------------------------------------------
   compose-updater:
     needs: [preflight, create-release, build, build-hub, build-headless, build-headless-macos]
@@ -1198,6 +1204,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      # The version installed copies were offered before this one, "" when none.
+      # Read here, before anything live changes, because verify-updater deletes
+      # by it and may be rerun after it has replaced the manifests.
+      previous: ${{ steps.channel.outputs.previous }}
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -1205,7 +1216,7 @@ jobs:
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          # Runs the composer only — no binary is compiled here, so this pin is
+          # Runs two scripts only — no binary is compiled here, so this pin is
           # hygiene rather than the load-bearing floor the four build jobs
           # carry.
           bun-version: "1.3.14"
@@ -1241,9 +1252,23 @@ jobs:
           bun scripts/compose-updater-manifest.ts stage --dir staged
           echo "macOS bundles:"; ls -1 staged/mac
 
-      - name: Rehome the macOS bundles to MP-Updates
+      - name: Open the update channel's release
+        id: channel
+        # Creates `update-channel` if this is the first release to need it.
+        # $UPDATE_MANIFESTS unquoted on purpose: one argument per manifest.
         env:
-          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bun scripts/channel-release.ts open --repo "$GITHUB_REPOSITORY" --tag "$UPDATE_CHANNEL_TAG"
+          previous="$(bun scripts/channel-release.ts previous \
+            --repo "$GITHUB_REPOSITORY" --tag "$UPDATE_CHANNEL_TAG" $UPDATE_MANIFESTS)"
+          echo "installed copies are offered ${previous:-nothing yet}"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the macOS bundles to the update channel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -1261,21 +1286,16 @@ jobs:
             exit 1
           fi
           # Tauri names these with no version in them at all. Give each one
-          # here — they are about to sit in a repo whose entire content is a
-          # pair of these per release.
+          # here: the channel's release holds the previous version's beside
+          # them, and the cleanup after the switch goes by that version.
           darwin_asset="MaxPrice_${version}_universal.app.tar.gz"
           hub_darwin_asset="MaxPrice.Hub_${version}_aarch64.app.tar.gz"
           mv "${desktop[0]}" "staged/mac/$darwin_asset"
           mv "${hub[0]}" "staged/mac/$hub_darwin_asset"
           echo "DARWIN_ASSET=$darwin_asset" >> "$GITHUB_ENV"
           echo "HUB_DARWIN_ASSET=$hub_darwin_asset" >> "$GITHUB_ENV"
-          if ! gh release view "$TAG" --repo "$UPDATES_REPO" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$UPDATES_REPO" --prerelease \
-              --title "MaxPrice $TAG" \
-              --notes "Update-channel metadata for MaxPrice $TAG. Installers are at https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
-          fi
-          gh release upload "$TAG" "staged/mac/$darwin_asset" "staged/mac/$hub_darwin_asset" \
-            --repo "$UPDATES_REPO" --clobber
+          bun scripts/channel-release.ts upload --repo "$GITHUB_REPOSITORY" --tag "$UPDATE_CHANNEL_TAG" \
+            "staged/mac/$darwin_asset" "staged/mac/$hub_darwin_asset"
 
       - name: Compose a manifest per channel
         # One compose per entry of UPDATE_MANIFESTS. The two headless ones read
@@ -1287,69 +1307,137 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
+          mkdir -p manifests
           bun scripts/compose-updater-manifest.ts compose \
             --channel desktop --version "$version" --tag "$TAG" \
             --dir staged/desktop \
-            --installers-repo "$GITHUB_REPOSITORY" \
-            --updates-repo "$UPDATES_REPO" \
+            --repo "$GITHUB_REPOSITORY" --channel-tag "$UPDATE_CHANNEL_TAG" \
             --darwin-asset "$DARWIN_ASSET" \
-            --out latest.json
+            --out manifests/latest.json
           bun scripts/compose-updater-manifest.ts compose \
             --channel hub --version "$version" --tag "$TAG" \
             --dir staged/hub \
-            --installers-repo "$GITHUB_REPOSITORY" \
-            --updates-repo "$UPDATES_REPO" \
+            --repo "$GITHUB_REPOSITORY" --channel-tag "$UPDATE_CHANNEL_TAG" \
             --darwin-asset "$HUB_DARWIN_ASSET" \
-            --out hub-latest.json
+            --out manifests/hub-latest.json
           bun scripts/compose-updater-manifest.ts compose \
             --channel headless --version "$version" --tag "$TAG" \
             --dir staged/headless \
-            --installers-repo "$GITHUB_REPOSITORY" \
-            --updates-repo "$UPDATES_REPO" \
-            --out headless-latest.json
+            --repo "$GITHUB_REPOSITORY" --channel-tag "$UPDATE_CHANNEL_TAG" \
+            --out manifests/headless-latest.json
           bun scripts/compose-updater-manifest.ts compose \
             --channel headless-hub --version "$version" --tag "$TAG" \
             --dir staged/headless-hub \
-            --installers-repo "$GITHUB_REPOSITORY" \
-            --updates-repo "$UPDATES_REPO" \
-            --out headless-hub-latest.json
+            --repo "$GITHUB_REPOSITORY" --channel-tag "$UPDATE_CHANNEL_TAG" \
+            --out manifests/headless-hub-latest.json
 
-      - name: Upload the manifests to MP-Updates
-        env:
-          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        # $UPDATE_MANIFESTS unquoted on purpose: one argument per manifest.
-        run: gh release upload "$TAG" $UPDATE_MANIFESTS --repo "$UPDATES_REPO" --clobber
+      - name: Keep the manifests for verify-updater
+        # A run artifact, which a rerun of the failed jobs still finds, and not
+        # an upload to the channel: the live manifests change only once these
+        # are verified. `overwrite` is for a rerun of this job.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: update-manifests
+          path: manifests/
+          if-no-files-found: error
+          overwrite: true
 
+  # --------------------------------------------------------------------------
+  # 7b. Strip the updater freight off the draft release (ADR-0179, #917).
+  #
+  #     A job of its own, after compose-updater, so a strip that fails partway
+  #     can be retried alone: `gh run rerun --failed` reruns this job, then
+  #     publish and verify-updater, and never compose-updater, whose first step
+  #     reads the very .sig files this job deletes (v0.11.1's strip lost one
+  #     delete to an HTTP 502, and its rerun could not compose). Still before
+  #     publish, which requires it green: the freight comes off while the
+  #     release is a draft, and is never visible on the public one.
+  #
+  #     Detached .sig files are published nowhere at all: the signature travels
+  #     inside the manifest, which is the only place an updater reads one from.
+  #     The four Headless tarballs, maxprice_<v>_linux-x64.tar.gz,
+  #     maxprice_<v>_darwin-arm64.tar.gz, maxprice-hub_<v>_linux-x64.tar.gz and
+  #     maxprice-hub_<v>_darwin-arm64.tar.gz, match neither pattern and stay:
+  #     each is an installer on this release, and what headless-latest.json or
+  #     headless-hub-latest.json points at. Only their .sigs go.
+  #
+  #     Idempotent: on a draft already stripped it deletes nothing and
+  #     succeeds. Every call to GitHub is retried with a growing backoff, and a
+  #     delete counts as done once the asset is off the draft's list, so an
+  #     asset already gone (a 404, or an earlier try whose answer was lost) is
+  #     not a failure. A failure that outlasts the tries fails the job.
+  # --------------------------------------------------------------------------
+  strip-updater-freight:
+    needs: [compose-updater]
+    if: >-
+      !cancelled()
+      && needs.compose-updater.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Strip the updater freight from the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # Last, deliberately — every step above reads these assets. Detached
-          # .sig files are published nowhere at all: the signature travels
-          # inside the manifest, which is the only place an updater reads one
-          # from. The four Headless tarballs, maxprice_<v>_linux-x64.tar.gz,
-          # maxprice_<v>_darwin-arm64.tar.gz, maxprice-hub_<v>_linux-x64.tar.gz
-          # and maxprice-hub_<v>_darwin-arm64.tar.gz, match neither pattern and stay: each is an installer on this
-          # release, and what headless-latest.json or headless-hub-latest.json
-          # points at. Only their .sigs go.
+          tries=5
+          # The draft's asset names, one a line: one try.
+          asset_names() {
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+          }
+          # The same, retried like every delete. A failed try prints nothing,
+          # so the names are printed once, from the try that succeeded.
+          list_assets() {
+            local try names
+            for try in $(seq "$tries"); do
+              if names="$(asset_names)"; then
+                if [ -n "$names" ]; then printf '%s\n' "$names"; fi
+                return 0
+              fi
+              if [ "$try" -lt "$tries" ]; then sleep $((try * 10)); fi
+            done
+            echo "::error::Could not list the draft's assets after $tries tries." >&2
+            return 1
+          }
+          # Deletes one asset. Done once it is off the draft's list, however
+          # that came about: this try's delete, an earlier one whose answer was
+          # lost, or an earlier run's.
+          remove() {
+            local name="$1" try names
+            for try in $(seq "$tries"); do
+              if gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes; then
+                return 0
+              fi
+              if names="$(asset_names)" && ! grep -Fxq -- "$name" <<<"$names"; then
+                echo "$name is already off the draft"
+                return 0
+              fi
+              if [ "$try" -lt "$tries" ]; then
+                echo "::warning::Deleting $name failed (try $try of $tries); retrying."
+                sleep $((try * 10))
+              fi
+            done
+            echo "::error::Could not delete $name from the draft after $tries tries. Rerun the failed jobs: only this job, publish and verify-updater run again." >&2
+            return 1
+          }
+          assets="$(list_assets)"
           # `while read` rather than `for name in $(...)`: GitHub rewrites a
           # space in an uploaded filename to a dot, so no published asset name
-          # can contain one today — but a word-splitting loop that deletes
-          # release assets is not the place to depend on that.
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
-            | while IFS= read -r name; do
-                case "$name" in
-                  *.sig | *.app.tar.gz)
-                    echo "removing $name"
-                    gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes
-                    ;;
-                esac
-              done
+          # can contain one today, but a word-splitting loop that deletes
+          # release assets is not the place to depend on that. The names come
+          # in on fd 3, so nothing in the loop can read them off stdin.
+          while IFS= read -r name <&3; do
+            case "$name" in
+              *.sig | *.app.tar.gz)
+                echo "removing $name"
+                remove "$name"
+                ;;
+            esac
+          done 3<<<"$assets"
           echo "remaining on the draft:"
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+          list_assets
 
   # --------------------------------------------------------------------------
   # 8. Publish — un-draft the release once all four build jobs are green.
@@ -1364,6 +1452,7 @@ jobs:
         build-headless-macos,
         notarize-macos,
         compose-updater,
+        strip-updater-freight,
       ]
     # All-or-nothing publish: ALL FOUR build jobs, and so all four products'
     # builds, the Headless client's two included, must be green, or the
@@ -1373,9 +1462,10 @@ jobs:
     # `!cancelled()` (not `always()`) keeps a manually-cancelled run from
     # publishing.
     #
-    # compose-updater IS referenced, and must be: it is what strips the updater
-    # freight off the draft, so publishing without it would put the very assets
-    # this design exists to hide onto the public release page.
+    # compose-updater and strip-updater-freight ARE referenced, and must be:
+    # the first composes what verify-updater offers, and the second strips the
+    # updater freight off the draft, so publishing without the strip would put
+    # the very assets this design exists to hide onto the public release page.
     if: >-
       !cancelled()
       && needs.build.result == 'success'
@@ -1383,6 +1473,7 @@ jobs:
       && needs.build-headless.result == 'success'
       && needs.build-headless-macos.result == 'success'
       && needs.compose-updater.result == 'success'
+      && needs.strip-updater-freight.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1428,25 +1519,30 @@ jobs:
   # --------------------------------------------------------------------------
   # 9. Verify the update channel, then switch it over.
   #
-  #    This is the gate the two-repo split makes necessary. A manifest and the
-  #    artifacts it names are now published by different steps, to different
-  #    repos, and a manifest advertising a 404 is worse than no manifest at all
-  #    — every client would retry the same dead download on every launch, and
-  #    nothing about the release page would look wrong.
+  #    A manifest and the files it names are uploaded by different jobs, to two
+  #    releases, and a manifest advertising a 404 is worse than no manifest at
+  #    all — every client would retry the same dead download on every launch,
+  #    and nothing about the release page would look wrong.
   #
   #    So: fetch every URL in every manifest of UPDATE_MANIFESTS for real, and
-  #    only then flip the MP-Updates prerelease off. That flip is the single
-  #    moment the channel switches, for all four manifests at once, and it is
-  #    the last thing that happens in the whole pipeline. Every failure path
-  #    above it leaves the previous release serving, which is the one outcome
-  #    that is never worse than doing nothing. No step here names a manifest of
-  #    its own: each reads the one list (ADR-0129 §3).
+  #    only then replace the live manifests with them. That is the moment the
+  #    channel switches. Every failure path above it leaves the previous
+  #    version offered, which is the one outcome that is never worse than doing
+  #    nothing. No step here names a manifest of its own: each reads the one
+  #    list (ADR-0129 §3).
+  #
+  #    A file being replaced is missing for a few seconds, and the four are
+  #    replaced one after another. A check that lands there fails, and the next
+  #    one succeeds.
   #
   #    It has to run AFTER publish for a mechanical reason, not just a tidy one:
   #    a draft release's assets 404 on their public download URLs, so the
-  #    Windows and headless entries — which point back at the installers and
-  #    the tarballs on that release — are unverifiable until the release is
-  #    public.
+  #    Windows and headless entries — which point at the installers and the
+  #    tarballs on that release — are unverifiable until the release is public.
+  #
+  #    EVERY STEP CAN BE RUN AGAIN, so `gh run rerun --failed` finishes a run
+  #    that stopped at any of them. Nothing here touches the version's own
+  #    release, which is public by now.
   # --------------------------------------------------------------------------
   verify-updater:
     needs: [compose-updater, publish]
@@ -1456,7 +1552,7 @@ jobs:
       && needs.publish.result == 'success'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -1466,22 +1562,13 @@ jobs:
         with:
           bun-version: "1.3.14"
 
-      - name: Download the composed manifests
-        env:
-          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        # Downloaded rather than recomposed: verifying the bytes that are
-        # actually attached is the point. A manifest that composed cleanly and
-        # then failed to upload would otherwise verify green. Each is fetched by
-        # its own name, so a missing one fails here, where a single
-        # '*latest.json' pattern would succeed on whichever ones are there.
-        run: |
-          set -euo pipefail
-          mkdir -p manifests
-          for manifest in $UPDATE_MANIFESTS; do
-            gh release download "$TAG" --repo "$UPDATES_REPO" --pattern "$manifest" --dir manifests
-          done
-          ls -1 manifests
+      - name: Fetch the composed manifests
+        # The bytes compose-updater wrote: the ones verified here are the ones
+        # uploaded below.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: update-manifests
+          path: manifests
 
       - name: Verify every manifest URL resolves
         run: |
@@ -1490,38 +1577,50 @@ jobs:
           for manifest in $UPDATE_MANIFESTS; do files+=("manifests/$manifest"); done
           bun scripts/compose-updater-manifest.ts verify "${files[@]}"
 
-      - name: Switch the channel over
+      - name: Replace the manifests on the update channel
         env:
-          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: gh release edit "$TAG" --repo "$UPDATES_REPO" --prerelease=false --latest
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          files=()
+          for manifest in $UPDATE_MANIFESTS; do files+=("manifests/$manifest"); done
+          bun scripts/channel-release.ts upload --repo "$GITHUB_REPOSITORY" --tag "$UPDATE_CHANNEL_TAG" "${files[@]}"
 
       - name: Confirm the live endpoint serves this version
         env:
           TAG: ${{ github.ref_name }}
         # The end-to-end proof, and the only step that exercises the URL the
-        # apps and the headless products actually poll (ADR-0123 §8, ADR-0129 §6):
-        # `releases/latest/download/…` is a GitHub redirect resolved at request
-        # time, so nothing before the flip can test it. The retry is for that
-        # redirect catching up, which is not instant.
+        # apps and the headless products actually poll (ADR-0123 §8, ADR-0129
+        # §6). The retry is for GitHub's download address catching up with the
+        # new files, which is not always instant.
         run: |
           set -uo pipefail
           version="${TAG#v}"
           fail=0
           for manifest in $UPDATE_MANIFESTS; do
-            url="https://github.com/$UPDATES_REPO/releases/latest/download/$manifest"
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$UPDATE_CHANNEL_TAG/$manifest"
             got=""
-            for attempt in 1 2 3 4 5 6; do
+            for attempt in $(seq 12); do
               got="$(curl -fsSL "$url" 2>/dev/null | jq -r '.version' 2>/dev/null || true)"
               [ "$got" = "$version" ] && break
-              echo "attempt $attempt: $manifest serves '${got:-<nothing>}', want $version — retrying in 5s"
-              sleep 5
+              echo "attempt $attempt: $manifest serves '${got:-<nothing>}', want $version — retrying in 10s"
+              sleep 10
             done
             if [ "$got" = "$version" ]; then
               echo "✓ $url serves $version"
             else
-              echo "::error::$url serves '${got:-<nothing>}', expected $version. The release is published and its installers are fine, but the update channel did not switch over — check the MP-Updates release is published, not a prerelease, and is marked latest."
+              echo "::error::$url serves '${got:-<nothing>}', expected $version. The release is published and its installers are fine, but installed copies are not all offered this version. Rerun the failed jobs: this job uploads the manifests again."
               fail=1
             fi
           done
           exit "$fail"
+
+      - name: Delete the bundles older than the previous version's
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          PREVIOUS: ${{ needs.compose-updater.outputs.previous }}
+        run: |
+          set -euo pipefail
+          bun scripts/channel-release.ts prune --repo "$GITHUB_REPOSITORY" --tag "$UPDATE_CHANNEL_TAG" \
+            --version "${TAG#v}" --previous "$PREVIOUS"

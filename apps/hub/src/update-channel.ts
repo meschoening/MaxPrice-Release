@@ -2,15 +2,14 @@ import { UPDATE_CHANNEL } from "@maxprice/shared";
 import { channelEntry, type SelfUpdateProduct } from "@maxprice/usage-core/self-update";
 
 // The Headless Hub's view of the update channel (ADR-0129 §3, §4, §7):
-// `headless-hub-latest.json` on the `MP-Updates` release, signed by the key
-// UPDATE_CHANNEL carries, holding a linux-x86_64 and a darwin-aarch64 entry
+// `headless-hub-latest.json` on the `update-channel` release (ADR-0179), signed
+// by the key UPDATE_CHANNEL carries, holding a linux-x86_64 and a darwin-aarch64 entry
 // (ADR-0147 §6), each pointing at a tarball that holds `maxprice-hub`.
 // `update` installs from this host's entry, and a Headless `serve` checks it
 // at boot and every 6 h. The Headless client's is apps/cli/src/update-channel.ts;
 // `hub-latest.json` stays the Windows tray app's, read by Tauri's updater.
 //
-// The one seam is build-time, the Headless client's (ADR-0123 §9, amended by
-// #472). A test build's channel, and only a test build's: `bun build --define`
+// The one seam is build-time, the Headless client's (ADR-0123 §9). A test build's channel, and only a test build's: `bun build --define`
 // (or `bun --define` from source, as test-serve.ts's spawns do) replaces this
 // identifier with {manifestUrl, pubkey} JSON. The production compile
 // (scripts/build-binaries.ts's compileArgs) defines it as `undefined`, so the

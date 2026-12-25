@@ -18,6 +18,7 @@ import {
 import { queryClient } from "@/lib/query";
 import { getSidecarUrl, resetSidecarUrl, SidecarStartupError, urlFailureKind } from "@/lib/sidecar";
 import { useLiveStatus } from "@/state/use-live-status";
+import { beginRoundHold, resetRoundHold, settleRoundHold } from "@/state/round-hold";
 import { usageCurrentQueryKey } from "@/state/use-usage-current";
 import { machinesQueryKey } from "@/state/use-machines";
 import { accountsQueryKey, organizationsQueryKey } from "@/state/use-organizations";
@@ -204,6 +205,9 @@ function pokeOrganizationAssertions(client: QueryClient): void {
 function startRound(client: QueryClient): void {
   roundInFlight = true;
   const gen = roundGeneration;
+  // Held surfaces keep what they show until every refetch below settles, then
+  // change together (ADR-0176).
+  beginRoundHold();
   pokeRoster(client);
   pokeOrganizationAssertions(client);
   const invalidations: Array<Promise<unknown>> = [invalidateDataFamilies(client)];
@@ -218,6 +222,7 @@ function startRound(client: QueryClient): void {
   void Promise.allSettled(invalidations).then(() => {
     if (gen !== roundGeneration) return; // orphaned by teardown — state was reset
     roundInFlight = false;
+    settleRoundHold();
     if (roundPending) {
       roundPending = false;
       startRound(client);
@@ -302,6 +307,7 @@ function cancelUsageInvalidation(): void {
   // the next `main:shown` — which a window already on screen will never send.
   invalidationPaused = false;
   roundGeneration++;
+  resetRoundHold();
 }
 
 // `usage:new` — a JSONL write landed. Mark the event (Connections' "Updated")

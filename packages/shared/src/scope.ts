@@ -83,8 +83,8 @@ export function scopeStateOf(
 
 // A resolved Scope as the store takes it: the `organizations` and `accounts`
 // axes of a store query (`StoreQuery`), each sorted, `[]` meaning any, and
-// `unknownAccount`, whether rows whose Account resolves to none (ADR-0137 §3's
-// note: an Account not known) are in the Scope. Their intersection is the
+// `unknownAccount`, whether rows whose Account resolves to none (ADR-0137 §3:
+// an Account not known) are in the Scope. Their intersection is the
 // Scope's Memberships, the Unknown one of each Organization among them while
 // `unknownAccount` holds. It always holds while the Account axis is any.
 //
@@ -175,18 +175,19 @@ export function parseMembershipToken(token: string): MembershipKey | null {
 //   while the tracked set is null. `home` and an untracked uuid resolve as
 //   above.
 // - **The Account axis** resolves `all` to any. Ingest already gates every row
-//   with Account evidence on the tracked Account set, and the store's scoping
+//   of this machine's with Account evidence on the tracked Account set (a
+//   peer's was gated there, ADR-0136 §3), and the store's scoping
 //   omits every evidence-less row whose query-time Account is excluded
 //   (ADR-0137 §3), so "every tracked Account" and "any" differ only by the rows
 //   with no Account at all, which a Scope that does not narrow by Account
-//   counts (ADR-0137 §3's note). For the same reason Home's part widens to any
+//   counts (ADR-0137 §3). For the same reason Home's part widens to any
 //   when, with the Accounts named beside it, it covers the whole tracked
 //   Account set: on a single-Account install the Home membership is the Home
 //   organization, rows with no Account included, so no number moves (ADR-0136
 //   §2). `home` while the Home membership's Account is unknown is any too: an
 //   unknown Account narrows nothing.
-// - **Unknown** (`unknownAccount`). _Amended 2026-11-09 (#635, the
-//   decision recorded in ADR-0136 §6's note):_ "All usage should still show
+// - **Unknown** (`unknownAccount`). The decision in ADR-0136
+//   §6: "All usage should still show
 //   but if unsure what account it came from it should say it's unknown". An
 //   Account axis holding Home's part (neither axis named, or the `home` token)
 //   holds the Home membership's Account and the rows with no Account, so the
@@ -329,7 +330,7 @@ export function scopeHasMembership(
 }
 
 // A Membership as the wire names it (ADR-0136 §2): its Organization uuid, and
-// its Account key, or null for an Account not known (ADR-0137 §3's note: a row
+// its Account key, or null for an Account not known (ADR-0137 §3: a row
 // whose Account resolves to none).
 export type MembershipKey = { organizationUuid: string; accountUuid: string | null };
 

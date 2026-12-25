@@ -129,11 +129,12 @@ function FinderBody({ onClose }: { onClose: () => void }): React.ReactElement {
         query,
         sessions: sessionsQ.data?.sessions ?? [],
         projects: groups,
+        identity: projectIndex,
         accounts: menu ? rankAccounts(menu.accounts, "used") : null,
         settings: settingsList,
         multi,
       }),
-    [query, sessionsQ.data, groups, menu, settingsList, multi],
+    [query, sessionsQ.data, groups, projectIndex, menu, settingsList, multi],
   );
   const hits = useMemo(() => flatHits(results), [results]);
 

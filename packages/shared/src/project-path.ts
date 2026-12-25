@@ -101,6 +101,20 @@ export function parentProjectPath(path: string): string {
   return m && m.index > 0 ? path.slice(0, m.index) : path;
 }
 
+// A T3 Code worktree is a directory at exactly
+// `<anything>/.t3/worktrees/<repo folder>/<name>` (ADR-0178). Unlike a
+// `.claude/worktrees` one its path never contains its repository's, so this
+// names only the repo folder, and `project-identity-index.ts` finds the Project.
+// It reads the real path: in a slug, `<repo folder>` and `<name>` run together.
+const T3_WORKTREE_PATH = /^(.*[/\\]\.t3[/\\]worktrees[/\\]([^/\\]+))[/\\][^/\\]+$/;
+
+// The repo folder of a T3 Code worktree, its name and its own path; null for
+// any other directory.
+export function t3WorktreeFolder(path: string): { name: string; path: string } | null {
+  const m = T3_WORKTREE_PATH.exec(path);
+  return m === null ? null : { name: m[2] as string, path: m[1] as string };
+}
+
 // A friendly display path: the real absolute path with a home directory
 // collapsed to "~" (macOS `/Users/<name>`, Linux `/home/<name>`, Windows
 // `<drive>:\Users\<name>`).
@@ -128,11 +142,21 @@ export function deriveProjectName(path: string): string {
   return segments.length > 0 ? (segments[segments.length - 1] as string) : path;
 }
 
-// The project a session belongs to, which for a worktree session is the
-// repository above it (ADR-0061). Derived from the session's own `path` — no
-// project list needed, so this can never disagree with a row that hasn't loaded.
-// The Desktop's ⌘K finder and Settings › Unattributed usage, and the Headless client's
-// `sessions` report, all name a session's project with it.
-export function sessionProjectName(row: { path: string }): string {
-  return deriveProjectName(parentProjectPath(row.path));
+// The name of the project a session belongs to. A Project with T3 Code worktrees
+// is named as the fold names it (ADR-0178), and any other by the session's own
+// path, which for a `.claude/worktrees` one is the repository above it
+// (ADR-0061). Live, the session page, the ⌘K finder and Settings › Unattributed
+// usage, and the Headless client's `sessions` report, all name a session's
+// project with it.
+export function sessionProjectName(
+  row: { projectPath: string; path: string },
+  identity: {
+    keyOf: (parentSlug: string) => string;
+    hasT3Worktrees: (key: string) => boolean;
+    representativeOf: (key: string) => { name: string } | null;
+  },
+): string {
+  const key = identity.keyOf(parentProjectSlug(row.projectPath));
+  const project = identity.hasT3Worktrees(key) ? identity.representativeOf(key) : null;
+  return project?.name ?? deriveProjectName(parentProjectPath(row.path));
 }

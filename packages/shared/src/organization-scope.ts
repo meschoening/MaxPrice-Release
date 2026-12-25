@@ -1,4 +1,5 @@
-// The Organization scope (GLOSSARY.md, #278): which tracked Organization every
+// The Scope's Organization axis (GLOSSARY.md, Scope; #278), in its older
+// one-value form, the Organization scope: which tracked Organization every
 // report describes — one uuid, or All organizations. `null` is the Home
 // organization, and it is the only form Home ever takes: nothing emits the
 // `organization` query param while the scope is Home, so a single-Organization

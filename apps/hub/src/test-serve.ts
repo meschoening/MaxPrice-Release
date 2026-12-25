@@ -35,7 +35,7 @@ import { checksForUpdates } from "./index";
 // off Linux builds its own Sandbox and spawns it with the same helpers.
 //
 // The update channel is build-time (update-channel.ts, ADR-0129 §7 with
-// ADR-0123 §9 as amended by #472), so it rides the command line, not the
+// ADR-0123 §9), so it rides the command line, not the
 // environment: every spawn runs `bun --define MAXPRICE_TEST_UPDATE_CHANNEL=<the
 // sandbox's channel>`. By default that channel is an unroutable loopback port
 // under a throwaway key, so a Headless `serve`'s boot check fails at once and
@@ -357,7 +357,7 @@ export function offeringChannel(version: string): { channel: UpdateChannel; requ
       const path = new URL(request.url).pathname;
       if (clientPath(request, asked)) requests.push(path);
       if (path !== `/${MANIFEST_NAME}`) return new Response("no", { status: 404 });
-      // A Tauri updater manifest with the one entry, as `MP-Updates` serves it.
+      // A Tauri updater manifest with the one entry, as the update channel serves it.
       return Response.json({
         version,
         notes: "",

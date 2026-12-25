@@ -30,7 +30,7 @@ export const GATEWAYS_SECTION_PATH = `/settings#${settingsSectionId(SETTINGS_SEC
 // every tracked Membership and the rows whose Account is not known
 // (`account=all&organization=all`: ADR-0136 §6, the Account axis any and
 // Unknown held). A presumed row counts under its Presumed membership's
-// Organization with its Account not known (ADR-0137 §4's current rule), so it
+// Organization with its Account not known (ADR-0137 §4), so it
 // is in that Scope whenever its Organization is tracked.
 export function unattributedSessionsInput({
   tz,
@@ -55,7 +55,7 @@ export function unattributedSessionsInput({
 // #639's question 2: "Show when above zero"), however many Memberships there
 // are to assign to, and over a failed read, which says why it lists none.
 // With one Membership, Assign names it and so the session's Account, which a
-// presumed session's count never does (ADR-0137 §4's current rule).
+// presumed session's count never does (ADR-0137 §4).
 export function unattributedShown(rows: readonly unknown[] | undefined, failed: boolean): boolean {
   return failed || (rows !== undefined && rows.length > 0);
 }

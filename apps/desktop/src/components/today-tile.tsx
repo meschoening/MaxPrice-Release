@@ -1,10 +1,8 @@
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { abbreviate, type DailyRow } from "@maxprice/shared";
-import { useBump } from "@/state/use-bump";
 import type { TodayHalf } from "@/state/filters";
 import { halfLabel, type SplitPart } from "@/lib/today-split";
-import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { UnpricedChip } from "./unpriced-chip";
 import { OptTick } from "./ui/menu-marks";
@@ -26,7 +24,6 @@ export type TodayTileProps = {
 export function TodayTile({ row, offered, half, onHalf, parts }: TodayTileProps) {
   const cost = row?.totalCost ?? 0;
   const valueText = `$${cost.toFixed(2)}`;
-  const bumping = useBump(valueText);
   return (
     <section className="panel live-today" aria-label="Today">
       <div className="live-head">
@@ -37,7 +34,7 @@ export function TodayTile({ row, offered, half, onHalf, parts }: TodayTileProps)
         ) : null}
       </div>
       <div className="live-lead">
-        <span className={cn("live-fig num", bumping && "bump")}>
+        <span className="live-fig num">
           {valueText}
           <UnpricedChip models={row?.modelsUsed ?? []} />
         </span>

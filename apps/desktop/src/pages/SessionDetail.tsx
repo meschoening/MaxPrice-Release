@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   abbreviate,
-  deriveProjectName,
   foldMachineIdList,
   formatCost,
   parentProjectSlug,
+  sessionProjectName,
   type SessionEventFrame,
   type SessionSummaryFrame,
 } from "@maxprice/shared";
@@ -14,6 +14,7 @@ import { useTimeDisplay } from "@/state/use-settings";
 import { useSessionStream, useSessionStreamInput } from "@/state/use-session-stream";
 import { useSessionRow } from "@/state/use-session-row";
 import { useMachineAxis, type MachineAxis } from "@/state/use-machine-axis";
+import { useProjectAxis } from "@/state/use-project-axis";
 import { useOrganizationLabels } from "@/state/use-organizations";
 import { sessionEventsQueryKey, type SessionEventsData } from "@/state/use-session-events";
 import { MachineChip } from "@/components/machine-chip";
@@ -266,6 +267,7 @@ function Facts({
   const display = useTimeDisplay();
   const now = useNowTick(NOW_TICK_MS);
   const row = useSessionRow(sessionId);
+  const projectIndex = useProjectAxis().index;
   const machineAxis = useMachineAxis();
   const labels = useOrganizationLabels();
   const first = requests[0]?.at ?? NaN;
@@ -289,7 +291,7 @@ function Facts({
             to={`/projects?${withSelectedParam(new URLSearchParams(), parentProjectSlug(row.projectPath)).toString()}`}
             title={row.path}
           >
-            {deriveProjectName(row.path)}
+            {sessionProjectName(row, projectIndex)}
           </Link>
         </Fact>
       ) : null}

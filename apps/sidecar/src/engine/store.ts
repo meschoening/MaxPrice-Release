@@ -18,7 +18,9 @@ import {
   fleetDedupTokenTotal,
   fleetFullnessPartsExceed,
   formatMembershipToken,
+  slugFromPath,
   worktreeSlugPrefix,
+  type ProjectDirectory,
   type FleetDedupTokens,
   type FleetEvent,
   forgetRowRef,
@@ -450,10 +452,21 @@ export function compileAxisMatcher(
   // simply matches. The cached entry stays valid, and the raw repeated-param
   // count `projectFilterCount` depends on never sees an expansion.
   const worktreePrefixes = projectFilter === null ? [] : [...projectFilter].map(worktreeSlugPrefix);
-  const matchesProject = (slug: string): boolean =>
-    projectFilter === null ||
-    projectFilter.has(slug) ||
-    worktreePrefixes.some((p) => slug.startsWith(p));
+  // Answered once per slug: a filter on a Project of many checkouts and T3 Code
+  // worktrees names hundreds (ADR-0178), and testing every prefix against each
+  // event of every other project would cost seconds over a large corpus. The
+  // answer is a pure function of the slug, so keeping it is as total as the
+  // prefix test itself.
+  const isWorktreeOfSelected = new Map<string, boolean>();
+  const matchesProject = (slug: string): boolean => {
+    if (projectFilter === null || projectFilter.has(slug)) return true;
+    let matches = isWorktreeOfSelected.get(slug);
+    if (matches === undefined) {
+      matches = worktreePrefixes.some((p) => slug.startsWith(p));
+      isWorktreeOfSelected.set(slug, matches);
+    }
+    return matches;
+  };
   const sessionFilter = q.sessions && q.sessions.length > 0 ? new Set(q.sessions) : null;
   const machineFilter = q.machines && q.machines.length > 0 ? new Set(q.machines) : null;
   // The Organization axis (#261/#262) — a genuine per-event predicate whenever
@@ -903,6 +916,11 @@ export type EventStore = {
   // keys, already unioned with the Home membership's Account by
   // `resolveTrackedAccounts`. `null` = no Account is excluded (#631 decision 3).
   trackedAccounts: () => ReadonlySet<string> | null;
+  // ADR-0178: every project directory a stored event names exactly, whichever
+  // machine's: a `cwd` that encodes back to its slug is provably that slug's
+  // directory. The same array until it changes, so a holder tells a change by
+  // identity. Unlike a report's rows, no range, filter or Scope narrows it.
+  directories: () => readonly ProjectDirectory[];
   // The Presumed organization rule in force (#261 item 2, see
   // ./presumption.ts): how an owner-less event's Organization is answered at
   // query time. The store is the ONE source of it — a holder that needs the
@@ -1065,6 +1083,29 @@ export function createEventStore(opts: {
   const taggedAccounts = new Set<string>();
   let accountlessPresent = false;
 
+  // Each machine's exact directories by slug, and `directories()`'s answer,
+  // built when asked and dropped when one is added.
+  const directoryPaths = new Map<string, Map<string, string>>();
+  let directoryList: readonly ProjectDirectory[] | null = null;
+  // A replacement took the place of a row in another directory, whose last row
+  // it may have been: the next `directories()` learns them all again.
+  let directoriesStale = false;
+
+  function recordDirectory({ cwd, projectSlug, machineId }: StoredEvent): void {
+    // `slugFromPath` preserves length, so a cwd of another length cannot
+    // encode to this slug; the check spares the regex for a wandering session.
+    if (cwd === undefined || cwd.length !== projectSlug.length) return;
+    let bySlug = directoryPaths.get(machineId);
+    const held = bySlug?.get(projectSlug);
+    // Two directories can share a slug; the lower path is the same answer in
+    // whatever order their rows arrive.
+    if (held !== undefined && held <= cwd) return;
+    if (slugFromPath(cwd) !== projectSlug) return;
+    if (bySlug === undefined) directoryPaths.set(machineId, (bySlug = new Map()));
+    bySlug.set(projectSlug, cwd);
+    directoryList = null;
+  }
+
   // Record one newly-stored event in every derived set. The single definition
   // of what those sets hold, so the incremental path and the rebuild below
   // cannot drift apart.
@@ -1076,6 +1117,7 @@ export function createEventStore(opts: {
     const accountKey = accountKeyOf(event);
     if (accountKey !== undefined) taggedAccounts.add(accountKey);
     else accountlessPresent = true;
+    recordDirectory(event);
   }
 
   // Re-derive every add-only set from `events`. THE response to a shrinking
@@ -1093,6 +1135,9 @@ export function createEventStore(opts: {
     untaggedCodexMachines.clear();
     taggedAccounts.clear();
     accountlessPresent = false;
+    directoryPaths.clear();
+    directoryList = null;
+    directoriesStale = false;
     for (const event of events.values()) recordDerived(event);
   }
 
@@ -1512,7 +1557,15 @@ export function createEventStore(opts: {
     recordDerived(event);
     // A new key goes last in the map's order; a replacement keeps its key's place.
     if (existing === undefined) snapshot.add(event);
-    else snapshot.replace(existing, event);
+    else {
+      snapshot.replace(existing, event);
+      if (
+        existing.projectSlug !== event.projectSlug ||
+        existing.machineId !== event.machineId ||
+        existing.cwd !== event.cwd
+      )
+        directoriesStale = true;
+    }
     // The displaced row rides along so a subscriber can un-count it without
     // holding its own copy of the store (`null` = this key is brand new).
     changes.push({ event, replaced: existing ?? null });
@@ -2195,7 +2248,7 @@ export function createEventStore(opts: {
   // install whose every row carries Account evidence keeps it. A selection
   // holding Unknown (`unknownAccount`) needs no rule of its own: `true` here
   // means no row answers none, so dropping the axis drops the flag with
-  // nothing to admit (#635, ADR-0136 §6's 2026-11-09 note).
+  // nothing to admit (#635, ADR-0136 §6).
   function coversEveryAccountPresent(selection: readonly string[] | undefined): boolean {
     if (selection === undefined || selection.length === 0) return false;
     if (accountlessPresent) return false;
@@ -2460,6 +2513,18 @@ export function createEventStore(opts: {
         outsideTrackedSetOf(row.provider, row.organizationUuid, accountKeyOf(row))),
     trackedOrganizations: () => trackedOrganizations,
     trackedAccounts: () => trackedAccounts,
+    directories: () => {
+      if (directoriesStale) {
+        directoriesStale = false;
+        directoryPaths.clear();
+        directoryList = null;
+        for (const event of events.values()) recordDirectory(event);
+      }
+      directoryList ??= [...directoryPaths].flatMap(([machineId, bySlug]) =>
+        [...bySlug].map(([projectSlug, path]) => ({ machineId, projectSlug, path })),
+      );
+      return directoryList;
+    },
     presumption: getPresumption,
   };
 }

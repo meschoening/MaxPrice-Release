@@ -173,19 +173,24 @@ export function excludeAccountPatch(
 
 // The settings write that persists the sidecar's Account seed (ADR-0136 §4,
 // §8; #631 decision 2): the tracked Account list it derived, and the Home
-// membership's Account. Written only while the file names no list, so a list
-// any writer has already persisted, the user's or an earlier seed's, is never
-// replaced. The Home membership is completed only where it is still the
-// seed's: absent (a first launch whose Home seed has not landed yet, so this
-// write lands it with its Account), or the seed's Organization with no Account
-// known. A Home the user moved meanwhile keeps its own Account. Built inside
-// the write, like `trackPatch`: the Desktop renderer's settings write chain
-// and the Headless client's `editSettings`. null when there is nothing to
-// write.
+// membership's Account. Written only while the seed is still to come
+// (`claudeAccountsPending`), so a list Claude's Accounts are already in, the
+// user's or an earlier seed's, is never replaced. A list ChatGPT's edits
+// started keeps its ids and gains the seed's, and the patch clears the flag
+// that marked it (`undefined`, which JSON drops), so Claude's Accounts can be
+// edited at once and the next launch decides no seed (#827, #932). The Home
+// membership is completed only where it is still the seed's: absent (a first
+// launch whose Home seed has not landed yet, so this write lands it with its
+// Account), or the seed's Organization with no Account known. A Home the user
+// moved meanwhile keeps its own Account. Built inside the write, like
+// `trackPatch`: the Desktop renderer's settings write chain and the Headless
+// client's `editSettings`. null when there is nothing to write.
 export function seedAccountsPatch(
   settings: Pick<Settings, "homeMemberships" | "trackedAccounts" | "claudeAccountsPending">,
   seed: AccountsSeed,
-): Pick<Settings, "homeMemberships" | "trackedAccounts"> | null {
+):
+  | (Pick<Settings, "homeMemberships" | "trackedAccounts"> & { claudeAccountsPending?: undefined })
+  | null {
   const membership = homeMembershipOf(settings);
   if (!claudeAccountsPending(settings)) return null;
   const completes =
@@ -201,8 +206,8 @@ export function seedAccountsPatch(
           },
         }
       : settings.homeMemberships,
-    // A list ChatGPT's edits started keeps its ids (#827).
     trackedAccounts: [...(settings.trackedAccounts ?? []), ...seed.trackedAccounts],
+    claudeAccountsPending: undefined,
   };
 }
 

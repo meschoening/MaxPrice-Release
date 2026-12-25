@@ -29,7 +29,7 @@ import { homeMembershipOf, type Settings } from "./settings";
 // comes from the first launch's seed instead (ADR-0136 §4). Also null when
 // there is nothing to write (the pick already is Home) or the pick
 // cannot be a Home membership: a Pending account's key never leaves this
-// machine, and a Home membership is published (ADR-0136 §4's note), so its
+// machine, and a Home membership is published (ADR-0136 §4), so its
 // Account must be an account uuid. Built inside the settings write chain, like
 // `trackPatch`.
 //

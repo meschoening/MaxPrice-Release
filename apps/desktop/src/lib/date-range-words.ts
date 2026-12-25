@@ -36,6 +36,12 @@ export function monthDayText(ymd: string): string | null {
   return m === null || month === undefined ? null : `${month} ${Number(m[3])}`;
 }
 
+// The same date as "Jun 2026", for a place too narrow for its day and year.
+export function monthYearText(ymd: string): string | null {
+  const label = monthDayText(ymd);
+  return label === null ? null : `${label.slice(0, 3)} ${ymd.slice(0, 4)}`;
+}
+
 // `monthDayText`, with its year when that is not `year`.
 function dayText(ymd: string, year: number): string {
   const label = monthDayText(ymd);

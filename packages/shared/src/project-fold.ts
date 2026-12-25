@@ -1,5 +1,5 @@
 import type { DailyRow } from "./daily";
-import type { IdentityIndex } from "./project-identity-index";
+import { compareRepresentatives, type IdentityIndex } from "./project-identity-index";
 import { parentProjectPath, parentProjectSlug, slugToPath } from "./project-path";
 import type { ProjectRow } from "./projects";
 import { ANTHROPIC_PROVIDER, canonicalProviders } from "./provider";
@@ -23,7 +23,8 @@ import { mergeBreakdowns, mergeRows, unionInOrder } from "./rollup";
 // identity (the same repo checked out in two places, usually on two machines)
 // merge into one group. Stage 2 sees PARENT slugs only — worktrees have
 // already folded — and an absent context degenerates to stage-1 behavior
-// exactly, which is what keeps the golden suites provably inert.
+// exactly, which is what keeps the golden suites provably inert. ADR-0178 has the
+// index place T3 Code worktrees in that second stage, from their paths.
 
 // The fold takes `project-identity-index.ts`'s IdentityIndex directly (ADR-0062
 // §5 — answered for PARENT slugs only). A narrower local echo of it lived here
@@ -35,61 +36,55 @@ import { mergeBreakdowns, mergeRows, unionInOrder } from "./rollup";
 // place to edit. `project-identity-index.ts` imports nothing from this module, so
 // depending on it directly costs no cycle.
 
-// The deterministic representative pick (ADR-0062 §5): the local checkout when
-// one exists, else the lexicographic-min parent slug — and several LOCAL
-// checkouts (two clones of one repo on this machine) tie-break
-// lexicographically too, never by observation order, so rows, series, options
-// and the machine × project grid all name one group by one slug.
+// A group is KEYED on a slug picked from the directory's FULL membership
+// (`compareRepresentatives`), never from what one payload happened to observe, so
+// rows, series, options and the machine × project grid all key one group alike.
+// That is the twin-chips guarantee for the machine × project cross: each
+// machine's nested map usually observes only ITS checkout, and downstream the
+// maps join by slug. A merge target the user picked is that slug
+// (`IdentityIndex.representativeOf`); with no members listed it is the best
+// observed one.
 //
-// Stated as ONE total ordering (local outranks foreign, then slug ascending)
-// rather than filter-then-min, which is what makes it TOTAL: it reduces from
-// `items[0]` with a seed, so there is no empty-pool hole — the earlier
-// seedless `reduce` threw on empty input and stated that precondition nowhere,
-// leaving both call sites to paper over it with `as` casts. The
-// `readonly [T, ...T[]]` parameter makes the precondition the type system's
-// problem instead, and the callers' maps below build exactly that tuple.
+// The PATH is the keyed directory's own, or the best observed one's where the
+// range has no usage in it. A group with T3 Code worktrees differs: the index
+// names it whole, so no range or filter can put a worktree's name on it
+// (ADR-0178).
 //
-// Generic over the ITEM rather than over slugs so a caller can pick the anchor
-// OBJECT in one step; picking a slug and then `find`-ing it back is precisely
-// the round trip whose "this must exist" step needed the cast.
+// Generic over the ITEM so a caller picks the anchor OBJECT in one step, and
+// `readonly [T, ...T[]]` makes the non-empty precondition the type system's.
 function pickRepresentative<T>(
   items: readonly [T, ...T[]],
   slugOf: (item: T) => string,
   identity: IdentityIndex,
 ): T {
-  const outranks = (b: T, a: T): boolean => {
-    const bLocal = identity.isLocal(slugOf(b));
-    const aLocal = identity.isLocal(slugOf(a));
-    return bLocal === aLocal ? slugOf(b) < slugOf(a) : bLocal;
-  };
   const [head, ...tail] = items;
-  return tail.reduce((a, b) => (outranks(b, a) ? b : a), head);
+  return tail.reduce(
+    (a, b) => (compareRepresentatives(slugOf(b), slugOf(a), identity) < 0 ? b : a),
+    head,
+  );
 }
 
 const itself = (s: string): string => s;
 
-// The slug a group is KEYED on, picked from the directory's full membership
-// rather than from what one payload happened to observe. This is the
-// twin-chips guarantee for the machine × project cross: each machine's nested
-// map usually observes only ITS checkout, and downstream the maps join by
-// slug — so both must answer the same key for the same repo. Falls back to the
-// caller's best-observed slug when the directory has no members for the key
-// (unprobed parents key to themselves, so those groups are singletons anyway).
-//
-// The fallback arrives already picked, rather than as the observed list, so
-// this function never has to re-prove a list non-empty that the caller has
-// already reduced.
-function canonicalGroupSlug(
+// A folded group's slug and path, and the observed member that anchors it (its
+// row seeds the sum and its directory leads the list).
+function nameGroup<T>(
   key: string,
-  observedFallback: string,
+  observed: readonly [T, ...T[]],
+  slugOf: (item: T) => string,
+  pathOf: (item: T) => string,
   identity: IdentityIndex,
-): string {
-  const assertedTarget = identity.representativeOf(key);
-  if (assertedTarget !== null) return assertedTarget.anchor;
+): { anchor: T; slug: string; path: string } {
+  const best = pickRepresentative(observed, slugOf, identity);
+  const named = identity.representativeOf(key);
   const [first, ...more] = identity.membersOf(key);
-  return first === undefined
-    ? observedFallback
-    : pickRepresentative([first, ...more], itself, identity);
+  const slug =
+    named?.anchor ??
+    (first === undefined ? slugOf(best) : pickRepresentative([first, ...more], itself, identity));
+  const keyed = observed.find((item) => slugOf(item) === slug);
+  const anchor = keyed ?? best;
+  const fixed = named !== null && (keyed === undefined || identity.hasT3Worktrees(key));
+  return { anchor, slug, path: fixed ? named.path : pathOf(anchor) };
 }
 
 // The directory to display for a group SEEDED by a worktree row — a repository
@@ -135,7 +130,16 @@ export type ProjectGroup = {
   // must render exactly as it did before this existed — no disclosure control,
   // no child, no name repeated beneath itself.
   members: ProjectRow[];
+  // The members that are T3 Code worktrees, by slug; absent when none is. Only
+  // the fold can tell: their slugs do not show it (ADR-0178).
+  t3Worktrees?: ReadonlySet<string>;
 };
+
+// Whether a member is a directory of its own rather than a worktree of either
+// layout.
+function isCheckout(g: Pick<ProjectGroup, "t3Worktrees">, m: ProjectRow): boolean {
+  return parentProjectSlug(m.slug) === m.slug && g.t3Worktrees?.has(m.slug) !== true;
+}
 
 // A group's parent slug, as `pickRepresentative`'s `slugOf`.
 const groupSlug = (g: ProjectGroup): string => g.row.slug;
@@ -243,17 +247,11 @@ export function foldProjectRows(
 
   if (identity === undefined) return [...byParent.values()];
 
-  // Stage 2 (ADR-0062 §5): merge parent groups sharing a Repo identity. The
-  // canonical representative supplies the group's slug-typed key; the ANCHOR —
-  // the canonical member when it has rows, else the best observed member by
-  // the same pick rule — supplies the displayed path. The two differ only when
-  // the canonical checkout has no rows in the window, where the observed
-  // member's path is the honest display anyway.
+  // Stage 2 (ADR-0062 §5, ADR-0178): merge parent groups sharing a key.
   //
   // `[ProjectGroup, ...ProjectGroup[]]`, not `ProjectGroup[]`: the literal at
   // the `set` site is what proves each list non-empty to the type checker, so
-  // the anchor pick below needs no cast and no runtime guard. The `get`/`set`
-  // split replaces a `?? []` that erased exactly that proof.
+  // the anchor pick below needs no cast and no runtime guard.
   const byKey = new Map<string, [ProjectGroup, ...ProjectGroup[]]>();
   for (const g of byParent.values()) {
     const key = identity.keyOf(g.row.slug);
@@ -263,54 +261,23 @@ export function foldProjectRows(
   }
   const out: ProjectGroup[] = [];
   for (const [key, list] of byKey) {
-    // The best OBSERVED member, picked as an object in one step. It is both the
-    // canonical slug's fallback and the anchor's, so the two can never be
-    // picked by different rules.
-    const observedAnchor = pickRepresentative(list, groupSlug, identity);
-    const slug = canonicalGroupSlug(key, observedAnchor.row.slug, identity);
-    const observedTarget = list.find((g) => g.row.slug === slug);
-    const anchor = observedTarget ?? observedAnchor;
-    const assertedTarget = identity.representativeOf(key);
-    if (list.length === 1) {
-      out.push(
-        anchor.row.slug === slug && observedTarget !== undefined
-          ? anchor
-          : {
-              row: {
-                ...anchor.row,
-                slug,
-                ...(observedTarget === undefined && assertedTarget !== null
-                  ? { path: assertedTarget.path }
-                  : {}),
-              },
-              members: anchor.members,
-            },
-      );
-      continue;
-    }
+    const { anchor, slug, path } = nameGroup(key, list, groupSlug, (g) => g.row.path, identity);
     const rest = list.filter((g) => g !== anchor);
-    // `absorb` spreads `into` first, so the anchor's slug/path survive the
-    // summing — the same property the stage-1 seed re-keys lean on. The slug
-    // is then re-keyed onto the canonical representative where they differ.
+    // `absorb` spreads `into` first, so the anchor's fields survive the summing.
     let row = anchor.row;
     for (const g of rest) row = absorb(row, g.row);
-    if (row.slug !== slug || (observedTarget === undefined && assertedTarget !== null)) {
-      row = {
-        ...row,
-        slug,
-        ...(observedTarget === undefined && assertedTarget !== null
-          ? { path: assertedTarget.path }
-          : {}),
-      };
-    }
+    if (row.slug !== slug || row.path !== path) row = { ...row, slug, path };
+    const t3Worktrees = new Set(list.map(groupSlug).filter((s) => identity.isT3Worktree(s)));
+    const marked = t3Worktrees.size > 0 ? { t3Worktrees } : {};
     // Members: every checkout-own row leads (the anchor's first, the others by
     // slug), then all worktrees in the same checkout order.
     const owns = [anchor, ...rest.sort((a, b) => (a.row.slug < b.row.slug ? -1 : 1))];
+    const all = owns.flatMap((g) => g.members);
     const members = [
-      ...owns.flatMap((g) => g.members.filter((m) => parentProjectSlug(m.slug) === m.slug)),
-      ...owns.flatMap((g) => g.members.filter((m) => parentProjectSlug(m.slug) !== m.slug)),
+      ...all.filter((m) => isCheckout(marked, m)),
+      ...all.filter((m) => !isCheckout(marked, m)),
     ];
-    out.push({ row, members });
+    out.push({ row, members, ...marked });
   }
   return out;
 }
@@ -321,13 +288,15 @@ export function foldProjectRows(
 // pinned own row to N by ADR-0062: a merged group leads with EVERY checkout's
 // own directory.
 //
+// Worktrees are both layouts': `.claude/worktrees` ones and T3 Code's.
+//
 // The lead is empty for a group with no own row — a repository worked in only
 // through worktrees. Nothing is invented to stand in for it; there simply is no
 // spend outside the worktrees to show.
 export function groupChildren(g: ProjectGroup): { lead: ProjectRow[]; rest: ProjectRow[] } {
   return {
-    lead: g.members.filter((m) => parentProjectSlug(m.slug) === m.slug),
-    rest: g.members.filter((m) => parentProjectSlug(m.slug) !== m.slug),
+    lead: g.members.filter((m) => isCheckout(g, m)),
+    rest: g.members.filter((m) => !isCheckout(g, m)),
   };
 }
 
@@ -406,20 +375,16 @@ export function foldProjectSeries(
   }
   if (identity === undefined) return out;
 
-  // Stage 2: parents sharing a Repo identity merge under the CANONICAL
-  // representative slug — picked from the directory's full membership by the
-  // same rule as foldProjectRows, so for the same observed data a chart series
-  // and its table row always agree about a group's slug and displayed path.
-  // Crucially the canonical key does NOT depend on which members this map
+  // Stage 2: parents sharing a key merge under the group's own slug and path,
+  // by the same rule as foldProjectRows (`nameGroup`), so a chart series and its
+  // table row always agree about both. Neither depends on which members this map
   // observed: two machines' nested maps, each holding only its own checkout,
   // still key one repo identically, which is what joins them into one project
   // value (and one legend chip) downstream.
   //
   // The buckets hold [slug, entry] PAIRS rather than slugs, for the same reason
-  // the row fold's hold groups: carrying the entry along is what lets the anchor
-  // be picked as an object, so nothing has to look a "must exist" slug back up
-  // in `out` and assert the result. The tuple element type proves non-emptiness
-  // to the type checker at the `set` site.
+  // the row fold's hold groups: the anchor is picked as an object, and the tuple
+  // element type proves non-emptiness at the `set` site.
   const byKey = new Map<string, [SeriesPair, ...SeriesPair[]]>();
   for (const [slug, entry] of Object.entries(out)) {
     const key = identity.keyOf(slug);
@@ -429,26 +394,9 @@ export function foldProjectSeries(
   }
   const folded: Record<string, ProjectSeriesEntry> = {};
   for (const [key, list] of byKey) {
-    // The anchor supplies the path: the canonical member's entry when this map
-    // observed it, else the best observed member's (same pick rule).
-    const observedAnchor = pickRepresentative(list, pairSlug, identity);
-    const slug = canonicalGroupSlug(key, pairSlug(observedAnchor), identity);
-    const observedTarget = list.find((p) => pairSlug(p) === slug);
-    const anchor = observedTarget ?? observedAnchor;
-    const assertedTarget = identity.representativeOf(key);
-    const path =
-      observedTarget === undefined && assertedTarget !== null
-        ? assertedTarget.path
-        : anchor[1].path;
-    if (list.length === 1) {
-      folded[slug] = path === anchor[1].path ? anchor[1] : { ...anchor[1], path };
-      continue;
-    }
+    const { anchor, slug, path } = nameGroup(key, list, pairSlug, (p) => p[1].path, identity);
     let rows = anchor[1].rows;
-    for (const pair of list) {
-      if (pair === anchor) continue;
-      rows = mergeRows(rows, pair[1].rows);
-    }
+    for (const pair of list) if (pair !== anchor) rows = mergeRows(rows, pair[1].rows);
     folded[slug] = { path, rows };
   }
   return folded;

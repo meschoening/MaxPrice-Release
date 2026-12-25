@@ -8,6 +8,7 @@ import { useLiveListPeriod } from "@/state/use-page-period";
 import { useSettings, useTimeDisplay } from "@/state/use-settings";
 import { useWeekWindow } from "@/state/use-week";
 import { useMachineAxis } from "@/state/use-machine-axis";
+import { useProjectAxis } from "@/state/use-project-axis";
 import { useNoWeeklyLimit } from "@/state/use-no-weekly-limit";
 import { useLiveThreeColumns } from "@/state/use-arrangement";
 import {
@@ -400,6 +401,7 @@ function GroupMenu({
 
 function LiveListsBlock({ data, wide }: { data: LiveData; wide: boolean }): React.ReactElement {
   const period = useLiveListPeriod();
+  const identity = useProjectAxis().index;
   const { data: settings } = useSettings();
   const nowMs = useNowTick(60_000);
   return (
@@ -407,6 +409,7 @@ function LiveListsBlock({ data, wide }: { data: LiveData; wide: boolean }): Reac
       sessions={data.topSessions}
       projects={data.topProjects}
       models={data.modelRows}
+      identity={identity}
       phrase={period.phrase}
       wide={wide}
       tz={settings?.timezone}

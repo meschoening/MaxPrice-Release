@@ -25,7 +25,7 @@ import {
   LABEL_DIRECTORY_PATH,
   MEMBERSHIP_ASSERTION_DIRECTORY_PATH,
   PROJECT_IDENTITY_PATH,
-  buildAutomaticProjectIdentity,
+  buildIdentityIndex,
   isAccountUuid,
   chatgptUserIdSchema,
   hubEventsForgetResponseSchema,
@@ -36,7 +36,7 @@ import {
   hubOrganizationsResponseSchema,
   hubProjectIdentityResponseSchema,
   projectMergeAssertionKey,
-  resolveProjectMergeAssertions,
+  type IdentityIndex,
   forgetRowRef,
   forgetSessionRef,
   sessionPairKey,
@@ -379,7 +379,7 @@ export type FleetSync = {
   // Hub's Machine directory as `homeMemberships.anthropic`, Account included
   // (ADR-0139 §6). Every peer presumes this machine's owner-less rows under
   // its Organization alone; the Account is for display, never presumed
-  // (ADR-0137 §4's 2026-11-09 note). Publishing starts only once this has been
+  // (ADR-0137 §4). Publishing starts only once this has been
   // called; a value equal to the last one on both fields is a no-op, so a
   // change of the Account alone publishes; a value set while disconnected is
   // published on the next connect.
@@ -2305,24 +2305,31 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
       self: deps.machineId,
       rows: identityStore.list(),
       assertions: identityStore.listAssertions(),
+      // The store the reports are read from, so every row has its directory.
+      directories: (retainedReportStore ?? deps.getStore()).directories(),
     }),
     setProjectMerge: (request) => {
       if (request.target?.anchor === request.source.anchor) {
         throw new Error("a project cannot be merged into itself");
       }
 
-      const automatic = buildAutomaticProjectIdentity(identityStore.list(), deps.machineId);
-      const automaticKeyOf = (slug: string): string => automatic.keyBySlug.get(slug) ?? slug;
-      const sourceKey = automaticKeyOf(request.source.anchor);
+      // The graph every client renders (ADR-0062, ADR-0178), so a cycle is
+      // refused here exactly when one would show there.
+      const current = identityStore.listAssertions();
+      const { directories } = retainedReportStore ?? deps.getStore();
+      const indexWith = (assertions: readonly ProjectMergeAssertion[]): IdentityIndex =>
+        buildIdentityIndex(identityStore.list(), deps.machineId, assertions, directories());
+      const index = indexWith(current);
+      const sourceKey = index.sourceKeyOf(request.source.anchor);
 
       // Make this author's new statement the newest for its resolved source
       // group even when the wall clock moved backwards. Automatic identity may
       // have joined several source anchors, and resolution elects one LWW
       // statement across that whole group.
       let updatedAtMs = nowImpl();
-      for (const current of identityStore.listAssertions()) {
-        if (automaticKeyOf(current.source.anchor) === sourceKey) {
-          updatedAtMs = Math.max(updatedAtMs, Date.parse(current.updatedAt) + 1);
+      for (const statement of current) {
+        if (index.sourceKeyOf(statement.source.anchor) === sourceKey) {
+          updatedAtMs = Math.max(updatedAtMs, Date.parse(statement.updatedAt) + 1);
         }
       }
       const assertion: ProjectMergeAssertion = {
@@ -2333,13 +2340,9 @@ export function createFleetSync(deps: FleetSyncDeps): FleetSync {
       };
 
       if (assertion.target !== null) {
-        const resolved = resolveProjectMergeAssertions(
-          [...identityStore.listAssertions(), assertion],
-          automaticKeyOf,
-        );
         const key = projectMergeAssertionKey(assertion);
         if (
-          resolved.conflicts.some(
+          indexWith([...current, assertion]).conflicts.some(
             (entry) =>
               projectMergeAssertionKey(entry.assertion) === key &&
               entry.assertion.updatedAt === assertion.updatedAt,

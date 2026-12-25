@@ -18,7 +18,7 @@ import {
 import { membershipReadability } from "./usage-limits";
 
 // The Scope's Memberships and the one-number surfaces over them (#638;
-// ADR-0136 §6 as amended by #610/#622, ADR-0138 §8). Pure, so the sidecar's
+// ADR-0136 §6, ADR-0138 §8). Pure, so the sidecar's
 // `/api/readout`, the renderer's Live limit area and split bars and the
 // Popout read one rule each:
 //
@@ -26,8 +26,8 @@ import { membershipReadability } from "./usage-limits";
 //   surface turns on only where it holds two or more Memberships; a
 //   one-Account install's set is empty under every Scope, so its tray,
 //   Popout and Live stay as they were (#637's parent direction, kept as
-//   built on 2026-11-10, #638's D1; ADR-0136 §6's rows count the
-//   Readable memberships in this set, not in the whole Scope).
+//   built on 2026-11-10, #638's D1; ADR-0136 §6 reads this set,
+//   not the whole Scope).
 // - `scopeMembershipName`: a Membership's name, in its two parts.
 // - `readoutPick`, `liveReadable`: which Membership and window the Readout
 //   and the Popout's head read, by the one most used ordering

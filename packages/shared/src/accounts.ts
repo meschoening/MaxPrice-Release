@@ -107,7 +107,7 @@ export function accountLabel(
   return `Account ${id.slice(0, 8)}`;
 }
 
-// The words for a Membership whose Account is not known (ADR-0137 §3's note:
+// The words for a Membership whose Account is not known (ADR-0137 §3:
 // rows whose Account resolves to none, the `accountUuid: null` Membership):
 // every surface that names such an Account says this (#635:
 // "if unsure what account it came from it should say it's unknown").

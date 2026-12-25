@@ -1,7 +1,6 @@
 import { useMemo } from "react";
 import {
   pickScope,
-  tzClockParts,
   type DateRangePreset,
   type IntradayHookInput,
   type ReportQueryInput,
@@ -9,10 +8,10 @@ import {
 import {
   daysBetween,
   stepCount,
+  trendFirstDay,
   trendStep,
   trendsFromDaily,
   trendsFromIntraday,
-  type TrendStep,
 } from "@/lib/project-trend";
 import { useDailyByProject } from "./use-daily-by-project";
 import { useIntraday } from "./use-intraday";
@@ -20,7 +19,6 @@ import { useIntraday } from "./use-intraday";
 const HOUR_MS = 3_600_000;
 
 export type ProjectTrends = {
-  step: TrendStep;
   // Each directory's trend, by its raw slug.
   bySlug: ReadonlyMap<string, number[]>;
   // The points every trend has.
@@ -34,18 +32,20 @@ export type ProjectTrends = {
 //   · Today: `/api/intraday`'s `today` span by the hour, with its per-project
 //     map. It runs local midnight to now, the same day the Date range sends.
 //   · Otherwise `/api/daily-by-project` over the same bounds, rolled up by
-//     day, week or month. All time sends no bounds (the report's cached
+//     day or week. All time sends no bounds (the report's cached
 //     path), and its days run from `extentSince`, the earliest first activity
 //     of the projects in view, to today.
 //
-// `today` is the Settings timezone's date (YYYYMMDD). Undefined while the
-// report is loading or when it failed.
+// `today` is the Settings timezone's date (YYYYMMDD). `trends` is undefined
+// while the report is loading or when it failed. `firstDay` is the first day
+// the trends cover (YYYYMMDD), for the column's title; it is undefined when
+// they cover none.
 export function useProjectTrends(
   range: DateRangePreset,
   input: ReportQueryInput,
   today: string,
   extentSince: string | undefined,
-): ProjectTrends | undefined {
+): { firstDay: string | undefined; trends: ProjectTrends | undefined } {
   const hourly = range === "today";
   const intraday = useIntraday(todayTrendsInput(input), { enabled: hourly });
   // No placeholder data: a trend from the last range's query would sit beside
@@ -53,28 +53,28 @@ export function useProjectTrends(
   const daily = useDailyByProject(input, { enabled: !hourly });
 
   const step = trendStep(range);
-  const first = firstDay(input.since, extentSince, input.tz);
+  const first = trendFirstDay(input.since, extentSince, input.tz);
   const days = useMemo(
     () => (first === undefined ? [] : daysBetween(first, today)),
     [first, today],
   );
 
-  return useMemo(() => {
+  const trends = useMemo(() => {
     if (hourly) {
       if (intraday.data === undefined) return undefined;
       return {
-        step,
         bySlug: trendsFromIntraday(intraday.data),
         length: intraday.data.buckets.length,
       };
     }
     if (daily.data === undefined) return undefined;
     return {
-      step,
       bySlug: trendsFromDaily(daily.data, days, step),
       length: stepCount(days, step),
     };
   }, [hourly, intraday.data, daily.data, days, step]);
+
+  return { firstDay: days.length === 0 ? undefined : first, trends };
 }
 
 // Today's trend request: the page's report input as an hourly `today` span,
@@ -93,17 +93,4 @@ export function todayTrendsInput(input: ReportQueryInput): IntradayHookInput {
     includePrevious: false,
     includeByProject: true,
   };
-}
-
-// The first day the trend covers: a dated bound as it is, an anchored Week's
-// instant as its local date, and All time's extent.
-function firstDay(
-  since: string | undefined,
-  extentSince: string | undefined,
-  tz: string | undefined,
-): string | undefined {
-  if (since === undefined) return extentSince;
-  if (/^\d{8}$/.test(since)) return since;
-  const p = tzClockParts(since, tz);
-  return `${p.year}${String(p.month).padStart(2, "0")}${String(p.day).padStart(2, "0")}`;
 }

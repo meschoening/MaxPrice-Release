@@ -293,10 +293,13 @@ export const settingsObjectSchema = z
     trackedAccounts: z.array(z.string()).nullable().default(null).catch(null),
     // Whether Claude's Account seed (ADR-0136 §4, §8) is still to come over a
     // `trackedAccounts` list a ChatGPT edit started (#827): on a machine with
-    // no Claude Home membership no seed can come, so a ChatGPT Account edit
-    // writes the list and sets this, and Claude's seed merges into the list
-    // and clears it. Absent (or of the wrong type) is not pending; only the
-    // Headless client writes it.
+    // no Claude Home membership no seed can come, so a ChatGPT Account edit or
+    // a move of ChatGPT's Home writes the list and sets this, and the write
+    // that saves Claude's seed merges it into the list and clears this
+    // (`seedAccountsPatch`). Both clients write it. Absent (or of the wrong
+    // type) is not pending. A Reset in the Desktop client leaves it set, since
+    // `DEFAULT_SETTINGS` does not name it: the list is then absent too, so the
+    // next launch's seed clears it.
     claudeAccountsPending: z.boolean().optional().catch(undefined),
     // The Tracked providers (ADR-0153 §1, §2, §4): the Providers whose usage
     // THIS machine counts, the outermost level of tracking. Absent reads as

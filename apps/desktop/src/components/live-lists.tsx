@@ -10,7 +10,9 @@ import {
   formatCalendarDay,
   formatCost,
   MODEL_COLORS,
+  type IdentityIndex,
   type ProjectRow,
+  sessionProjectName,
   type SessionRow,
 } from "@maxprice/shared";
 import { useFilters, type ListTab } from "@/state/filters";
@@ -35,6 +37,8 @@ export type LiveListsProps = {
   sessions: readonly SessionRow[];
   projects: readonly ProjectRow[];
   models: readonly ModelRow[];
+  // Names each session's project as the Projects tab does.
+  identity: IdentityIndex;
   // The period after a noun, "today" / "this week" (ADR-0159 §2).
   phrase: string;
   // The three-column Arrangement: nine rows, and Models as a second list.
@@ -101,6 +105,7 @@ export function ListBody({
   sessions,
   projects,
   models,
+  identity,
   phrase,
   tz,
   nowMs,
@@ -134,7 +139,7 @@ export function ListBody({
             className="live-rw"
           >
             <RowName marks={marks ? [providerOf(s)] : null}>
-              <b>{deriveProjectName(s.path)}</b>
+              <b>{sessionProjectName(s, identity)}</b>
               <small className="mono">{s.sessionId.slice(0, 8)}</small>
             </RowName>
             <Bar frac={top > 0 ? s.totalCost / top : 0} parts={familyShares(s.modelBreakdowns)} />

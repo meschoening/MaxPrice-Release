@@ -49,7 +49,7 @@ export type HeldAccount = {
 // The roster from the held keys (#633): each Organization a held key's
 // listing names, with every resolved Account whose key names it. It answers
 // an unstamped usage-limits reading's Account (`sampleAccount`, ADR-0139 §8);
-// since #635 it names no usage row's (ADR-0137 §3's current rule).
+// since #635 it names no usage row's (ADR-0137 §3).
 // A held key counts whatever its connection: an expired key's listing still
 // says which Memberships its Account holds.
 export function keyRoster(

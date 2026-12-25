@@ -1,6 +1,6 @@
 // Compose and verify the four updater manifests that drive MaxPrice's update
-// channel, which is served from a THIRD repo (ADR-0071): the two Tauri apps'
-// manifests, the Headless client's (ADR-0123 §3) and the Headless Hub's
+// channel, which is served from one permanent release, `update-channel`, on
+// MaxPrice-Release (ADR-0179): the two Tauri apps' manifests, the Headless client's (ADR-0123 §3) and the Headless Hub's
 // (ADR-0129 §3), all in Tauri's format.
 //
 //   bun scripts/compose-updater-manifest.ts stage --dir staged
@@ -22,21 +22,21 @@
 // and, for the two headless channels' key, the checked-out
 // packages/shared/src/update-channel.ts, found under --root.
 //
-// WHERE THE PIECES LIVE, and why it is split across two repos at all:
+// WHERE THE PIECES LIVE, and why they are on two releases at all:
 //
-//   MaxPrice-Release   the five installers and the four Headless tarballs,
+//   v<version>         the five installers and the four Headless tarballs,
 //                      the Headless client's and the Headless Hub's. This is
 //                      what a human downloads, and keeping its asset list to
 //                      those is the entire point of the split — updater
 //                      freight used to double it.
-//   MP-Updates         the four manifests, plus the artifacts that have
+//   update-channel     the four manifests, plus the artifacts that have
 //                      nowhere else to go: each Tauri app on macOS updates
 //                      in-place from a .app.tar.gz, which is not an installer
 //                      anybody would download.
 //
-// A manifest is just URLs, so the Windows entries point straight back at the
-// .exe, and each headless product's at its tarball, already sitting in
-// MaxPrice-Release, and nothing is copied. Detached .sig files are never
+// A manifest is just URLs, so the Windows entries point straight at the .exe,
+// and each headless product's at its tarball, already sitting on the version's
+// release, and nothing is copied. Detached .sig files are never
 // published anywhere — the signature travels INSIDE the manifest as a string,
 // which is the only place an updater reads it from.
 //
@@ -116,8 +116,8 @@ export type UpdaterPlatform =
   | "windows-x86_64"
   | "linux-x86_64";
 
-/** Which repo hosts the artifact a platform entry points at. */
-export type Host = "installers" | "updates";
+/** Which release holds the artifact a platform entry points at: the version's, or the channel's. */
+export type Host = "version" | "channel";
 
 export type PlatformEntry = { signature: string; url: string };
 
@@ -209,7 +209,7 @@ const MAC_BUNDLE_ARCHES: readonly (readonly [suffix: string, platforms: UpdaterP
 ];
 
 /**
- * Which platforms an artifact serves, and which repo hosts it.
+ * Which platforms an artifact serves, and which release holds it.
  *
  * Extension-driven because that is genuinely what decides it: under Tauri v2's
  * `createUpdaterArtifacts`, the NSIS installer IS the Windows updater bundle
@@ -217,7 +217,7 @@ const MAC_BUNDLE_ARCHES: readonly (readonly [suffix: string, platforms: UpdaterP
  * Actions-era predecessor), while macOS gets a purpose-built .app.tar.gz,
  * whose name says its architecture (MAC_BUNDLE_ARCHES and the header). Any
  * other .tar.gz is a Headless tarball, which the Headless client or the
- * Headless Hub downloads straight from MaxPrice-Release, and which serves the
+ * Headless Hub downloads straight from the version's release, and which serves the
  * platform its name ends in: `_darwin-arm64.tar.gz` darwin-aarch64 (ADR-0144
  * §5), and any other, `_linux-x64.tar.gz` among them, linux-x86_64, as every
  * tarball did before it. Returns null for anything else so an unrecognised
@@ -228,18 +228,18 @@ export function classifyArtifact(
 ): { platforms: UpdaterPlatform[]; host: Host } | null {
   if (name.endsWith(".app.tar.gz")) {
     const arch = MAC_BUNDLE_ARCHES.find(([suffix]) => name.endsWith(suffix));
-    return arch === undefined ? null : { platforms: [...arch[1]], host: "updates" };
+    return arch === undefined ? null : { platforms: [...arch[1]], host: "channel" };
   }
   for (const [target, platform] of Object.entries(HEADLESS_TARGETS)) {
     if (target !== DEFAULT_TARGET && name.endsWith(`_${target}.tar.gz`)) {
-      return { platforms: [platform], host: "installers" };
+      return { platforms: [platform], host: "version" };
     }
   }
   if (name.endsWith(".tar.gz")) {
-    return { platforms: ["linux-x86_64"], host: "installers" };
+    return { platforms: ["linux-x86_64"], host: "version" };
   }
   if (name.endsWith(".exe")) {
-    return { platforms: ["windows-x86_64"], host: "installers" };
+    return { platforms: ["windows-x86_64"], host: "version" };
   }
   return null;
 }
@@ -292,9 +292,11 @@ export type ComposeInput = {
   artifacts: StagedArtifact[];
   /** The channel's committed updater pubkey, base64 as its source holds it. */
   pubkey: string;
-  installersRepo: string;
-  updatesRepo: string;
-  /** Published name for the macOS bundle in the updates repo. */
+  /** The repo both releases are on. */
+  repo: string;
+  /** The tag of the update channel's release. */
+  channelTag: string;
+  /** Published name for the macOS bundle on the channel's release. */
   darwinAsset: string | null;
   /** ISO-8601, injected so the pure core has no clock. */
   now: string;
@@ -363,7 +365,7 @@ export function composeManifest(input: ComposeInput): ComposeResult {
       );
     }
 
-    if (kind.host === "updates") {
+    if (kind.host === "channel") {
       if (darwinSeen !== null) {
         // See the header: a channel's macOS bundle is published under the one
         // --darwin-asset name, so a second would share its URL.
@@ -410,17 +412,17 @@ export function composeManifest(input: ComposeInput): ComposeResult {
     }
 
     let url: string;
-    if (kind.host === "updates") {
+    if (kind.host === "channel") {
       if (input.darwinAsset === null) {
         errors.push(
           `${artifact.name} is a macOS bundle but no --darwin-asset name was given, ` +
-            `so its URL in ${input.updatesRepo} cannot be constructed`,
+            `so its URL on ${input.channelTag} cannot be constructed`,
         );
         continue;
       }
-      url = assetUrl(input.updatesRepo, input.tag, input.darwinAsset);
+      url = assetUrl(input.repo, input.channelTag, input.darwinAsset);
     } else {
-      url = assetUrl(input.installersRepo, input.tag, artifact.name);
+      url = assetUrl(input.repo, input.tag, artifact.name);
     }
 
     for (const platform of kind.platforms) {
@@ -502,9 +504,8 @@ export type UrlCheck = { url: string; ok: boolean; detail: string };
 /**
  * Prove a manifest URL actually serves bytes.
  *
- * This is the one failure the two-repo split introduces that a single-repo
- * release could not have: the manifest and the artifact it names are published
- * by different steps, to different repos, and a manifest advertising a 404 is
+ * The manifest and the artifact it names are published by different steps, on
+ * different releases, and a manifest advertising a 404 is
  * worse than no manifest at all — clients would retry the same dead download
  * on every launch. So every URL is fetched before the channel is switched over.
  *
@@ -660,8 +661,8 @@ async function cmdCompose(argv: string[]): Promise<number> {
   const version = requireFlag(argv, "version");
   const tag = requireFlag(argv, "tag");
   const dir = requireFlag(argv, "dir");
-  const installersRepo = requireFlag(argv, "installers-repo");
-  const updatesRepo = requireFlag(argv, "updates-repo");
+  const repo = requireFlag(argv, "repo");
+  const channelTag = requireFlag(argv, "channel-tag");
   const darwinAsset = flag(argv, "darwin-asset");
   const root = flag(argv, "root") ?? process.cwd();
   const out = flag(argv, "out") ?? manifestNameOf(channel);
@@ -692,8 +693,8 @@ async function cmdCompose(argv: string[]): Promise<number> {
     tag,
     artifacts,
     pubkey,
-    installersRepo,
-    updatesRepo,
+    repo,
+    channelTag,
     darwinAsset,
     now: new Date().toISOString(),
   });
@@ -771,8 +772,8 @@ async function main(argv: string[]): Promise<number> {
         "usage:\n" +
           "  compose-updater-manifest.ts stage --dir <staged>\n" +
           `  compose-updater-manifest.ts compose --channel <${CHANNELS.join("|")}> --version <v> \\\n` +
-          "      --tag <vX.Y.Z> --dir <staged>/<channel> --installers-repo <o/r> \\\n" +
-          "      --updates-repo <o/r> [--darwin-asset <name>] [--root <dir>] [--out <file>]\n" +
+          "      --tag <vX.Y.Z> --dir <staged>/<channel> --repo <o/r> \\\n" +
+          "      --channel-tag <tag> [--darwin-asset <name>] [--root <dir>] [--out <file>]\n" +
           "  compose-updater-manifest.ts verify <manifest.json>...",
       );
       return 2;

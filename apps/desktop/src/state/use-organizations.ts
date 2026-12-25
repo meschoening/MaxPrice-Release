@@ -7,6 +7,7 @@ import {
   type AccountLabelRequest,
   errorResponseSchema,
   foldAccountsPatch,
+  claudeAccountsPending,
   seedAccountsPatch,
   type AccountsResponse,
   ORGANIZATIONS_PATH,
@@ -231,9 +232,10 @@ export function useAccounts() {
 // The Account seed and the folds (#631 decision 2, ADR-0136 §4 and §8,
 // ADR-0137 §1), as the Home seed above: persist what the sidecar is already
 // using, so the settings watch sees no change and nothing rebuilds. The seed
-// is written only while the file names no `trackedAccounts`, checked inside
-// the write chain (`seedAccountsPatch`), and a fold only where the list still
-// names its Pending key (`foldAccountsPatch`).
+// is written only while it is still to come, the file naming no
+// `trackedAccounts` or a list a ChatGPT edit started (`claudeAccountsPending`,
+// #932), checked again inside the write chain (`seedAccountsPatch`), and a
+// fold only where the list still names its Pending key (`foldAccountsPatch`).
 //
 // The seed is one-shot, like the Home seed's latch: once queued it is never
 // queued again by this hook, so a Reset, which leaves the file naming no
@@ -249,7 +251,7 @@ export function useSeedAccounts(): void {
   useEffect(() => {
     const state = latch.current;
     if (state.writing || settings === undefined || data === undefined) return;
-    const seed = !state.seeded && settings.trackedAccounts === null ? data.seed : null;
+    const seed = !state.seeded && claudeAccountsPending(settings) ? data.seed : null;
     const folds = data.folds;
     if (seed === null && foldAccountsPatch(settings, folds) === null) return;
     state.writing = true;

@@ -111,15 +111,11 @@ export type ProjectMergeResolution = {
   representativeOf: (terminalGroupKey: string) => ProjectAnchorSnapshot | null;
 };
 
-// Resolve LWW statements after the caller's automatic fold. The callback is
-// what keeps this module shared and pure: renderer and sidecar can each build
-// the same automatic key map from the Identity rows they already hold.
-export function resolveProjectMergeAssertions(
+// The newest statement for each source anchor, across authors.
+function newestPerAnchor(
   assertions: readonly ProjectMergeAssertion[],
-  automaticKeyOf: (parentSlug: string) => string,
-): ProjectMergeResolution {
-  // First collapse each author's retries, then choose the newest statement for
-  // each source anchor across authors.
+): Map<string, ProjectMergeAssertion> {
+  // First collapse each author's retries.
   const perAuthor = new Map<string, ProjectMergeAssertion>();
   mergeProjectMergeAssertions(perAuthor, assertions);
   const perAnchor = new Map<string, ProjectMergeAssertion>();
@@ -128,12 +124,34 @@ export function resolveProjectMergeAssertions(
     if (current === undefined || compareProjectMergeAssertions(assertion, current) > 0)
       perAnchor.set(assertion.source.anchor, assertion);
   }
+  return perAnchor;
+}
+
+// The anchors whose newest statement is a merge, not an Unmerge.
+export function mergedAnchors(assertions: readonly ProjectMergeAssertion[]): Set<string> {
+  const out = new Set<string>();
+  for (const [anchor, assertion] of newestPerAnchor(assertions))
+    if (assertion.target !== null) out.add(anchor);
+  return out;
+}
+
+// Resolve LWW statements after the caller's automatic fold. The callback is
+// what keeps this module shared and pure: renderer and sidecar can each build
+// the same automatic key map from the Identity rows they already hold.
+// `sourceKeyOf` answers a SOURCE anchor where the two differ: a statement about
+// an unprobed T3 Code worktree is about that worktree alone (ADR-0178).
+export function resolveProjectMergeAssertions(
+  assertions: readonly ProjectMergeAssertion[],
+  automaticKeyOf: (parentSlug: string) => string,
+  sourceKeyOf: (parentSlug: string) => string = automaticKeyOf,
+): ProjectMergeResolution {
+  const perAnchor = newestPerAnchor(assertions);
 
   // Automatic folding can later join two formerly distinct source anchors. A
   // resolved group still gets one LWW statement, including a null tombstone.
   const perSourceGroup = new Map<string, ProjectMergeAssertion>();
   for (const assertion of perAnchor.values()) {
-    const sourceKey = automaticKeyOf(assertion.source.anchor);
+    const sourceKey = sourceKeyOf(assertion.source.anchor);
     const current = perSourceGroup.get(sourceKey);
     if (current === undefined || compareProjectMergeAssertions(assertion, current) > 0)
       perSourceGroup.set(sourceKey, assertion);

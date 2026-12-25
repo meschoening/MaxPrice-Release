@@ -298,7 +298,7 @@ async function restart(ctx: Context, from: string, to: string): Promise<number> 
   // comes from serve.lock's pid and /proc, as `service status` finds it
   // (ADR-0120 §1), so a pid the kernel has since given to another process can
   // print this line spuriously, and a `serve` that has taken the lock but not
-  // yet written its pid is missed (ADR-0120 §7's note).
+  // yet written its pid is missed (ADR-0120 §7).
   const holder = readServeLockHolder(dataDir(env), ctx.readCgroup);
   if (holder.running && !holder.service) outsideLine(ctx, holder, from);
   return EXIT.OK;

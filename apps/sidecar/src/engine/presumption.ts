@@ -54,7 +54,7 @@ import type { StoredEvent } from "./store";
 // ADR-0137 §3–§5), beside its Organization, by a narrower rule: an Account is
 // never presumed. A row takes one only from its own evidence or from a claim
 // naming one, else none (Unknown), on this machine's rows and every peer's
-// alike (ADR-0137 §3–§4's current-rule notes, #635). The roster settles only
+// alike (ADR-0137 §3–§4, #635). The roster settles only
 // an unstamped usage-limits reading (`sampleAccount`), never a row.
 // `StoredEvent.accountUuid` / `accountEmailHash` stay evidence, exactly as the
 // Organization tag does.

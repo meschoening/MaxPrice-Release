@@ -89,11 +89,11 @@ const INSTALLING_BODY =
   "The hub shuts down to finish and restarts on its own — this window will close.";
 
 /**
- * Written to survive being the COMMON case: `MP-Updates` holds zero releases
- * today, so a real check 404s. "Couldn't get an answer" covers a 404, a dead
- * network and an unparseable manifest alike without claiming which, and it never
- * rounds down to "up to date". The raw message is NOT printed — it rides as the
- * row's `title` tooltip, and hub.log is where the reason is actually read.
+ * "Couldn't get an answer" covers a 404 (a check that lands while a release is
+ * replacing its manifest, ADR-0179), a dead network and an unparseable manifest
+ * alike without claiming which, and it never rounds down to "up to date". The
+ * raw message is NOT printed — it rides as the row's `title` tooltip, and
+ * hub.log is where the reason is actually read.
  */
 const CHECK_FAILED_BODY =
   "Couldn’t get an answer from the update channel. Try again — if it keeps failing, the reason is in hub.log.";

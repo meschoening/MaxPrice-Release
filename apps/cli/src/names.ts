@@ -134,7 +134,7 @@ export function accountShortId(entry: Pick<AccountEntry, "accountUuid">): string
 // the only name a Pending account has (ADR-0140 §2). A Pending account's
 // `pending:<hash>` key never leaves this machine's daemon, so it is no name.
 // The daemon holds no address for a Pending account (`email: null`, ADR-0137
-// §1's note), so its email names it through its key: the hash of the name
+// §1), so its email names it through its key: the hash of the name
 // typed (`emailHash`, trimmed and lower-cased as the parser hashes it).
 // `provider` as `resolveOrganization`'s.
 export function resolveAccount(

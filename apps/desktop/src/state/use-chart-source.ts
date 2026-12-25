@@ -17,6 +17,7 @@ import { useIntraday } from "./use-intraday";
 import { useMachineAxis } from "./use-machine-axis";
 import { useProjectAxis } from "./use-project-axis";
 import { useModelFilter } from "./use-model-filter";
+import { useRoundHeld } from "./round-hold";
 
 // The Live cost chart's ONE data-source hook (architecture review 2026-07-18,
 // candidate 1): span × chart style × group-by axes × ghost in, the resolved
@@ -93,56 +94,49 @@ export function useChartSource(input: {
   // daily-flat path reads `chart` (the chart-window slice) instead of a query.
   const enabled = enabledFor(request.kind);
 
-  const intradayQ = useIntraday(
-    {
-      span,
-      mode: costMode,
-      tz,
-      ...scope,
-      weekStart: request.intraday.weekStart,
-      projects,
-      models,
-      machines: machineAxis.machineParams,
-      bucketMs: request.intraday.bucketMs,
-      includePrevious: request.intraday.includePrevious,
-      includeByProject: request.intraday.includeByProject,
-      includeByMachine: request.intraday.includeByMachine,
-    },
-    { enabled: enabled.intraday },
-  );
+  // Each query's params, named once: the queries take them and the hold key
+  // below is built from them, so the two cannot drift.
+  const intradayParams = {
+    span,
+    mode: costMode,
+    tz,
+    ...scope,
+    weekStart: request.intraday.weekStart,
+    projects,
+    models,
+    machines: machineAxis.machineParams,
+    bucketMs: request.intraday.bucketMs,
+    includePrevious: request.intraday.includePrevious,
+    includeByProject: request.intraday.includeByProject,
+    includeByMachine: request.intraday.includeByMachine,
+  };
   // The daily by-project / by-machine queries fetch the DOUBLED window —
   // previous period + current — and slice renderer-side (ADR-0034): fetched
   // ghost-independent so a ghost toggle never refetches and the top-N
   // candidate pool never shifts with it.
-  const dailyByProjectQ = useDailyByProject(
-    {
-      since: request.window.prevChartStart,
-      until: request.window.chartUntil,
-      mode: costMode,
-      tz,
-      ...scope,
-      projects,
-      models,
-      machines: machineAxis.machineParams,
-    },
-    { enabled: enabled.dailyProject },
-  );
-  const dailyByMachineQ = useDailyByMachine(
-    {
-      since: request.window.prevChartStart,
-      until: request.window.chartUntil,
-      mode: costMode,
-      tz,
-      ...scope,
-      projects,
-      models,
-      machines: machineAxis.machineParams,
-      // The nested per-machine project sub-maps only when the project axis
-      // rides along (ADR-0041 M6).
-      byProject: request.projectOn,
-    },
-    { enabled: enabled.dailyMachine },
-  );
+  const dailyByProjectParams = {
+    since: request.window.prevChartStart,
+    until: request.window.chartUntil,
+    mode: costMode,
+    tz,
+    ...scope,
+    projects,
+    models,
+    machines: machineAxis.machineParams,
+  };
+  const dailyByMachineParams = {
+    ...dailyByProjectParams,
+    // The nested per-machine project sub-maps only when the project axis
+    // rides along (ADR-0041 M6).
+    byProject: request.projectOn,
+  };
+  const intradayQ = useIntraday(intradayParams, { enabled: enabled.intraday });
+  const dailyByProjectQ = useDailyByProject(dailyByProjectParams, {
+    enabled: enabled.dailyProject,
+  });
+  const dailyByMachineQ = useDailyByMachine(dailyByMachineParams, {
+    enabled: enabled.dailyMachine,
+  });
 
   // The assembly memo keys on the request's render-stable fields plus each
   // query's data/status — NOT the `request` object itself, which is fresh
@@ -150,7 +144,7 @@ export function useChartSource(input: {
   // `intraday.bucketMs`, feeds the query key alone and is never read by the
   // assembly). Granular query-field deps mirror the retired six components'
   // memos: TanStack's result object is new each render, but `.data` is stable.
-  return useMemo(
+  const source = useMemo(
     () =>
       resolveChartSource({
         ghostOverlay,
@@ -215,4 +209,19 @@ export function useChartSource(input: {
       projectAxis.index,
     ],
   );
+  // A round's answers land one by one; the chart changes once it settles,
+  // with the Today tile (ADR-0176). The key is every query's params plus what
+  // the assembly reads beside them; the `daily-flat` path's `chart` slice
+  // follows the Span and these filters.
+  const holdKey = JSON.stringify({
+    span,
+    chartStyle,
+    ghostOverlay,
+    timeFormat,
+    request,
+    intraday: intradayParams,
+    dailyByProject: dailyByProjectParams,
+    dailyByMachine: dailyByMachineParams,
+  });
+  return useRoundHeld(source, holdKey, !source.isLoading);
 }

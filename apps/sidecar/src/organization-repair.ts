@@ -21,8 +21,8 @@ import type { FleetForgetResult } from "./fleet";
 
 // The one-shot repair of already-synced history (ADR-0098). Once the walk has
 // classified sessions as holding foreign events, drop THIS machine's rows for
-// those sessions from the hub archive (ADR-0063's forget — the epoch bump
-// reseeds every replica) and only their excluded keys from the local archive
+// those sessions from the hub archive (ADR-0063's forget, which each
+// replica applies as a deletion, ADR-0100) and only their excluded keys from the local archive
 // (#375: the admitted rows stay, and no pair is barred), then rebuild so the
 // engine is derived from the pruned copies. The ordinary re-push then restores
 // a mixed session's admitted rows on the Hub. Safe by construction: a session

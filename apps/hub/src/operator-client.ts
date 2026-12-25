@@ -33,7 +33,7 @@ import { HUB_PROTOCOL_MISMATCH } from "./server";
 // only, as serve.lock is (§3).
 //
 // The lock answers, never a /healthz probe on hub.json's port, which may have
-// changed under a running daemon (§3; ADR-0126 §6 as ADR-0127 amends it):
+// changed under a running daemon (§3):
 //
 // - Free: this call takes it and hands it back, and the command edits the
 //   files under it, then lets it go. `status`, which edits nothing, refuses
@@ -49,9 +49,8 @@ import { HUB_PROTOCOL_MISMATCH } from "./server";
 //   process holds the lock. The call waits, and the wait ends one of three
 //   ways: the port recorded, and the daemon reached; the lock let go by a
 //   holder that never recorded a port, and taken here; or the lock let go
-//   after this call saw a port, which exits 1 at once (below). So §7's exit 5
-//   for another command is not used: one that outlasts the wait is the
-//   deadline's exit 1.
+//   after this call saw a port, which exits 1 at once (below). Another
+//   command that outlasts the wait is the deadline's exit 1, never exit 5.
 //
 // A lock freed after a port was seen is a Hub that stopped while the command
 // waited, most likely `systemctl --user restart`'s gap between the old daemon

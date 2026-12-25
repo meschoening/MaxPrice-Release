@@ -44,6 +44,10 @@ export type CodexBootDeps = {
   // publish of both Home memberships, each after ChatGPT's moved.
   installHome: (home: HomeMembership | null) => void;
   publishHomes: () => void;
+  // The project slugs of a batch just appended, for the identity prober
+  // (ADR-0178). Called with no await after the append, so no request can see
+  // the new usage before its probe is pending.
+  noticeSlugs: (slugs: Iterable<string>) => void;
   // After a batch of Codex rows changed the live store `changed` rows.
   appended: (changed: number) => void;
   rebuild: () => Promise<void>;
@@ -217,7 +221,11 @@ export function createCodexBoot(deps: CodexBootDeps): CodexBoot {
   // Codex rows into the live store (through the accessor: a rebuild swaps
   // it). A first pick of ChatGPT's Home rebuilds under it.
   function append(rows: readonly CodexRecord[]): void {
-    if (rows.length > 0) deps.appended(deps.getStore().appendCodex(rows));
+    if (rows.length > 0) {
+      const changed = deps.getStore().appendCodex(rows);
+      deps.noticeSlugs(new Set(rows.map((row) => row.projectSlug)));
+      deps.appended(changed);
+    }
     // The rows the empty sets refused are admitted by the rebuild's walk, and
     // reported once it is installed; the readings they refused, by a feed
     // from the start.

@@ -1,31 +1,70 @@
-import type {
-  BucketRow,
-  DailyByProjectResponse,
-  DailyRow,
-  DateRangePreset,
-  IntradayResponse,
+import {
+  formatWallClock,
+  tzClockParts,
+  type BucketRow,
+  type DailyByProjectResponse,
+  type DailyRow,
+  type DateRangePreset,
+  type IntradayResponse,
+  type TimeFormat,
 } from "@maxprice/shared";
+import { monthDayText, monthYearText } from "./date-range-words";
 
 // A project row's trend (ADR-0167 §3): its cost over the Date range, like every
 // other figure in the row (ADR-0068), by hour on Today, by day on This week
-// and 30 days, by week on 90 days and by month on All time. Composed from the
+// and 30 days, and by week on 90 days and All time. Composed from the
 // per-project series the intraday and daily reports already carry, so there
 // is no new report and no new wire shape (ADR-0167's consequence).
 //
 // Pure, so the bucketing is testable without the page's queries.
 
-export type TrendStep = "hour" | "day" | "week" | "month";
+export type TrendStep = "hour" | "day" | "week";
 
 export function trendStep(range: DateRangePreset): TrendStep {
   if (range === "today") return "hour";
-  if (range === "90d") return "week";
-  if (range === "all") return "month";
+  if (range === "90d" || range === "all") return "week";
   return "day";
 }
 
-// The trend column's title names its step: "Trend, by day".
-export function trendTitle(step: TrendStep): string {
-  return `Trend, by ${step}`;
+// The first day the trend covers, as YYYYMMDD: a dated bound as it is, the
+// local date of a set-start Week's instant, and on All time (no bound) the
+// earliest first activity among the projects in view, if there is any.
+export function trendFirstDay(
+  since: string | undefined,
+  extentSince: string | undefined,
+  tz: string | undefined,
+): string | undefined {
+  if (since === undefined) return extentSince;
+  if (/^\d{8}$/.test(since)) return since;
+  const p = tzClockParts(since, tz);
+  return `${p.year}${String(p.month).padStart(2, "0")}${String(p.day).padStart(2, "0")}`;
+}
+
+const STEP_WORDS: Record<TrendStep, string> = { hour: "an hour", day: "a day", week: "7 days" };
+
+// The trend column's title: the line's two ends, like a small axis, and a
+// tooltip that names the step. `firstDay` is `trendFirstDay`'s, undefined when
+// All time has nothing in view, which leaves both ends empty; `today` is
+// YYYYMMDD. A line that covers only today has no start of its own.
+export function trendHeading(opts: {
+  range: DateRangePreset;
+  firstDay: string | undefined;
+  today: string;
+  timeFormat: TimeFormat;
+}): { start: string; end: string; tooltip: string } {
+  const { range, firstDay, today, timeFormat } = opts;
+  const tooltip = `Trend: each point is ${STEP_WORDS[trendStep(range)]}`;
+  if (range === "today") {
+    // Any UTC midnight, read in UTC: the words for 00:00 in the user's format.
+    return { start: formatWallClock(0, { tz: "UTC", timeFormat }), end: "Now", tooltip };
+  }
+  if (firstDay === undefined) return { start: "", end: "", tooltip };
+  if (firstDay === today) return { start: "", end: "Today", tooltip };
+  // Only All time reaches back far enough for the year to matter, and a full
+  // date with its year is wider than the column.
+  const earlierYear = range === "all" && firstDay.slice(0, 4) < today.slice(0, 4);
+  const start = (earlierYear ? monthYearText(firstDay) : monthDayText(firstDay)) ?? "";
+  return { start, end: "Today", tooltip };
 }
 
 // Every calendar date from `first` to `last`, inclusive, as YYYY-MM-DD. Both
@@ -53,7 +92,7 @@ function civil(ymd: string): number | null {
 
 // The day buckets' costs, rolled up to the step. A week is seven days counted
 // back from the last day, so the newest point is always a whole week ending
-// today and only the oldest may be short. A month is the calendar month.
+// today and only the oldest may be short.
 export function rollUp(
   days: readonly string[],
   costs: readonly number[],
@@ -61,30 +100,17 @@ export function rollUp(
 ): number[] {
   if (step === "day" || step === "hour") return [...costs];
   const out: number[] = [];
-  if (step === "week") {
-    const n = days.length;
-    const first = n % 7;
-    if (first > 0) out.push(sum(costs.slice(0, first)));
-    for (let i = first; i < n; i += 7) out.push(sum(costs.slice(i, i + 7)));
-    return out;
-  }
-  let month = "";
-  days.forEach((day, i) => {
-    const m = day.slice(0, 7);
-    if (m !== month) {
-      month = m;
-      out.push(0);
-    }
-    out[out.length - 1] = (out[out.length - 1] ?? 0) + (costs[i] ?? 0);
-  });
+  const n = days.length;
+  const first = n % 7;
+  if (first > 0) out.push(sum(costs.slice(0, first)));
+  for (let i = first; i < n; i += 7) out.push(sum(costs.slice(i, i + 7)));
   return out;
 }
 
 // How many points `rollUp` gives `days` at the step.
 export function stepCount(days: readonly string[], step: TrendStep): number {
   if (step === "day" || step === "hour") return days.length;
-  if (step === "week") return Math.ceil(days.length / 7);
-  return new Set(days.map((d) => d.slice(0, 7))).size;
+  return Math.ceil(days.length / 7);
 }
 
 function sum(xs: readonly number[]): number {

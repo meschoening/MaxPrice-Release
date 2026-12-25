@@ -1250,10 +1250,6 @@ em.finder-end {
   letter-spacing: -0.045em;
   line-height: 1.05;
   white-space: nowrap;
-  transform-origin: left center;
-}
-.live-fig.bump {
-  animation: glass-bump 0.35s ease;
 }
 /* The unpriced chip beside a figure keeps its own size. */
 .live-fig .unpriced-chip {
@@ -2234,7 +2230,10 @@ a.live-rw:hover {
 .projects-heads:hover {
   background: none;
 }
+/* The trend's title is its line's two ends, one over each edge. */
 .projects-heads .tr {
+  display: flex;
+  justify-content: space-between;
   color: inherit;
 }
 .projects-heads > * {
@@ -2510,7 +2509,7 @@ a.live-rw:hover {
    active, and the header's dates and Merges). */
 @container content (max-width: 859.98px) {
   .projects {
-    --pj-tr: 64px;
+    --pj-tr: 96px;
   }
   .projects-range .long {
     display: none;
@@ -2721,23 +2720,6 @@ a.live-rw:hover {
   background: var(--raised);
   border: 1px solid var(--raised-border);
   box-shadow: var(--raised-shadow);
-}
-
-/* --- motion (ADR-0088): the contract's per-surface piece — the tile value
-   bump (the connection halo and the refresh pill's crossfade went with the
-   refresh pill, ADR-0162). The shared
-   primitives (--ease-glass, glass-pulse, the prefers-reduced-motion kill)
-   are packages/glass/index.css; the chart's 450ms morph and its wipe and grow
-   entrances sit with the chart recipe above; the FLIP glide is use-flip-list.ts. --- */
-/* Tile value bump: scale 1 → 1.035 → 1, 350ms ease, origin left. */
-@keyframes glass-bump {
-  0%,
-  100% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.035);
-  }
 }
 
 /* ============================================================

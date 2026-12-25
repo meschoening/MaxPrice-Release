@@ -11,7 +11,7 @@ name: guide
 # checks out the commit the release run built (on dispatch, `main`) and
 # deploys only when a `v*` tag points at it whose release here is not a draft.
 # So the guide goes live when the downloads do, at `publish`, without waiting
-# for verify-updater's channel flip; a release run that failed before
+# for verify-updater to switch the channel; a release run that failed before
 # `publish` deploys nothing, and neither does a dispatch over a mirrored tree
 # whose release never published. Every path that stops short of the deploy,
 # or fails in it, leaves the previous guide serving. A skipped deploy is a

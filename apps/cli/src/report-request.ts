@@ -406,13 +406,21 @@ async function thisWeek(
 
 function isPath(value: string): boolean {
   // Neither a folder name nor a Claude Code slug can contain a POSIX separator.
-  return value.includes("/") || value === "~" || value === "." || value === "..";
+  return (
+    value.includes("/") || value === "~" || value === "." || value === ".." || isWindows(value)
+  );
+}
+
+// Another machine's absolute path, as the Path column and the hints below show it.
+function isWindows(value: string): boolean {
+  return /^[A-Za-z]:\\/.test(value);
 }
 
 // A project's directory as the parent slug the Desktop's project filter holds
 // (ADR-0061): a worktree's path names its project. The Headless client runs
 // on Linux, so the path is a POSIX one, wherever its pure tests run.
 function projectSlugOfPath(path: string, env: Env): string {
+  if (isWindows(path)) return parentProjectSlug(slugFromPath(path.replace(/\\+$/, "")));
   const expanded = path === "~" || path.startsWith("~/") ? homeDir(env) + path.slice(1) : path;
   return parentProjectSlug(slugFromPath(posix.resolve(expanded)));
 }
@@ -420,7 +428,12 @@ function projectSlugOfPath(path: string, env: Env): string {
 // A project by its path (`/…`, `~/…`, `./…`, `repos/foo`), its slug, or its folder name
 // among the projects with usage in this range, which are the Desktop's
 // project filter options (`buildProjectOptions` folds the same rows).
-function resolveProject(value: string, groups: readonly ProjectGroup[], env: Env): string {
+function resolveProject(
+  value: string,
+  groups: readonly ProjectGroup[],
+  index: IdentityIndex,
+  env: Env,
+): string {
   if (isPath(value)) return projectSlugOfPath(value, env);
   const bySlug = groups.find((g) => g.row.slug === value);
   if (bySlug !== undefined) return bySlug.row.slug;
@@ -430,7 +443,14 @@ function resolveProject(value: string, groups: readonly ProjectGroup[], env: Env
     throw new CliError(
       EXIT.USAGE,
       `'${value}' names ${named.length} projects; give its path`,
-      named.map((g) => g.row.path),
+      // A path that names this project and no other. Its own can fail to: Projects
+      // of T3 Code worktrees alone can share the repo folder they are named after
+      // (ADR-0178), and then one of its worktrees does.
+      named.map(({ row, members }) => {
+        const key = index.keyOf(row.slug);
+        const names = (path: string) => index.keyOf(projectSlugOfPath(path, env)) === key;
+        return [row, ...members].map((r) => r.path).find(names) ?? row.path;
+      }),
     );
   }
   throw new CliError(EXIT.USAGE, `no project named '${value}' has usage in this range`, [
@@ -455,7 +475,12 @@ async function settledIdentity(daemon: Daemon, stderr: Stderr): Promise<Identity
   const identity = (
     await daemon.request(PROJECT_IDENTITY_PATH, sidecarProjectIdentityResponseSchema)
   ).data;
-  return buildIdentityIndex(identity.rows, identity.self, identity.assertions);
+  return buildIdentityIndex(
+    identity.rows,
+    identity.self,
+    identity.assertions,
+    identity.directories,
+  );
 }
 
 async function projectParams(
@@ -480,7 +505,7 @@ async function projectParams(
       );
   // ADR-0062: the selection widened across Repo identity, as `useProjectAxis` does.
   return expandProjectFilter(
-    unique(values.map((value) => resolveProject(value, groups, env))),
+    unique(values.map((value) => resolveProject(value, groups, index, env))),
     index,
   );
 }

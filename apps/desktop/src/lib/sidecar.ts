@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { longQueryRequest } from "@maxprice/shared";
 import { insideTauri } from "./tauri";
 
 let cached: string | null = null;
@@ -127,5 +128,8 @@ export function resetSidecarUrl(): void {
 export async function sidecarFetch(path: string, init?: RequestInit): Promise<Response> {
   const base = await getSidecarUrl();
   const url = path.startsWith("http") ? path : `${base.replace(/\/$/, "")}${path}`;
-  return fetch(url, init);
+  const long = init?.method === undefined ? longQueryRequest(url) : null;
+  if (long === null) return fetch(url, init);
+  const headers = { ...Object.fromEntries(new Headers(init?.headers)), ...long.init.headers };
+  return fetch(long.url, { ...init, ...long.init, headers });
 }

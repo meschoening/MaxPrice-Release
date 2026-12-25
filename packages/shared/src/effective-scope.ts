@@ -14,9 +14,9 @@ export const DEFAULT_SCOPE: ScopeSetting = {
   organization: [SCOPE_ALL],
 };
 
-// The persisted Scope as the visible controls can show it (#637; ADR-0106's
-// #637 parent-decision note: "a saved Account or Membership Scope the visible
-// controls cannot show is not applied, and the UI says so"). One rule for
+// The persisted Scope as the visible controls can show it (#637; ADR-0106
+// §9: a saved Scope the controls cannot show is not applied, and Filters says
+// so). One rule for
 // every reader of `Settings.scope`: the main window and the popout
 // (`useScope`), the tray readout (`/api/readout`, whose Scope tokens the
 // shell reads off settings.json) and the status's usage connection

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import {
+  type ProjectDirectory,
   type ProjectIdentityRow,
   type ProjectMergeAssertion,
   buildIdentityIndex,
@@ -42,12 +43,14 @@ export type ProjectAxis = {
 // every downstream memo keyed on the axis.
 const NO_ROWS: ProjectIdentityRow[] = [];
 const NO_ASSERTIONS: ProjectMergeAssertion[] = [];
+const NO_DIRECTORIES: readonly ProjectDirectory[] = [];
 
 export function useProjectAxis(): ProjectAxis {
   const selected = useFilters((s) => s.projects);
   const identityQ = useProjectIdentity();
   const rows = identityQ.data?.rows ?? NO_ROWS;
   const assertions = identityQ.data?.assertions ?? NO_ASSERTIONS;
+  const directories = identityQ.data?.directories ?? NO_DIRECTORIES;
   const self = identityQ.data?.self ?? null;
 
   // TWO memos, deliberately: the fold and the filter expansion have different
@@ -58,7 +61,10 @@ export function useProjectAxis(): ProjectAxis {
   // presentation change cascaded into work that has nothing to do with it.
   // Splitting on the real dep boundary makes `index` change only when the
   // directory does.
-  const index = useMemo(() => buildIdentityIndex(rows, self, assertions), [rows, self, assertions]);
+  const index = useMemo(
+    () => buildIdentityIndex(rows, self, assertions, directories),
+    [rows, self, assertions, directories],
+  );
   return useMemo<ProjectAxis>(
     () => ({ selected, projectParams: expandProjectFilter(selected, index), index, self }),
     [selected, index, self],

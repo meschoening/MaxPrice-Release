@@ -132,8 +132,8 @@ export type ServeLockRetry = {
 // it or cancel it. Nothing before it reads hub.json or writes a record: a
 // serve still waiting here has bound nothing. No command's take retries
 // (takeLockOrHolder, takeVerbLock); reachHub looks again on its own poll, as
-// before. The Headless client keeps usage-core's single take (ADR-0127's
-// banner of 2026-10-24 says why).
+// before. The Headless client keeps usage-core's single take (ADR-0127
+// §2 says why).
 export async function takeServeLock(
   dataDir: string,
   env: Env,
