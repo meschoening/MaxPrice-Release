@@ -1,6 +1,6 @@
 {
   "name": "@maxprice/usage-core",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -34,7 +34,7 @@
     "./update-check": "./src/update-check.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/checks/usage-core.tsbuildinfo",
     "test": "TZ=America/Chicago BUN_JSC_useConcurrentJIT=0 bun test"
   },
   "dependencies": {

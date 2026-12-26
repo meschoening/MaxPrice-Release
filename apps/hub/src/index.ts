@@ -779,13 +779,14 @@ async function serve(): Promise<number> {
   // The Hub's Gateways (ADR-0141 §5, §7, §9): the URL list in gateways.json,
   // each management key in the key store beside the session keys (in
   // secrets.json's `gateways` where openKeyStore uses the file, elsewhere `gateway-credential/<id>` in the
-  // keychain), the 7-day record feed in gateway-records.json. Neither file is
+  // keychain), the 7-day record feed in gateway.sqlite. Neither file is
   // written until a Gateway is connected or a record arrives. Drained from
   // `ready` on, after the keys' boot; stopped by the teardown.
+  const gatewayRecords = createGatewayRecordsStore({ path: join(dataDir, GATEWAY_RECORDS_FILE) });
   const hubGateways = createGatewayDrainer({
     registry: createGatewayRegistry({ path: join(dataDir, GATEWAY_REGISTRY_FILE) }),
     keyStore: openGatewayKeyStore(dataDir),
-    records: createGatewayRecordsStore({ path: join(dataDir, GATEWAY_RECORDS_FILE) }),
+    records: gatewayRecords,
     fanout,
     resolver: hubKeys,
   });
@@ -969,8 +970,9 @@ async function serve(): Promise<number> {
         pollSet.stop();
         await poller.stop();
         // No drain in flight once this resolves: a drained batch is stored
-        // before the feed's last write.
+        // before the feed's file closes. A push after that is a 500.
         await hubGateways.stop();
+        gatewayRecords.close();
         await sampleStore.flush();
         await fleetEvents.close();
         fanout.close();

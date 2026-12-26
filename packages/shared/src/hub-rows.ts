@@ -251,13 +251,6 @@ export function noFreshReading(state: HubDaemonState): boolean {
 
 // ── Tray popout rows (ADR-0050, map #89) ─────────────────────────────────────
 
-// The popout's Hub dot breathes only while the state is expected to change on
-// its own — starting resolves, online samples tick; fault states hold still
-// (T1: a pulsing fault reads as "working on it", which a fault is not).
-export function hubDotPulse(state: HubDaemonState): boolean {
-  return state === "starting" || state === "online";
-}
-
 // The popout's compressed Claude-account vocabulary: KEY_CLAUSE capitalized,
 // so the row and the tooltip clause can never drift apart. The console card
 // keeps the shared usageConnectionLabel ("Session expired" …) — the popout is

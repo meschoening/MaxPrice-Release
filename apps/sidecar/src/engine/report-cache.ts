@@ -69,7 +69,7 @@ import { defaultTimeZone } from "./timezone";
 //     store's date filter (`inLocalDateWindow`). One entry serves every
 //     window, so the renderer's moving `until` (today) churns no key, and the
 //     Today tile is the same entry's today bucket. Each kept row is one fold
-//     of its date's events in (timestamp, seq) order, and `sumDailyTotals`
+//     of its date's events in (timestamp, rank) order, and `sumDailyTotals`
 //     folds the kept rows in date order — `aggregateDaily`'s own order over
 //     the window's events. Only local-date bounds slice: an instant bound
 //     (ADR-0083) cuts inside a date, so the cache refuses it and the handler
@@ -114,36 +114,26 @@ import { defaultTimeZone } from "./timezone";
 // beside the aggregators that also run them, so a cached response and a pure
 // one come out of literally the same code.
 //
-// THE SEQ-STAMPING RULE. Buckets must fold events in the store's stable sort
-// order — ascending timestamp, ties by map-insertion order — or first-seen
-// `modelsUsed` ordering and float-sum byte-parity break. Map-insertion order is
-// not readable off an event, so the cache replicates it as a per-object seq in
-// a WeakMap: rebind stamps the FULL current snapshot in one walk of the
-// store's `stampInsertionOrder()` — MAP order, never the sorted `query()` — and the
-// feed handler stamps EVERY change before any entry work — a new key gets
-// `nextSeq++` (map-append: sorts after ties, exactly like the store), a
-// replacement INHERITS `seq(replaced)` (`Map.set` keeps the original position,
-// so the replacement must keep the original tie rank). Seqs must encode MAP
-// rank, because inheritance keeps a stamp alive across replacements that may
-// change the timestamp: under map-rank seqs, (timestamp, seq) === the store's
-// stable sort (which tie-breaks by exactly that map rank) no matter what
-// timestamp a replacement carries. A sorted-walk pre-stamp ranks DIFFERENT
-// timestamps by time, so a replacement that moved its timestamp onto an
-// exact-ms tie inherited a meaningless rank and folded in the wrong tie order
-// (the pinned "moves onto an exact tie" regression test). Stamping is
-// unconditional — even with zero live entries — because a later entry's
-// buckets will binary-insert these same objects by (timestamp, seq).
+// THE RANK RULE. Buckets must fold events in the store's stable sort order —
+// ascending timestamp, ties by map-insertion order — or first-seen `modelsUsed`
+// ordering and float-sum byte-parity break. The store keeps a row's place in its
+// map's insertion order on the row, as `StoredEvent.rank` (store.ts), and the
+// cache only reads it: (timestamp, rank) IS the store's stable sort, whatever
+// timestamp a replacement carries, because a replacement inherits the displaced
+// row's rank as `Map.set` keeps its place (the pinned "moves onto an exact tie"
+// regression test). A row's rank never changes while it is in the map, so a
+// bucket's order holds for as long as it holds the row. The cache keeps no
+// per-row state of its own: it once kept the ranks in a WeakMap keyed by the
+// rows, whose whole table the collector walked on every collection (ADR-0057).
 //
 // THE REBIND RULE. `onChanged` is per-store, and the fleet path swaps the
 // whole EventStore in-session — so every public method starts with a
 // synchronous `rebind()`: if `getStore()` returns a different store, it
 // unsubscribes the old feed, clears ALL family entries (a swapped store is a
-// different corpus), resubscribes, and pre-stamps the new store's full sorted
-// snapshot BEFORE any await can let feed batches interleave. The store's
-// initial scan emits feed batches before `ready` resolves; the rebind-time
-// full-snapshot pre-stamp makes subscription timing irrelevant — anything
-// already in the store is stamped by the walk, anything later is stamped by
-// the feed.
+// different corpus), and resubscribes BEFORE any await can let feed batches
+// interleave. The store's initial scan emits feed batches before `ready`
+// resolves; subscription timing is irrelevant, because every row in the store
+// carries its rank whether or not the cache was listening when it arrived.
 //
 // THE PRICING RULE. Cost is priced AT FOLD TIME from mutable module state —
 // `computeCostBreakdownInto` reads `activePricingSnapshot()` — so every memoized
@@ -155,8 +145,7 @@ import { defaultTimeZone } from "./timezone";
 // injectable so the wiring is explicit at the call site) is compared to
 // `boundPricing`, and a change clears ALL family entries — the corpus is the
 // same, but every fold of it is priced wrong — while the store subscription
-// and the seq stamps stay (neither depends on prices). No pricing generation
-// rides the entry key: a keyed generation would keep the old-price entries
+// stays (it does not depend on prices). No pricing generation rides the entry key: a keyed generation would keep the old-price entries
 // alive under the LRU until evicted, for zero reuse. Accepted residual: a
 // query whose refold straddles a swap serves mixed prices at most once — the
 // next query's rebind sees the new identity and drops the entry — the same
@@ -177,8 +166,8 @@ import { defaultTimeZone } from "./timezone";
 // `store.presumption()` is compared to `boundPresumption`, and a change clears
 // ALL family entries — the corpus is untouched (a Home change, ours or a
 // peer's, moves no row and re-walks nothing), but every owner-less row may now
-// resolve under a different Organization — while the store subscription and
-// the seq stamps stay (neither depends on the presumption). The value comes
+// resolve under a different Organization — while the store subscription
+// stays (it does not depend on the presumption). The value comes
 // from the STORE, which is its ONE source: the cache takes no injectable of
 // its own, so an entry's retained axis matcher and the cold build's
 // `store.query` resolve through the same rule rather than two copies of it.
@@ -244,7 +233,7 @@ import { defaultTimeZone } from "./timezone";
 // change — and pin each `replaced` event — for the process lifetime.
 // A pending change may overlap the build's snapshot (the batch applied to the
 // store before the snapshot was taken), so the bucket ops are idempotent:
-// `binaryInsert` skips when the (timestamp, seq) key is already resident —
+// `binaryInsert` skips when the (timestamp, rank) key is already resident —
 // same object or a replacement-chain sibling, which in-order replay always
 // heals — and `binaryRemove` removes only the exact object it was asked for.
 //
@@ -252,7 +241,7 @@ import { defaultTimeZone } from "./timezone";
 // brand-new tmp map and swaps the result in — NEVER into a retained acc. Two
 // invariants depend on this: float sums are order-sensitive (byte-parity with
 // the pure aggregators requires each acc to be one clean fold in (timestamp,
-// seq) order), and `assembleSessions`' flushed rows alias the buckets' live
+// rank) order), and `assembleSessions`' flushed rows alias the buckets' live
 // `ModelBreakdown` objects — folding into a retained bucket would retroactively
 // mutate previously-emitted responses.
 
@@ -441,51 +430,49 @@ function familyKey(c: Canon, extra?: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Bucket membership arrays — (timestamp, seq)-ordered binary insert/remove
+// Bucket membership arrays — (timestamp, rank)-ordered binary insert/remove
 // ---------------------------------------------------------------------------
 
-type SeqOf = (e: StoredEvent) => number;
-
-// The bucket order: ascending timestamp, ties by seq — the store's stable sort
-// order (see THE SEQ-STAMPING RULE). Plain string compare on ISO timestamps.
-function compareEvents(a: StoredEvent, b: StoredEvent, seqOf: SeqOf): number {
-  return a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : seqOf(a) - seqOf(b);
+// The bucket order: ascending timestamp, ties by rank — the store's stable sort
+// order (see THE RANK RULE). Plain string compare on ISO timestamps.
+function compareEvents(a: StoredEvent, b: StoredEvent): number {
+  return a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : a.rank - b.rank;
 }
 
 // Lower bound: the first index whose element sorts >= `e`.
-function lowerBound(events: StoredEvent[], e: StoredEvent, seqOf: SeqOf): number {
+function lowerBound(events: StoredEvent[], e: StoredEvent): number {
   let lo = 0;
   let hi = events.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
     const at = events[mid];
-    if (at !== undefined && compareEvents(at, e, seqOf) < 0) lo = mid + 1;
+    if (at !== undefined && compareEvents(at, e) < 0) lo = mid + 1;
     else hi = mid;
   }
   return lo;
 }
 
-// Insert `e` at its (timestamp, seq) position. Returns false — untouched —
+// Insert `e` at its (timestamp, rank) position. Returns false — untouched —
 // when an element with the SAME key is already resident: either `e` itself
 // (a pending-replay overlap re-offering a snapshot member) or its
-// replacement-chain sibling (same inherited seq; one dedup key must never
+// replacement-chain sibling (same inherited rank; one dedup key must never
 // occupy two rows, and in-order replay converges the resident to the store's
 // live row — see the module header's idempotence note).
-function binaryInsert(events: StoredEvent[], e: StoredEvent, seqOf: SeqOf): boolean {
-  const at = lowerBound(events, e, seqOf);
+function binaryInsert(events: StoredEvent[], e: StoredEvent): boolean {
+  const at = lowerBound(events, e);
   const resident = events[at];
-  if (resident !== undefined && compareEvents(resident, e, seqOf) === 0) return false;
+  if (resident !== undefined && compareEvents(resident, e) === 0) return false;
   events.splice(at, 0, e);
   return true;
 }
 
 // Remove exactly the object `e` — located by binary search on its unique
-// (timestamp, seq) key, then verified by IDENTITY: a pending-replay overlap
+// (timestamp, rank) key, then verified by IDENTITY: a pending-replay overlap
 // can ask to remove a `replaced` that was never resident (or whose key slot
 // holds its chain successor), and that must be a tolerated miss, never the
 // removal of a different object. Returns whether anything was removed.
-function binaryRemove(events: StoredEvent[], e: StoredEvent, seqOf: SeqOf): boolean {
-  const at = lowerBound(events, e, seqOf);
+function binaryRemove(events: StoredEvent[], e: StoredEvent): boolean {
+  const at = lowerBound(events, e);
   if (events[at] !== e) return false;
   events.splice(at, 1);
   return true;
@@ -495,7 +482,7 @@ function binaryRemove(events: StoredEvent[], e: StoredEvent, seqOf: SeqOf): bool
 // Entries and families
 // ---------------------------------------------------------------------------
 
-// One bucket: its member events in (timestamp, seq) order — the cache's OWN
+// One bucket: its member events in (timestamp, rank) order — the cache's OWN
 // array, binary-maintained — and the memoized fold result. `dirty` means `acc`
 // is stale (or never folded); `acc === null` on a clean bucket means the fold
 // produced no row.
@@ -576,19 +563,6 @@ export function createReportCache(opts: {
   // phantom swap on its first rebind.
   let boundPresumption: Presumption = NO_PRESUMPTION;
   let unsubscribe: (() => void) | null = null;
-
-  // The seq stamps (see THE SEQ-STAMPING RULE). WeakMap keyed on the exact
-  // StoredEvent objects — a replaced object's stamp dies with it.
-  const seq = new WeakMap<StoredEvent, number>();
-  let nextSeq = 0;
-
-  const seqOf: SeqOf = (e) => {
-    const s = seq.get(e);
-    // Unreachable when the stamping rule holds: every object a bucket can
-    // contain came off a pre-stamped snapshot or a stamped feed batch.
-    if (s === undefined) throw new Error("report-cache: unstamped StoredEvent");
-    return s;
-  };
 
   // --- the sessions family -------------------------------------------------
 
@@ -723,7 +697,7 @@ export function createReportCache(opts: {
     beginRefold: (q) => {
       // Fresh acc per refold — NEVER retained (module header). The machine
       // rollups and each nested slug sub-acc are independent accumulators fed
-      // by the same (timestamp, seq) walk — `foldMachineEvent` IS the pure
+      // by the same (timestamp, rank) walk — `foldMachineEvent` IS the pure
       // path's per-machine body.
       const acc = emptyMachineAcc(q.includeProjects === true);
       return {
@@ -747,7 +721,7 @@ export function createReportCache(opts: {
 
   function rebind(): void {
     // Pricing first: a swapped snapshot drops every entry but keeps the store
-    // binding — the feed subscription and the seq stamps are price-agnostic.
+    // binding — the feed subscription is price-agnostic.
     // (Checked before the store early-return, or a swap that lands with the
     // store unchanged would never be seen.)
     const pricing = getPricing();
@@ -776,33 +750,14 @@ export function createReportCache(opts: {
     for (const family of families) family.entries.clear();
     boundStore = store;
     unsubscribe = store.onChanged(handleChanges);
-    // Pre-stamp: assign seq to the FULL current snapshot in MAP-INSERTION
-    // order (THE SEQ-STAMPING RULE — seqs must encode map rank, or a
-    // replacement's inherited seq mis-ranks a moved-timestamp tie),
-    // synchronously, before ANY await can let feed events interleave. Feed
-    // stamps issued later are strictly greater, matching map-append order for
-    // new keys. The STORE drives the walk (`stampInsertionOrder`), so no live
-    // iterator over its private dedup map ever escapes to this side.
-    store.stampInsertionOrder((e) => {
-      if (!seq.has(e)) seq.set(e, nextSeq++);
-    });
   }
 
   // --- the change feed -----------------------------------------------------
 
   function handleChanges(changes: readonly StoreChange[]): void {
-    // Stamp ALWAYS, before any entry work, even with zero entries: a later
-    // entry's binary inserts key on these stamps. New key → nextSeq++
-    // (map-append sorts after ties); replacement → seq(replaced) (Map.set
-    // keeps the original position, so the tie rank is inherited).
-    for (const { event, replaced } of changes) {
-      const inherited = replaced === null ? undefined : seq.get(replaced);
-      if (event !== null) seq.set(event, inherited ?? nextSeq++);
-    }
-    // HARDENING, not a bug fix: no throw can reach here today — `rebind`
-    // pre-stamps the full snapshot synchronously (so `seqOf` cannot miss), and
-    // an invalid `tz` is 400-rejected at the HTTP boundary long before it can
-    // reach a fold. But the store deliberately swallows a listener throw so a
+    // HARDENING, not a bug fix: no throw can reach here today — an invalid
+    // `tz` is 400-rejected at the HTTP boundary long before it can reach a
+    // fold. But the store deliberately swallows a listener throw so a
     // downstream cache can never break ingest, which leaves the CACHE owing
     // itself a compensating action: a partial fan-out would leave earlier
     // entries applied and later ones not, every one of them still `built`,
@@ -872,7 +827,7 @@ export function createReportCache(opts: {
         const key = family.bucketOf(replaced, entry.q);
         if (key !== null) {
           const bucket = entry.buckets.get(key);
-          if (bucket !== undefined && binaryRemove(bucket.events, replaced, seqOf)) {
+          if (bucket !== undefined && binaryRemove(bucket.events, replaced)) {
             bucket.acc = null;
             bucket.dirty = true;
             if (bucket.events.length === 0) entry.buckets.delete(key);
@@ -887,7 +842,7 @@ export function createReportCache(opts: {
             bucket = { events: [], acc: null, dirty: true };
             entry.buckets.set(key, bucket);
           }
-          if (binaryInsert(bucket.events, event, seqOf)) {
+          if (binaryInsert(bucket.events, event)) {
             bucket.acc = null;
             bucket.dirty = true;
           }
@@ -947,7 +902,7 @@ export function createReportCache(opts: {
   }
 
   // Cold build: PARTITION ONLY (module header). The store snapshot is already
-  // in (timestamp, seq) order — the pre-stamp/feed rules guarantee it — so a
+  // in (timestamp, rank) order — THE RANK RULE guarantees it — so a
   // plain push keeps every bucket sorted. Every touched bucket starts dirty;
   // `refoldDirty` does all the folding. The snapshot array is never mutated by
   // the store (appends build a NEW snapshot), so iterating it across yields is

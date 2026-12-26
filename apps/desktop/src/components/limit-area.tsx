@@ -5,36 +5,34 @@ import { usageTone, type TimeDisplay } from "@maxprice/shared";
 import { SETTINGS_ACCOUNTS_ANCHOR, settingsConnectPath } from "@/lib/connect-flow";
 import {
   lastReadText,
+  limitRowWords,
   passedWords,
   resetPhrase,
-  resetWords,
   restLink,
   topWindow,
   windowInTime,
   type CreditLine,
   type LimitArea,
   type LimitCard,
+  type LimitRowWords,
   type LimitWindowView,
+  type NameApart,
 } from "@/lib/limit-area";
-import {
-  CHATGPT_UNREADABLE_WORDS,
-  CODEX_LOGIN_COMMAND,
-  CODEX_WAITING_EXPLAINED,
-} from "@/lib/chatgpt-connection";
+import { CODEX_LOGIN_COMMAND, CODEX_WAITING_EXPLAINED } from "@/lib/chatgpt-connection";
 import { capitalized, cn } from "@/lib/utils";
 import { MembershipNameView } from "./membership-name";
 import { ProviderMark } from "./provider-mark";
 import { StateLine } from "./state-lines";
 
 // Live's Limits (ADR-0165 §3): one Container. Two or more Memberships are
-// rows, most used first, each one line (the Organization, a meter of its most
-// used window, that window and its reset in words, the percent) that opens in
-// place to every window; four show, then a link opens the rest. One
-// Membership has nothing to rank, so its name sits in the head and each of its
-// windows is a row drawn as its stretch of time (ADR-0171). Every
-// number is one Membership's own window, never a sum. The percent stays in
-// the text colour; the meter alone turns amber or red (ADR-0161 §6). The
-// rules are `lib/limit-area.ts`.
+// rows, most used first, each one line in columns the list shares (the
+// Account, its plan word, a meter of its most used window, the percent, that
+// window and its reset; #930) that opens in place to every window; four show,
+// then a link opens the rest. One Membership has nothing to rank, so its name
+// sits in the head and each of its windows is a row drawn as its stretch of
+// time (ADR-0171). Every number is one Membership's own window, never a sum.
+// The percent stays in the text colour; the meter alone turns amber or red
+// (ADR-0161 §6). The rules are `lib/limit-area.ts`.
 //
 // ChatGPT's Memberships rank in the same rows, each led by its Provider's
 // mark while both Providers show, and a Credits list sits under the rows (or
@@ -148,11 +146,7 @@ function LimitRows({
   const shown = all ? area.cards : area.cards.slice(0, area.top);
   return (
     <>
-      <div
-        className={
-          area.cards.some((c) => c.chatgpt !== null) ? "live-lrows live-lrows-wide" : "live-lrows"
-        }
-      >
+      <div className="live-lrows">
         {shown.map((card) => (
           <LimitRow
             key={card.key}
@@ -173,24 +167,6 @@ function LimitRows({
   );
 }
 
-// The words in a row's place of a percent, by state.
-const ROW_CAPTION: Partial<Record<LimitCard["state"], string>> = {
-  stale: "Key expired",
-  "not-connected": "Not connected",
-  unreadable: "Not readable right now",
-  "no-limits": "No usage limits reported",
-};
-
-// A ChatGPT row's words where its top window's are: no reading yet, no
-// supported limit (a reading that shows no window, ADR-0173), or the
-// window's, with `Not readable now` after them for an Unreadable membership.
-function chatgptCaption(card: LimitCard, top: LimitWindowView | null, nowMs: number): string {
-  if (card.state === "no-limits") return ROW_CAPTION["no-limits"]!;
-  if (card.chatgpt?.noReading === true || top === null) return "No reading yet";
-  const words = resetWords(top, nowMs);
-  return card.chatgpt?.unreadable === true ? `${words} · ${CHATGPT_UNREADABLE_WORDS}` : words;
-}
-
 function LimitRow({
   card,
   nowMs,
@@ -206,24 +182,19 @@ function LimitRow({
 }): React.ReactElement {
   const stale = card.state === "stale";
   const top = topWindow(card);
-  const caption =
-    card.chatgpt !== null
-      ? chatgptCaption(card, top, nowMs)
-      : (ROW_CAPTION[card.state] ?? (top !== null ? resetWords(top, nowMs) : ""));
   return (
     <div className={cn("live-lr", open && "open")} data-state={card.state}>
       <button type="button" className="live-lh" aria-expanded={open} onClick={onToggle}>
-        {/* Organization · Account while the rows span Accounts: two
-            Memberships of one Organization differ only there (#619). */}
-        <b className={cn("live-ln", marks && "marked")}>
+        <span className="live-lid">
           {marks ? <ProviderMark provider={card.provider} /> : null}
-          <MembershipNameView
-            name={{ organization: card.organizationLabel, account: card.accountLabel }}
-          />
-        </b>
+          <b className="live-lacct" title={card.account}>
+            {card.account}
+          </b>
+        </span>
+        <PlanCell card={card} />
         <Meter window={top} stale={stale} />
-        <span className="live-lcap">{caption}</span>
         <b className="live-lp num">{pctText(card.state === "readable" || stale ? top : null)}</b>
+        <RowWords words={limitRowWords(card, nowMs)} />
         <ChevronDown className="live-chev" aria-hidden />
       </button>
       {open ? (
@@ -245,6 +216,79 @@ function LimitRow({
   );
 }
 
+// The plan word, then the Organization's own name when it has one, which shows
+// only where the card has room (globals.css). A row that needs telling apart
+// keeps its name at every width, and with no plan known the name takes the
+// plan's place. The title always holds both.
+function PlanCell({ card }: { card: LimitCard }): React.ReactElement {
+  const { plan, organization, apart } = card;
+  if (plan === null) {
+    const name = organization ?? card.organizationLabel;
+    return (
+      <span className={cn("live-lplan", apart !== null && "apart")} title={name}>
+        <ApartName name={apart ?? { lead: "", rest: name }} />
+      </span>
+    );
+  }
+  const name = organization ?? (apart !== null ? apart.lead + apart.rest : null);
+  return (
+    <span
+      className={cn("live-lplan", apart !== null && "apart")}
+      title={name === null ? plan : `${plan} · ${name}`}
+    >
+      <span className="live-lpw">{plan}</span>
+      {apart !== null ? (
+        <>
+          <span className="live-lsep"> · </span>
+          <ApartName name={apart} />
+        </>
+      ) : name !== null ? (
+        <span className="live-lorg">{` · ${name}`}</span>
+      ) : null}
+    </span>
+  );
+}
+
+function ApartName({ name }: { name: NameApart }): React.ReactElement {
+  return (
+    <span className="live-lapart">
+      {name.lead !== "" ? <span className="live-llead">{name.lead}</span> : null}
+      {name.rest !== "" ? <span className="live-lrest">{name.rest}</span> : null}
+    </span>
+  );
+}
+
+// The limit and its reset, a column each, or a state's words across both.
+// Where the card is short of room `resets in ` leaves the screen alone: the
+// row's accessible name and the title still say it.
+function RowWords({ words }: { words: LimitRowWords }): React.ReactElement {
+  const note = words.note !== null ? <small>{words.note}</small> : null;
+  if (words.kind === "state") {
+    return (
+      <span className="live-lcap">
+        <span>{words.words}</span>
+        {note}
+      </span>
+    );
+  }
+  const reset = words.reset === null ? null : `resets in ${words.reset}`;
+  const title = [reset, words.note].filter((x) => x !== null).join(", ");
+  return (
+    <>
+      <span className="live-llim">{words.limit}</span>
+      <span className="live-lrst num" title={title === "" ? undefined : title}>
+        {words.reset !== null ? (
+          <>
+            <span className="live-lrw">resets in </span>
+            {words.reset}
+          </>
+        ) : null}
+        {note}
+      </span>
+    </>
+  );
+}
+
 // An opened row's words for one window: its percent and reset, a passed
 // window's reset, or an em dash for one with nothing open.
 function openedWords(w: LimitWindowView, nowMs: number): string {
@@ -257,15 +301,15 @@ function openedWords(w: LimitWindowView, nowMs: number): string {
 // (ADR-0171 §1): its Organization's label, then its plan word, one run of
 // text cut at its end.
 function SingleName({ card }: { card: LimitCard }): React.ReactElement {
+  // An Organization the user never renamed is its plan word already.
+  const plan = card.organization === null ? null : card.plan;
   return (
     <span
       className="live-cap live-lwho"
-      title={
-        card.plan === null ? card.organizationLabel : `${card.organizationLabel}, ${card.plan}`
-      }
+      title={plan === null ? card.organizationLabel : `${card.organizationLabel}, ${plan}`}
     >
       <b>{card.organizationLabel}</b>
-      {card.plan !== null ? <span>{`, ${card.plan}`}</span> : null}
+      {plan !== null ? <span>{`, ${plan}`}</span> : null}
     </span>
   );
 }
@@ -337,12 +381,11 @@ function WindowInTimeRow({
   );
 }
 
-// An opened row's first line: its Account and plan (ADR-0165 §3).
+// An opened row's first line: its Account, plan and Organization's own name,
+// in full whatever the closed row cut or left out (#930).
 function accountLine(card: LimitCard): string {
-  const parts = [card.account, card.plan].filter((x): x is string => x !== null);
-  const line = parts.join(", ");
-  if (!card.home) return line;
-  return line === "" ? "The Home membership." : `${line}. The Home membership.`;
+  const parts = [card.account, card.plan, card.organization].filter((x) => x !== null);
+  return `${parts.join(", ")}.${card.home ? " The Home membership." : ""}`;
 }
 
 // What mends a row with no fresh percent, in words, with its link.

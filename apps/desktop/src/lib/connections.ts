@@ -66,8 +66,6 @@ export interface StatusHead {
   tone: DotVariant;
   // The words beside the navigation.
   text: string;
-  // The good state pulses, as the Live dot did.
-  pulse: boolean;
 }
 
 const RANK: Record<DotVariant, number> = { bad: 3, warn: 2, soft: 1, good: 0 };
@@ -261,19 +259,17 @@ export function statusHead(input: ConnectionsInput, rows = connectionRows(input)
       r.tone !== "good" && r.tone !== "soft" && (w === null || RANK[r.tone] > RANK[w.tone]) ? r : w,
     null,
   );
-  if (worst !== null) return { tone: worst.tone, text: faultWords(worst, input), pulse: false };
+  if (worst !== null) return { tone: worst.tone, text: faultWords(worst, input) };
   if (input.hubSeed !== null && input.hubConnection === "connected") {
     return {
       tone: "good",
       text: `Syncing fleet history, ${seedPercent(input.hubSeed) ?? 0}%`,
-      pulse: true,
     };
   }
   return {
     tone: "good",
     text:
       input.machineCount >= 2 ? `Live from ${input.machineCount} machines` : "Live on this machine",
-    pulse: true,
   };
 }
 

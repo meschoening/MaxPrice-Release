@@ -38,9 +38,11 @@ export const LIVE_THREE_UP_MIN_CONTENT = 1400;
     `NARROW_MAX_QUERY` stops short of 800: Projects' list stands alone, and
     Session detail's facts sit under its figure. */
 export const ONE_COLUMN_MAX_QUERY = 859.98;
-/** At or under this width a Live Container's own rows compact (the `lim`
-    and `went` containers): a Limits row drops its reset words, a window its
-    reset to a line of its own, and a list row its bar. */
+/** Under 720px of its own width (the `lim` container) a Limits row leaves its
+    Organization's name to the opened row and drops `resets in` (#930). */
+export const LIVE_LIMITS_SHORT_MAX_CONTAINER = 719.98;
+/** At or under this width a row of Live's list (the `went` container) drops
+    its bar. */
 export const LIVE_ROW_COMPACT_MAX_CONTAINER = 479;
 
 /** Session detail's own Arrangements (ADR-0167 §8), floors like Live's: the

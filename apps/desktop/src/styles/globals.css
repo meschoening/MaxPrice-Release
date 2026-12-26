@@ -761,7 +761,7 @@ a.conn-fix:hover {
 /* ============================================================
    M2 — chrome + Live page recipes (Glass, ADR-0043).
    Page-level styling only; the material itself (.panel/.chip/.seg/
-   .menu/.opt/.toggle/.eyebrow/.pulse/.logo) lives in @maxprice/glass.
+   .menu/.opt/.toggle/.eyebrow/.logo) lives in @maxprice/glass.
    ============================================================ */
 
 /* Thin scrollbars on the app's scroll regions. */
@@ -1131,7 +1131,7 @@ em.finder-end {
 /* A Membership's name in its two parts (`MembershipNameView`, #638): the
    Organization's label, then the Account half, which tells two Memberships
    of one Organization apart (#619). The Popout's rows and head and Live's
-   Limits rows draw both halves; a surface that draws the label alone draws
+   Credits lines draw both halves; a surface that draws the label alone draws
    its parts (`OrganizationLabelParts`).
 
    A name that does not fit keeps its start and ends in an ellipsis, never
@@ -1141,8 +1141,8 @@ em.finder-end {
    Memberships of one Organization then read `Northwi… · Account 7b2e4d6f`
    and `Northwi… · Account 3c9a1e5f`, where cutting the whole name at its end
    would read `Northwind Labs · Acco…` twice. A name's room is its query
-   container's: the Popout's `.pname` and `.pfig-who`, Live's `.live-ln`, and
-   a Credits line's own `.mname`. */
+   container's: the Popout's `.pname` and `.pfig-who`, and a Credits line's
+   own `.mname`. */
 .mname {
   display: inline-flex;
   min-width: 0;
@@ -1186,7 +1186,7 @@ em.finder-end {
    ellipsis); past that it ends in an ellipsis (#872). Only the cap narrows
    it, never a shrink, so the label gives way first. The cap is taken from
    the room the name may take, its query container's (`.pname`, the head's
-   `.pfig-who`, Live's `.live-ln`) less what else sits in it
+   `.pfig-who`, a Credits line's `.mname`) less what else sits in it
    (`--mname-beside`), never from the name's own width, which is its
    content's: a cap taken from that cut names that fit. */
 .mname-acct {
@@ -1417,40 +1417,111 @@ em.finder-end {
   background: var(--text);
   opacity: 0.75;
 }
+/* The rows share one set of columns (#930): the Account, its plan, the bar,
+   the percent, the limit, its reset and the chevron, with no headings and no
+   lines. The Account takes its own width while there is room and ends in an
+   ellipsis past that; the bar takes what is left, never under 56px, and at
+   least 78px in a wide card, so one long email cannot starve it. The other
+   columns are as wide as their widest cell, so nothing in them is cut. */
 .live-lrows {
+  display: grid;
+  grid-template-columns:
+    minmax(72px, auto) fit-content(20%) minmax(clamp(56px, 30cqw - 130px, 78px), 1fr)
+    auto auto auto 16px;
+  column-gap: 14px;
   margin-top: 4px;
 }
-.live-lr + .live-lr {
-  border-top: 1px solid var(--hairline);
-}
+.live-lr,
 .live-lh {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(60px, 22%) minmax(0, 214px) 46px 16px;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+}
+.live-lh {
   align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: 46px;
-  padding: 4px 0;
+  height: 46px;
   text-align: left;
 }
-/* A list holding a ChatGPT row gives its words more room (`Weekly, resets in
-   5d 1h, read 40m ago`, ADR-0168 §4), capped so the names keep theirs; a
-   Claude-only list keeps the 214px it had (#801). */
-.live-lrows.live-lrows-wide .live-lh {
-  grid-template-columns: minmax(0, 1fr) minmax(60px, 16%) minmax(0, 300px) 46px 16px;
-}
-/* The query container `.mname-acct` caps its Account half against (#872). */
-.live-ln {
-  container-type: inline-size;
-  font-weight: 650;
+.live-lid {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
-.live-lcap {
+.live-lacct {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 650;
+}
+/* The plan word whole, then the Organization's name, which gives way first. */
+.live-lplan {
+  display: flex;
+  min-width: 0;
   font-size: 13px;
+  line-height: 1.3;
   color: var(--soft);
+  white-space: pre;
+}
+.live-lpw,
+.live-lsep {
+  flex: none;
+}
+.live-lorg,
+.live-llead,
+.live-lrest {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* What tells a row from its namesake (`tellApart`): the column keeps its
+   width before the Account takes any, so the part that differs always shows.
+   The start the names share gives way before it. The cap is what a 720px card
+   can spare beside the widest words, and half of what a wider one adds. */
+.live-lplan.apart {
+  min-width: auto;
+}
+.live-lapart {
+  display: flex;
+  min-width: 0;
+  max-width: calc(120px + (100cqw - 720px) / 2);
+}
+.live-llead {
+  flex: 0 1 auto;
+}
+/* Never a shrink, which a fraction of a pixel would turn into an ellipsis:
+   it is cut only where it leaves the shared start no room. */
+.live-lrest {
+  flex: none;
+  max-width: 100%;
+}
+.live-llead + .live-lrest {
+  max-width: calc(100% - 1.5em);
+}
+.live-llim,
+.live-lrst,
+.live-lcap {
+  font-size: 13px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+/* A state's words stand where the limit and its reset would. */
+.live-lcap {
+  grid-column: 5 / 7;
+}
+.live-lcap,
+.live-lrw,
+.live-lh small {
+  color: var(--soft);
+}
+.live-lh small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.25;
+}
+.live-lrst {
+  position: relative;
 }
 .live-lp {
   text-align: right;
@@ -1467,12 +1538,13 @@ em.finder-end {
   rotate: 180deg;
 }
 /* A row with no fresh percent is greyed. */
-.live-lr[data-state="stale"] :is(.live-ln, .live-lp),
-.live-lr[data-state="not-connected"] :is(.live-ln, .live-lp),
+.live-lr[data-state="stale"] :is(.live-lacct, .live-lp),
+.live-lr[data-state="not-connected"] :is(.live-lacct, .live-lp),
 .live-lsingle[data-state="stale"] .live-ltp {
   color: var(--soft);
 }
 .live-ld {
+  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1623,16 +1695,35 @@ em.finder-end {
   background: var(--ring-track);
   animation: glass-pulse 2.4s ease-in-out infinite;
 }
-/* Narrow, the caption takes a line of its own under the name, so a row
-   still says "Key expired" or "Not connected" in words. */
-@container lim (max-width: 479px) {
-  .live-lh {
-    grid-template-columns: minmax(0, 1fr) minmax(60px, 30%) 46px 16px;
-    row-gap: 2px;
+/* Under 720px of card there is no room for the Organization's name, which
+   waits for the opened row, nor for `resets in `, which stays in the row's
+   accessible name. What tells a row from its namesake takes a second small
+   line under the plan word, and it, or a name in the plan's place, is held to
+   about a plan word's width. */
+@container lim (max-width: 719.98px) {
+  .live-lorg,
+  .live-lsep {
+    display: none;
   }
-  .live-lcap {
-    grid-column: 1 / -1;
-    grid-row: 2;
+  .live-lplan {
+    min-width: auto;
+  }
+  .live-lplan.apart {
+    flex-direction: column;
+  }
+  .live-lapart {
+    max-width: 104px;
+  }
+  .live-lpw ~ .live-lapart {
+    font-size: 12px;
+    line-height: 1.25;
+  }
+  .live-lrw {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }
 
@@ -5830,19 +5921,6 @@ body.popout-window {
 }
 
 /* --- #801 slice C: ChatGPT on Live (ADR-0168 §4–§6) --------------------- */
-/* A Limits row's name led by its Provider's mark while both Providers show. */
-.live-ln.marked {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.live-ln.marked > .mname {
-  min-width: 0;
-}
-/* The mark and its gap, out of the name's room (`.mname-acct`'s cap). */
-.live-ln.marked {
-  --mname-beside: 26px;
-}
 .live-note code {
   padding: 1px 6px;
   border-radius: var(--radius-tag);

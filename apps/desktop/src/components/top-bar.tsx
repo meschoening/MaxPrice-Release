@@ -146,7 +146,7 @@ function StatusButton(): React.ReactElement {
         title={label}
         data-engine-busy={engineBusy(rows) ? "" : undefined}
       >
-        <span className={cn("dot", head.tone, head.pulse && "pulse-anim")} aria-hidden />
+        <span className={cn("dot", head.tone)} aria-hidden />
         <span className="tb-statustext">{head.text}</span>
         {manual !== null ? (
           <span className={cn("tb-refresh", manual.tone === "warn" && "warn")} aria-hidden>

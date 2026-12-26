@@ -1,6 +1,6 @@
 {
   "name": "@maxprice/hub-desktop",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "build:page": "tsc --noEmit && vite build --config vite.page.config.ts",
     "preview": "vite preview",
     "tauri": "tauri",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/checks/hub-desktop.tsbuildinfo",
     "test": "bun test"
   },
   "dependencies": {

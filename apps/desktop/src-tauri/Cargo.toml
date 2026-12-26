@@ -1,6 +1,6 @@
 [package]
 name = "maxprice-desktop"
-version = "0.11.2"
+version = "0.11.3"
 description = "MaxPrice desktop"
 authors = ["Max Schoening"]
 license = "MIT"
@@ -106,3 +106,8 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+# File and line numbers in dev and test backtraces, without the variables and types
+# only a debugger reads. For one, build with CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"

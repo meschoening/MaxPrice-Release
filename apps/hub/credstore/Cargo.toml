@@ -1,7 +1,12 @@
 [package]
 name = "maxprice-credstore"
-version = "0.11.2"
+version = "0.11.3"
 edition = "2021"
 
 [dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+# File and line numbers in dev and test backtraces, without the variables and types
+# only a debugger reads. For one, build with CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"

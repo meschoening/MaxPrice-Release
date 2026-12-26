@@ -43,3 +43,5 @@ export * from "./constant-time";
 export * from "./gateway/cliproxyapi";
 // The per-Gateway drain step the Hub and a client's fallback drain share.
 export * from "./gateway/drain-step";
+// The mechanics of each side's `gateway.sqlite` (ADR-0141 §1, §5).
+export * from "./gateway/database";

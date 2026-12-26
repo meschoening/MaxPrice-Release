@@ -1,9 +1,14 @@
-import { z } from "zod";
-import { reducedGatewayRecordSchema, type ReducedGatewayRecord } from "@maxprice/shared";
-import { loadDurably, writeDurably } from "./durable-file";
+import type { ReducedGatewayRecord } from "@maxprice/shared";
+import {
+  GATEWAY_EMAIL_HASH,
+  type ClientGatewayDatabase,
+  type GatewayOffer,
+  type PendingGatewayRecord,
+} from "./gateway-database";
 
-// gateway-pending.json — the Gateway records this client holds (ADR-0141 §5,
-// D3), in three parts:
+export type { GatewayOffer, PendingGatewayRecord };
+
+// The Gateway records this client holds (ADR-0141 §5, D3), in three parts:
 //
 // - `pending`: reduced records offered for matching (a drain's, or the Hub
 //   feed's) and not yet matched, each with its credential's email hash where
@@ -17,32 +22,19 @@ import { loadDurably, writeDurably } from "./durable-file";
 //   kept until the Hub acknowledges them in a push-up. Reduced records only:
 //   the email hash never travels (ADR-0137 §1).
 //
-// LOCAL ONLY. Written only once something was offered or put in the outbox:
-// an install with no Gateway writes nothing. Each write is a durable replace.
-// An unreadable file is kept as `.bak` and the store starts empty.
+// LOCAL ONLY. Its rows are `gateway.sqlite`'s (gateway-database.ts), written
+// only once something was offered or put in the outbox: an install with no
+// Gateway writes nothing. A write that fails is logged, and the next one saves
+// its rows too.
+//
+// What a crash would lose is written at once: a newly offered record, the
+// outbox and its acks. A removal (`remove`, `expire`) waits for the next write.
+// For a match that is its evidence's write (gateway-matcher.ts), so both are
+// durable at once. Until the next write the file still holds a record ignored
+// or expired, which a restart ignores or expires again.
 
 export const GATEWAY_PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 export const GATEWAY_SEEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-const HASH = /^[0-9a-f]{64}$/;
-
-// A record offered for matching: the reduced record, and the credential's
-// email hash where the machine that read it is this one (a drain here). A
-// record from the Hub's feed carries no hash.
-export type GatewayOffer = { reduced: ReducedGatewayRecord; emailHash?: string };
-export type PendingGatewayRecord = GatewayOffer & { receivedAt: number };
-
-const pendingSchema = z.object({
-  reduced: reducedGatewayRecordSchema,
-  emailHash: z.string().regex(HASH).optional(),
-  receivedAt: z.number().finite(),
-});
-const fileSchema = z.object({
-  version: z.literal(1),
-  pending: z.array(z.unknown()),
-  seen: z.record(z.number().finite()),
-  outbox: z.array(z.unknown()),
-});
 
 export type GatewayPendingStore = {
   // Admits each offer whose `executionId` was not seen within 7 days, as
@@ -51,10 +43,11 @@ export type GatewayPendingStore = {
   // Every pending record, oldest receipt first.
   pending: () => readonly PendingGatewayRecord[];
   // Removes pending records (matched, or consumed as ignored); their ids stay
-  // seen.
+  // seen. On disk with the next write (header).
   remove: (executionIds: Iterable<string>) => void;
   // Drops pending records received more than 24 hours ago, and seen ids more
-  // than 7 days old. Returns the expired pending records.
+  // than 7 days old. Returns the expired pending records. On disk with the next
+  // write (header).
   expire: () => PendingGatewayRecord[];
   // The fallback drain's outbox (ADR-0141 §5): records kept until acked.
   addOutbox: (records: readonly ReducedGatewayRecord[]) => void;
@@ -63,54 +56,11 @@ export type GatewayPendingStore = {
 };
 
 export function createGatewayPendingStore(opts: {
-  path: string;
+  database: ClientGatewayDatabase;
   now?: () => number;
 }): GatewayPendingStore {
   const now = opts.now ?? Date.now;
-  // By executionId, in receipt order (Map insertion order).
-  const pending = new Map<string, PendingGatewayRecord>();
-  const seen = new Map<string, number>();
-  const outbox = new Map<string, ReducedGatewayRecord>();
-
-  load();
-
-  function load(): void {
-    const file = loadDurably(opts.path, fileSchema, "gateway-pending.json");
-    if (file === null) return;
-    for (const [id, at] of Object.entries(file.seen)) seen.set(id, at);
-    for (const candidate of file.pending) {
-      const p = pendingSchema.safeParse(candidate);
-      if (!p.success) continue;
-      pending.set(p.data.reduced.executionId, {
-        reduced: p.data.reduced,
-        ...(p.data.emailHash === undefined ? {} : { emailHash: p.data.emailHash }),
-        receivedAt: p.data.receivedAt,
-      });
-      if (!seen.has(p.data.reduced.executionId)) {
-        seen.set(p.data.reduced.executionId, p.data.receivedAt);
-      }
-    }
-    for (const candidate of file.outbox) {
-      const r = reducedGatewayRecordSchema.safeParse(candidate);
-      if (r.success) outbox.set(r.data.executionId, r.data);
-    }
-  }
-
-  function write(): void {
-    try {
-      writeDurably(
-        opts.path,
-        JSON.stringify({
-          version: 1,
-          pending: [...pending.values()],
-          seen: Object.fromEntries(seen),
-          outbox: [...outbox.values()],
-        }),
-      );
-    } catch (err) {
-      console.error("[sidecar] gateway-pending.json write failed:", err);
-    }
-  }
+  const { pending, seen, outbox, save } = opts.database;
 
   return {
     admit: (offers) => {
@@ -121,7 +71,9 @@ export function createGatewayPendingStore(opts: {
         if (seen.has(id)) continue;
         seen.set(id, at);
         const emailHash =
-          offer.emailHash !== undefined && HASH.test(offer.emailHash) ? offer.emailHash : undefined;
+          offer.emailHash !== undefined && GATEWAY_EMAIL_HASH.test(offer.emailHash)
+            ? offer.emailHash
+            : undefined;
         const record: PendingGatewayRecord = {
           reduced: offer.reduced,
           ...(emailHash === undefined ? {} : { emailHash }),
@@ -130,32 +82,25 @@ export function createGatewayPendingStore(opts: {
         pending.set(id, record);
         admitted.push(record);
       }
-      if (admitted.length > 0) write();
+      if (admitted.length > 0) save();
       return admitted;
     },
     pending: () => [...pending.values()],
     remove: (executionIds) => {
-      let changed = false;
-      for (const id of executionIds) if (pending.delete(id)) changed = true;
-      if (changed) write();
+      for (const id of executionIds) pending.delete(id);
     },
     expire: () => {
       const at = now();
       const expired: PendingGatewayRecord[] = [];
-      for (const [id, record] of pending) {
+      for (const [id, record] of pending.entries()) {
         if (at - record.receivedAt > GATEWAY_PENDING_TTL_MS) {
           pending.delete(id);
           expired.push(record);
         }
       }
-      let changed = expired.length > 0;
-      for (const [id, firstAt] of seen) {
-        if (at - firstAt > GATEWAY_SEEN_TTL_MS && !pending.has(id)) {
-          seen.delete(id);
-          changed = true;
-        }
+      for (const [id, firstAt] of seen.entries()) {
+        if (at - firstAt > GATEWAY_SEEN_TTL_MS && !pending.has(id)) seen.delete(id);
       }
-      if (changed) write();
       return expired;
     },
     addOutbox: (records) => {
@@ -165,13 +110,13 @@ export function createGatewayPendingStore(opts: {
         outbox.set(r.executionId, r);
         changed = true;
       }
-      if (changed) write();
+      if (changed) save();
     },
     outbox: () => [...outbox.values()],
     ack: (executionIds) => {
       let changed = false;
       for (const id of executionIds) if (outbox.delete(id)) changed = true;
-      if (changed) write();
+      if (changed) save();
     },
   };
 }

@@ -3,7 +3,6 @@ import {
   hubDaemonDot,
   hubDaemonLabel,
   hubDaemonState,
-  hubDotPulse,
   hubKeyRow,
   isDeliberateLoopback,
   liveClientCount,
@@ -129,7 +128,6 @@ export function PopoutContent({
     <div className="popout-frame" role="group" aria-label="MaxPrice Hub">
       <Headline
         dot={dotVariant(hubDaemonDot(daemon, isDeliberateLoopback(status)))}
-        pulse={hubDotPulse(daemon)}
         state={hubDaemonLabel(daemon)}
         line={popoutHeadlineLine(daemon, liveClients)}
       />
@@ -153,12 +151,10 @@ export function PopoutContent({
 // a large word beside its dot, and one line under it.
 function Headline({
   dot,
-  pulse = false,
   state,
   line,
 }: {
   dot: string;
-  pulse?: boolean;
   state: string;
   line: string;
 }): React.ReactElement {
@@ -166,7 +162,7 @@ function Headline({
     <div className="pheadline">
       <span className="plabel">MaxPrice Hub</span>
       <div className="pstate">
-        <span aria-hidden className={`dot ${dot}${pulse ? " pulse-anim" : ""}`} />
+        <span aria-hidden className={`dot ${dot}`} />
         {state}
       </div>
       <p className="pline">{line}</p>

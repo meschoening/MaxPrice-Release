@@ -84,7 +84,7 @@ import { readOnlyLockHolder, serveLockPath, serviceName, takeVerbLock } from "./
 // restored Hub starts at null, which every client that recorded a stamp time
 // differs from, so each exchanges once.
 //
-// Nor the Gateways (ADR-0141 §7, #651). `gateway-records.json` is a 7-day
+// Nor the Gateways (ADR-0141 §7, #651). `gateway.sqlite` is a 7-day
 // feed, like the sample stamps a thing of the Hub that served it: under a
 // new epoch every client replays the restored Hub's feed from its start, and
 // the records a backup missed are on no Hub; a client's outbox already

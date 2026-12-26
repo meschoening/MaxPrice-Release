@@ -429,7 +429,8 @@ export function createGatewayMatcher(deps: {
   }
 
   // Evaluates the given pending records against the index, and applies every
-  // match: the evidence store first (one durable write), then one re-append
+  // match: the evidence store first (one durable write, which also removes the
+  // consumed records from the pending ones), then one re-append
   // per line.
   let applying = false;
   function evaluate(records: Iterable<PendingGatewayRecord>): void {
@@ -479,8 +480,10 @@ export function createGatewayMatcher(deps: {
         evidence: evidenceOf(record),
       })),
     ];
-    deps.evidence.add(entries);
+    // The removal first: it waits for the next write, which is the evidence's.
+    // Both durable at once, a crash leaves no record that could match again.
     deps.pending.remove(consumed);
+    deps.evidence.add(entries);
     if (matches.length === 0 && codexMatches.length === 0) return;
     matched += matches.length + codexMatches.length;
     lastMatchAt = now();

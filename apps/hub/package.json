@@ -1,6 +1,6 @@
 {
   "name": "@maxprice/hub",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "private": true,
   "type": "module",
   "exports": {
@@ -31,7 +31,7 @@
     "dev": "bun --watch run src/index.ts",
     "build:credstore": "cargo build --release --locked --manifest-path credstore/Cargo.toml",
     "build:binaries": "bun run scripts/build-binaries.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/checks/hub.tsbuildinfo",
     "test": "TZ=America/Chicago bun test"
   },
   "dependencies": {

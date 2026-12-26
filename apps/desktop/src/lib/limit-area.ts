@@ -14,6 +14,7 @@ import {
   type TimeDisplay,
   limitWindowWords,
   membershipLimitState,
+  membershipNameText,
   membershipReadability,
   organizationLabel,
   scopeMembershipName,
@@ -43,7 +44,11 @@ import {
   byCodeUnit,
   accountLabel as defaultAccountLabel,
 } from "@maxprice/shared";
-import { chatgptAccountState, type ChatgptAccountState } from "./chatgpt-connection";
+import {
+  CHATGPT_UNREADABLE_WORDS,
+  chatgptAccountState,
+  type ChatgptAccountState,
+} from "./chatgpt-connection";
 import {
   effectiveProviderChoice,
   scopeProviders,
@@ -59,7 +64,8 @@ import { capitalized } from "./utils";
 //     settings or the roster have not answered;
 //   - two or more: a row each, most used first (`kind: "rows"`), the four
 //     most used shown, then "Show ‹N› more, none above ‹X›%" (or "‹H› at 90%
-//     or more"), which opens the rest in place.
+//     or more"), which opens the rest in place. A row leads with its Account,
+//     then its plan word, whatever its Organization is called (#930).
 // Ranked by the one most-used ordering (`rankMemberships`). Limits are never
 // summed: every number is one Membership's own window.
 //
@@ -67,7 +73,7 @@ import { capitalized } from "./utils";
 // list, each row led by its Provider's mark while both Providers show. Their
 // windows are the plan's own, named by length (ADR-0173: no extra bucket's
 // window and no Credit limit is shown); a reading older than 15 minutes says
-// so after its reset, a window whose reset passed with no reading since is an
+// so under its reset, a window whose reset passed with no reading since is an
 // em dash, and nothing is greyed. A credits-only Membership is no row: it is
 // a line of the Credits list under the rows, beside every other shown
 // balance.
@@ -132,14 +138,20 @@ export type LimitCard = {
   // Its Account's key: Reconnect and Settings open that Account's Connect
   // (`settingsConnectPath`, #638's D3).
   accountKey: string;
+  organizationUuid: string;
+  // The Organization's rendered label, its collision suffix included.
   organizationLabel: string;
-  // Shown beside the Organization while the area spans Accounts.
-  accountLabel: string | null;
-  // The Account's label always: an opened row names its Account and plan.
+  // The Account's label, which leads the row, however many the list spans.
   account: string;
-  // The Organization's plan word ("Ultra plan", "Team"), null when unknown
-  // or when it is the label itself, an Organization the user never renamed.
+  // The Organization's plan word ("Ultra plan", "Team"), null when unknown.
   plan: string | null;
+  // The Organization's own name: its label where that says more than the plan
+  // word, so null for one the user never renamed. With no plan known it is
+  // the label whatever that is, and takes the plan's place.
+  organization: string | null;
+  // What tells it from another row of the same Account, Provider and plan
+  // word (`tellApart`), shown at every width; null for a row that needs none.
+  apart: NameApart | null;
   home: boolean;
   state: LimitCardState;
   // The most used live window's percent, null with none: the row's meter and
@@ -153,6 +165,11 @@ export type LimitCard = {
   // When the stale reading was taken, for "last read … ago".
   lastReadAtMs: number | null;
 };
+
+// A name in two parts, read as one: `lead` is what another row's name starts
+// with too, so it gives way first, and `rest` is where the two part, or the
+// Organization's first 8 after a name that nothing else tells apart.
+export type NameApart = { lead: string; rest: string };
 
 // `credits` is the Credits list under the rows or the one Membership's
 // windows; `marks` whether rows lead with their Provider's mark (both
@@ -256,7 +273,7 @@ export function limitArea(input: LimitAreaInput): LimitArea {
   const chatgptCards = chatgpt.map((m) => chatgptCardOf(m, chatgpt, input));
   const credits = creditLines(chatgptCards);
   // A credits-only Membership is a Credits line alone, never a row (§5).
-  const rowCards = chatgptCards.filter((c) => !c.creditsOnly).map((c) => c.card);
+  const rowCards = chatgptCards.filter((c) => !c.creditsOnly);
   if (all.length <= 1) {
     const one = all[0] ?? input.head;
     if (one === null || one === undefined) return { kind: "single", card: one, credits };
@@ -278,7 +295,9 @@ export function limitArea(input: LimitAreaInput): LimitArea {
   const claudeRows = scopeMembershipReadings(claude, input.accounts, input.organizationLabels).map(
     (m) => ({ ...m, card: cardOf(m, input) }),
   );
-  const cards = rankCards([...rankedClaude(claudeRows, nowMs), ...rowCards.map(rankedChatgpt)]);
+  const cards = tellApart(
+    rankCards([...rankedClaude(claudeRows, nowMs), ...rowCards.map(rankedChatgpt)]),
+  );
   const marks = new Set(all.map((m) => m.provider)).size > 1;
   if (cards.length <= LIMIT_ROWS_SHOWN) {
     return { kind: "rows", cards, top: cards.length, rest: null, credits, marks };
@@ -291,6 +310,71 @@ export function limitArea(input: LimitAreaInput): LimitArea {
     credits,
     marks,
   };
+}
+
+// --- Telling rows apart (#930) --------------------------------------------------
+
+// A row's Account and plan word name it, except where another listed row, the
+// ones behind the link included, has the same Account, Provider and plan word.
+// Each of those keeps its Organization's name, or the first 8 of its uuid
+// (the collision suffix) when it was never renamed. The Account is compared by
+// its label, what the row shows: two ids can shorten to one fallback label.
+function tellApart(cards: readonly LimitCard[]): LimitCard[] {
+  const groups = new Map<string, LimitCard[]>();
+  const keyOf = (c: LimitCard): string => JSON.stringify([c.provider, c.account, c.plan]);
+  for (const c of cards) groups.set(keyOf(c), [...(groups.get(keyOf(c)) ?? []), c]);
+  const apart = new Map<LimitCard, NameApart>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const names = group.flatMap((c) => c.organization ?? []);
+    const parts = names.map((name) => partFrom(name, names));
+    for (const c of group) {
+      const id = c.organizationUuid.slice(0, 8);
+      if (c.organization === null) {
+        apart.set(c, { lead: "", rest: id });
+        continue;
+      }
+      // The start of `rest` always shows, however short of room the row is.
+      // Where another's reads the same, the names cannot be told apart in the
+      // least room, so the id, which is never cut, follows the name.
+      const own = parts[names.indexOf(c.organization)]!;
+      const alike = parts.filter((x) => headOf(x) === headOf(own)).length > 1;
+      apart.set(c, alike ? { lead: c.organization, rest: ` · ${id}` } : own);
+    }
+  }
+  return cards.map((c) => ({ ...c, apart: apart.get(c) ?? null }));
+}
+
+// How far back a split looks for the start of the word it falls in, so the
+// character where two names part is within the first few of `rest`.
+const WORD_START_REACH = 6;
+const headOf = (name: NameApart): string => [...name.rest].slice(0, WORD_START_REACH + 2).join("");
+
+// A name split where it parts from the one of `names` it shares the longest
+// start with: at that word's start when it is near, else at the character. A
+// name another one starts with stays whole. Counted in code points, so no
+// character is cut in two.
+function partFrom(name: string, names: readonly string[]): NameApart {
+  const chars = [...name];
+  let at = 0;
+  for (const other of names) {
+    if (other === name) continue;
+    const theirs = [...other];
+    let i = 0;
+    while (i < chars.length && chars[i] === theirs[i]) i += 1;
+    at = Math.max(at, i);
+  }
+  const word = at === 0 ? 0 : chars.lastIndexOf(" ", at - 1) + 1;
+  if (at - word <= WORD_START_REACH) at = word;
+  while (chars[at] === " ") at += 1;
+  if (at === chars.length) at = 0;
+  return { lead: chars.slice(0, at).join(""), rest: chars.slice(at).join("") };
+}
+
+// The plan word, and the Organization's own name where its label is not that
+// word (`LimitCard.plan`, `.organization`).
+function planAndName(label: string, plan: string | null): Pick<LimitCard, "plan" | "organization"> {
+  return { plan, organization: organizationLabelParts(label).label === plan ? null : label };
 }
 
 // --- One most-used order across both Providers --------------------------------
@@ -318,15 +402,12 @@ function rankedClaude(
 // first group unless it is Unreadable, as the tray ranks it (`rankTray`) and
 // as Claude's Unreadable membership does not (#801); a row with no reading
 // yet holds no percent, so it follows every row that holds one.
-function rankedChatgpt(card: LimitCard): Ranked {
+function rankedChatgpt({ card, name }: ChatgptCardResult): Ranked {
   return {
     card,
     ranked: card.chatgpt?.unreadable !== true,
     peak: card.topPct ?? Number.NEGATIVE_INFINITY,
-    label:
-      card.accountLabel === null
-        ? card.organizationLabel
-        : `${card.organizationLabel} · ${card.accountLabel}`,
+    label: membershipNameText(name),
   };
 }
 
@@ -403,7 +484,14 @@ export function chatgptWindowsOf(
   });
 }
 
-type ChatgptCardResult = { card: LimitCard; creditsOnly: boolean; credits: string | null };
+// `name` is its name in the Credits list, `Organization · Account` while
+// ChatGPT's own Memberships span Accounts, which also breaks a tie in rank.
+type ChatgptCardResult = {
+  card: LimitCard;
+  name: MembershipName;
+  creditsOnly: boolean;
+  credits: string | null;
+};
 
 function chatgptCardOf(
   m: AreaMembership & { provider: Provider },
@@ -421,7 +509,6 @@ function chatgptCardOf(
   const organization = organizationLabel(input.organizationLabels, m.organizationUuid);
   const name = scopeMembershipName(organization, account, spansAccounts(set));
   const topPct = chatgptMostUsedPct(reading, nowMs);
-  const plan = input.plans.get(m.organizationUuid) ?? null;
   const credits = reading?.credits === undefined ? null : creditBalance(reading.credits);
   const card: LimitCard = {
     key: m.token,
@@ -437,10 +524,11 @@ function chatgptCardOf(
       noReading: reading === null,
     },
     accountKey: m.accountKey,
-    organizationLabel: name.organization,
-    accountLabel: name.account,
+    organizationUuid: m.organizationUuid,
+    organizationLabel: organization,
     account,
-    plan: plan === organizationLabelParts(name.organization).label ? null : plan,
+    ...planAndName(organization, input.plans.get(m.organizationUuid) ?? null),
+    apart: null,
     home: m.home,
     // A ChatGPT reading is a real reading whatever its Account's login now
     // (ADR-0168 §4): never stale, never greyed. One that shows neither a
@@ -455,6 +543,7 @@ function chatgptCardOf(
   };
   return {
     card,
+    name,
     creditsOnly: windows.length === 0 && credits !== null,
     credits,
   };
@@ -477,7 +566,7 @@ function creditLines(cards: readonly ChatgptCardResult[]): CreditLine[] {
     .map((c) => ({
       key: c.card.key,
       provider: c.card.provider,
-      name: { organization: c.card.organizationLabel, account: c.card.accountLabel },
+      name: c.name,
       balance: c.credits!,
     }))
     .sort(
@@ -494,16 +583,16 @@ function cardOf(m: ScopeMembershipReading, input: LimitAreaInput): LimitCard {
   const numbers = state === "readable" || state === "stale";
   const windows = numbers ? windowsOf(m.reading, m.organizationUuid, input.windowState, nowMs) : [];
   const topPct = numbers ? (mostUsedWindow(m.reading, nowMs)?.utilizationPct ?? null) : null;
-  const plan = input.plans.get(m.organizationUuid) ?? null;
   return {
     key: m.token,
     provider: ANTHROPIC_PROVIDER,
     chatgpt: null,
     accountKey: m.accountKey,
-    organizationLabel: m.name.organization,
-    accountLabel: m.name.account,
+    organizationUuid: m.organizationUuid,
+    organizationLabel: m.organizationLabel,
     account: m.accountLabel,
-    plan: plan === organizationLabelParts(m.name.organization).label ? null : plan,
+    ...planAndName(m.organizationLabel, input.plans.get(m.organizationUuid) ?? null),
+    apart: null,
     home: m.home,
     state,
     topPct,
@@ -575,15 +664,46 @@ export function topWindow(card: LimitCard): LimitWindowView | null {
   return top ?? card.windows[0] ?? null;
 }
 
-// A window and its reset in words: "5-hour, resets in 35m"; an idle window
-// "5-hour, no window open". A ChatGPT window adds its read time once it shows
-// ("Weekly, resets in 5d 1h, read 40m ago"), and one whose reset passed
-// unread says so ("Weekly reset 2h ago, no reading since", ADR-0168 §4).
-export function resetWords(w: LimitWindowView, nowMs: number): string {
-  if (w.resetAgo != null) return `${w.label} ${passedWords(w)}`;
-  if (w.pct === null) return `${w.label}, no window open`;
-  const phrase = resetPhrase(w, nowMs);
-  return phrase === null ? w.label : `${w.label}, ${phrase}`;
+// A closed row's words after its percent (#930): the limit and the time to its
+// reset, a column each, or, with no fresh percent, a state's words across
+// both. `note` is a second small line under them, ChatGPT's alone: its
+// reading's age once that shows, or that it can't be read now.
+export type LimitRowWords =
+  | { kind: "window"; limit: string; reset: string | null; note: string | null }
+  | { kind: "state"; words: string; note: string | null };
+
+// The words of a row that reads no window, by state.
+const STATE_WORDS: Partial<Record<LimitCardState, string>> = {
+  stale: "Key expired",
+  "not-connected": "Not connected",
+  unreadable: "Not readable right now",
+  "no-limits": "No usage limits reported",
+};
+
+export function limitRowWords(card: LimitCard, nowMs: number): LimitRowWords {
+  const top = topWindow(card);
+  const note =
+    card.chatgpt?.unreadable === true
+      ? CHATGPT_UNREADABLE_WORDS.toLowerCase()
+      : top?.readAgo != null
+        ? `read ${top.readAgo}`
+        : null;
+  const state = STATE_WORDS[card.state];
+  if (state !== undefined) return { kind: "state", words: state, note };
+  if (top === null) {
+    return { kind: "state", words: card.chatgpt === null ? "" : "No reading yet", note };
+  }
+  // What the row leaves out, `no reading since`, its opened row says.
+  if (top.resetAgo != null) {
+    return { kind: "state", words: `${top.label} reset ${top.resetAgo}`, note };
+  }
+  if (top.pct === null) return { kind: "state", words: `${top.label}, no window open`, note };
+  return {
+    kind: "window",
+    limit: top.label,
+    reset: top.resetAtMs === null ? null : resetIn(top.resetAtMs - nowMs),
+    note,
+  };
 }
 
 // "resets in 35m", with ", read 40m ago" once a ChatGPT reading's age shows;

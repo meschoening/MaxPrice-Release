@@ -7,7 +7,6 @@ import {
   hubDaemonLabel,
   hubDaemonState,
   hubChatgptFact,
-  hubDotPulse,
   HUB_CHATGPT_NAME,
   hubKeyRow,
   hubPageClientsNoun,
@@ -90,7 +89,6 @@ export function HubPageLayout({
           <Fact
             title="Hub"
             dot={dotVariant(hubDaemonDot(daemon, isDeliberateLoopback(view)))}
-            pulse={hubDotPulse(daemon)}
             value={hubDaemonLabel(daemon)}
           />
           {hubKeyRow(view?.keys ?? []).map((row) => (
@@ -157,21 +155,17 @@ function Fact({
   value,
   dot,
   dim = false,
-  pulse = false,
 }: {
   title: string;
   value: string;
   dot?: string;
   dim?: boolean;
-  pulse?: boolean;
 }): React.ReactElement {
   return (
     <div className={dim ? "fact dim" : "fact"}>
       <dt>{title}</dt>
       <dd>
-        {dot === undefined ? null : (
-          <span aria-hidden className={`dot ${dot}${pulse ? " pulse-anim" : ""}`} />
-        )}
+        {dot === undefined ? null : <span aria-hidden className={`dot ${dot}`} />}
         {value}
       </dd>
     </div>

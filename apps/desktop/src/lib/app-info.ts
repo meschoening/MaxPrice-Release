@@ -25,11 +25,10 @@ export type AppInfoTone = "" | "soft" | "warn" | "bad";
 // without any HTML ever crossing this boundary.
 export type NotePart = { text: string } | { code: string };
 
-// The glass `.dot` triad variant a row's value wears, plus whether it breathes
-// on the shared pulse. `null` on every static row — the three original facts
-// are label/value pairs, not status vocabulary, and only the live Sidecar row
-// earns a dot (amended 2026-08-01).
-export type AppInfoDot = { variant: DotVariant; pulse: boolean };
+// The glass `.dot` triad variant a row's value wears. `null` on every
+// static row — the three original facts are label/value pairs, not status
+// vocabulary, and only the live Sidecar row earns a dot (amended 2026-08-01).
+export type AppInfoDot = { variant: DotVariant };
 
 export type AppInfoCell = {
   value: string;
@@ -247,21 +246,21 @@ const SIDECAR_ROW: Record<ConnectionState, AppInfoCell> = {
     ...BARE,
     value: "Online",
     tone: "",
-    dot: { variant: "good", pulse: false },
+    dot: { variant: "good" },
     title: "Live data pipeline connected.",
   },
   reconnecting: {
     ...BARE,
     value: "Reconnecting…",
     tone: "warn",
-    dot: { variant: "warn", pulse: true },
+    dot: { variant: "warn" },
     title: "Sidecar unreachable — reconnecting…",
   },
   disconnected: {
     ...BARE,
     value: "Offline",
     tone: "bad",
-    dot: { variant: "bad", pulse: false },
+    dot: { variant: "bad" },
     title: "Sidecar offline.",
   },
 };

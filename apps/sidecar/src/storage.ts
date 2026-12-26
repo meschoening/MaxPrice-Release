@@ -79,11 +79,11 @@ export const STORAGE_FILE = {
   // bytes each, in `other` too.
   sampleStamps: "sample-stamps.json",
   hubSampleExchange: "hub-sample-exchange.json",
-  // ADR-0141 §1, §5 (#651): the Gateway evidence store and the pending Gateway
-  // records with the fallback drain's outbox. Local only, written only once a
-  // Gateway record was offered, in `other` too.
-  gatewayEvidence: "gateway-evidence.json",
-  gatewayPending: "gateway-pending.json",
+  // ADR-0141 §1, §5 (#651, #940): the Gateway evidence store and the pending
+  // Gateway records with the fallback drain's outbox (gateway-database.ts).
+  // Local only, written only once a Gateway record was offered, in `other` too
+  // with its `-wal` and `-shm`.
+  gateway: "gateway.sqlite",
   // ADR-0141 §5, §7 (#651): per Hub, the Gateway record feed's cursor and
   // the Gateways already sent up to it. Local only, written only once a feed
   // page carried a record or a Gateway was sent up, in `other` too.

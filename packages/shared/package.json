@@ -1,6 +1,6 @@
 {
   "name": "@maxprice/shared",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -10,7 +10,7 @@
     "./user-guide": "./src/user-guide.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/checks/shared.tsbuildinfo",
     "test": "bun test"
   },
   "dependencies": {

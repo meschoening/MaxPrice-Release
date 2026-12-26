@@ -885,11 +885,10 @@ The data dir is `$XDG_DATA_HOME/maxprice`, or `~/.local/share/maxprice` when `XD
 | `fleet-forget.json`                            | A forget on the Hub still in progress, with its receipts, so a lost answer never repeats it                                                             | umask                |
 | `machine-directory.json`                       | A copy of the Hub's Machine directory, for machine names while the Hub is away                                                                          | umask                |
 | `identity-directory.json`                      | The Identity directory, which folds a project's checkouts across machines                                                                               | umask                |
-| `gateway-evidence.json`                        | Which Account and Organization each matched Gateway record names, by the log line it matched; never sent anywhere                                       | umask                |
-| `gateway-pending.json`                         | The Gateway records not yet matched (kept 24 hours), the ids of those already seen, and the records drained here that a joined Hub has not yet received | umask                |
+| `gateway.sqlite`, with `-wal` and `-shm`       | What each matched Gateway record names (never sent), the records not yet matched, the ids already seen, and the records drained here for a Hub to store | 0644, less the umask |
 | `gateway-relay.json`                           | Per Hub, where its Gateway record feed was last read, and the Gateways already sent to it                                                               | umask                |
 
-A file marked umask has the mode the umask gives a new file. A write to most of these goes through a temporary file beside it, renamed into place. A file the daemon cannot read is kept beside it as `<name>.bak`, and the daemon starts that part empty.
+A file marked umask has the mode the umask gives a new file. A write to most of these goes through a temporary file beside it, renamed into place. A file the daemon cannot read is kept beside it as `<name>.bak`, and the daemon starts that part empty. The first start of this version moves an earlier version's `gateway-evidence.json` and `gateway-pending.json` into `gateway.sqlite`, then deletes them.
 
 A first boot over Claude Code logs, with no session key and no Hub, writes `daemon.sock`, `serve.lock`, `settings.json` (its Home membership and tracked Accounts), `settings.lock`, `update-check.json`, `machine-id`, the Local archive, `scan-cache.json`, `organizations.json`, `organization-repair.json` and `account-pairs.json`. The others appear with what they hold.
 

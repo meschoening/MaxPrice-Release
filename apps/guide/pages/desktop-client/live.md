@@ -2,7 +2,7 @@
 
 Live is the page the Desktop client opens on. It shows what you have spent today, your [Usage limits](../concepts/usage-limits.md), a chart of your usage over time, and where the money went. It updates as Claude Code and Codex write their logs. On a Mac, a ChatGPT conversation that is still open in Codex or the ChatGPT app can be up to a minute behind.
 
-![Live as it opens, on all accounts: Today at $6.40 with 5.1M tokens split by token type, Limits most used first, a row for each Membership: Personal · Account 7b2e4d6f at 64% of its weekly limit, Northwind Labs · Account 7b2e4d6f at 44% and Northwind Labs · Account 3c9a1e5f at 29%, and the chart for this week at $75.39, a running total by model](../../screenshots/landing-live.light.png "Live")
+![Live as it opens, on all accounts: Today at $6.40 with 5.1M tokens split by token type, Limits most used first, a row for each Membership: Account 7b2e4d6f, Ultra plan · Personal, at 64% of its weekly limit, Account 7b2e4d6f, Max plan · Northwind Labs, at 44% and Account 3c9a1e5f, Max plan · Northwind Labs, at 29%, and the chart for this week at $75.39, a running total by model](../../screenshots/landing-live.light.png "Live")
 
 The page has four parts, in the same order at every window size: **Today**, **Limits**, the chart, and **Where it went**. In a narrow window they stand in one column. In a window of middling width Today and Limits sit side by side over the chart and the list. In a wide window the list stands in its own column beside the rest, with a list of models under it.
 
@@ -76,21 +76,27 @@ With one Account tracked, Limits stays on one Membership under every choice of [
 
 With two or more Accounts tracked, while the Scope holds two or more Memberships, as it does by default under **All accounts**, Limits lists them **Most used first**, one row each:
 
-![Limits under all accounts, most used first: Personal · Account 7b2e4d6f at 64% of its weekly limit, opened to its Weekly and Weekly · Fable meters and This plan has no 5-hour limit, then Northwind Labs under each of the two Accounts at 44% and 29%](../../screenshots/live-limits-rows.light.png "Limits, a row per Membership")
+![Limits under all accounts, most used first, each led by its Account: Account 7b2e4d6f, Ultra plan · Personal, at 64% of its weekly limit, resets in 1d 19h, opened to its Weekly and Weekly · Fable meters and This plan has no 5-hour limit, then Account 7b2e4d6f and Account 3c9a1e5f, each Max plan · Northwind Labs, at 44% and 29%](../../screenshots/live-limits-rows.light.png "Limits, a row per Membership")
 
-A row names the Organization and shows its most used limit: a meter, that limit and when it resets, as **5-hour, resets in 2h 20m**, and its percent. Click a row to open it in place. It then shows its Account and plan, every limit with its own meter, percent and reset, the mark for how far through each window the clock is, and **This plan has no 5-hour limit.** where that is so. Click it again to close it.
+A row leads with the Account: its label, else its email, else **Account 7b2e4d6f**, the start of its id. Its plan comes next, as **Max plan**, then its most used limit: a meter, its percent, which limit it is, as **5-hour**, and when it resets, as **resets in 2h 20m**.
+
+- **An Organization you renamed** has its name after the plan, as **Max plan · Northwind Labs**. Where MaxPrice doesn't know the plan, the Organization's label stands in its place.
+- **In a narrow window** the row leaves the Organization's name out and gives the time alone, as **2h 20m**. Long names end in an ellipsis. Hover one to read it whole.
+- **Two rows with the same Account and plan** always show what tells them apart: the Organization's name, or the start of its id if you never renamed it.
+
+Click a row to open it in place. It then shows its Account, plan and renamed Organization in full, every limit with its own meter, percent and reset, the mark for how far through each window the clock is, and **This plan has no 5-hour limit.** where that is so. Click it again to close it.
 
 While both Providers' Memberships show, each row leads with its Provider's mark, **C** for Claude and **G** for ChatGPT, and the two rank in one list by the same rule. Limits are never added up across Providers either.
 
-![Limits under all accounts with both Providers, most used first, each row led by its mark: Personal under Account 7b2e4d6f at 64% of its weekly limit; Pro plan under alex@example.invalid at 57% of its weekly limit, opened to its 5-hour and Weekly meters; Northwind Labs, Claude's, at 44%; Plus plan under Account user-4Bl at 33% weekly, read 2h ago; then Show 2 more, none above 48%, and Credits with Business plan · alex@example.invalid at 1,250](../../screenshots/live-limits-chatgpt.light.png "Limits, both Providers")
+![Limits under all accounts with both Providers, most used first, each row led by its mark, then its Account and plan: Account 7b2e4d6f, Ultra plan · Personal, at 64% of its weekly limit; alex@example.invalid, Pro plan, at 57% of its weekly limit, opened to its 5-hour and Weekly meters; Account 7b2e4d6f, Max plan · Northwind Labs, at 44%; Account user-4Bl, Plus plan, at 33% weekly, with read 2h ago under its reset; then Show 2 more, none above 48%, and Credits with Business plan · alex@example.invalid at 1,250](../../screenshots/live-limits-chatgpt.light.png "Limits, both Providers")
 
 Four rows show. With five or more Memberships a link under them names the rest, as **Show 2 more, none above 22%**, or **Show 3 more, 1 at 90% or more** when some are close to a limit, and lists them in place. **Show fewer** goes back to four.
 
-![Limits with six Memberships: four rows, from Fabrikam Research · Account 9d4f2b6a at 91% of its 5-hour limit, its meter red, to Northwind Labs · Account 3c9a1e5f at 29%, then Show 2 more, none above 22%](../../screenshots/live-limits-more.light.png "Limits, six Memberships")
+![Limits with six Memberships: four rows, from Account 9d4f2b6a, Max plan · Fabrikam Research, at 91% of its 5-hour limit, its meter red, to Account 3c9a1e5f, Max plan · Northwind Labs, at 29%, then Show 2 more, none above 22%](../../screenshots/live-limits-more.light.png "Limits, six Memberships")
 
 ### When a limit can't be read
 
-MaxPrice can read a limit once you connect a [session key](../concepts/usage-limits.md#the-claudeai-session-key) in [Settings › Claude](settings.md#connecting-an-account), or while you are joined to a Hub that has one. Otherwise a Membership reads, in words where its percent would be:
+MaxPrice can read a limit once you connect a [session key](../concepts/usage-limits.md#the-claudeai-session-key) in [Settings › Claude](settings.md#connecting-an-account), or while you are joined to a Hub that has one. Otherwise a Membership's row reads, in words where its limit and reset would be:
 
 - **Key expired**. Its Account's session key expired. The row keeps its last reading, greyed. Opened, it says when that reading was taken and offers **Reconnect**, which opens that Account's Connect in [Settings › Claude](settings.md#connecting-an-account).
 - **Not connected**. No session key reads this Account. Opened, the row offers **Connect**, which opens that Account's Connect.
@@ -101,10 +107,10 @@ With no Account to read at all, Limits reads **No Account is connected.**, with 
 
 ### ChatGPT's limits
 
-Live shows ChatGPT's limits once you [track ChatGPT](settings.md#tracking-a-provider). MaxPrice reads them from Codex's logs, and every 5 minutes from Codex itself while a Codex home on this machine is signed in. A ChatGPT reading is never greyed, since it was true when it was read. Once a reading is older than 15 minutes, its row says how old it is, after its reset, as **Weekly, resets in 5d 1h, read 40m ago**.
+Live shows ChatGPT's limits once you [track ChatGPT](settings.md#tracking-a-provider). MaxPrice reads them from Codex's logs, and every 5 minutes from Codex itself while a Codex home on this machine is signed in. A ChatGPT reading is never greyed, since it was true when it was read. Once a reading is older than 15 minutes, its row says how old it is, in a small line under its reset, as **read 40m ago**. With one Membership the age follows the reset.
 
-- A limit whose reset has passed with nothing read since reads **—** on an empty bar, as **Weekly reset 2h ago, no reading since**. The next Codex session on any machine brings a new reading.
-- While Codex is signed in to a workspace's Account but none of that Account's Codex homes has the workspace selected, the workspace keeps its last reading and adds [**Not readable now**](../concepts/usage-limits.md#chatgpts-limits). With a Hub, the Codex homes on every machine connected to it now count.
+- A limit whose reset has passed with nothing read since reads **—** on an empty bar, as **Weekly reset 2h ago**. Opened, the row adds **no reading since**. The next Codex session on any machine brings a new reading.
+- While Codex is signed in to a workspace's Account but none of that Account's Codex homes has the workspace selected, the workspace keeps its last reading and adds [**not readable now**](../concepts/usage-limits.md#chatgpts-limits) under its reset. Opened, its row says how old the reading is. With a Hub, the Codex homes on every machine connected to it now count.
 - When Codex is signed out on this machine, or there is no Codex to read with, or it is too old, the row still shows its last reading and says nothing of the fault. What happened and **Open Settings** show under the tracks with one Membership, and in the opened row with several. The top bar's status names the fault, as **Codex signed out**. Run `codex login` in a terminal to sign Codex back in.
 - On a Mac, when Codex has waited 30 seconds or more on [the macOS keychain prompt](../concepts/usage-limits.md#the-macos-keychain-prompt), the row stays as it was too. The same place says Codex has not answered and why, and the top bar's status reads **Codex has not answered**. Choose **Always Allow** on the prompt, or set [**Codex**](settings.md#codex) in Settings › Data to the Codex you signed in with.
 

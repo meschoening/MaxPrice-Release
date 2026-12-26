@@ -948,15 +948,6 @@ kbd {
 }
 
 /* ================= status dots ================= */
-/* The live pulse dot (nav, streaming badge, connection slot). */
-.pulse {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--live);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--live) 22%, transparent);
-  animation: glass-pulse 2.4s ease-in-out infinite;
-}
 /* The status triad dots. */
 .dot {
   width: 7px;
@@ -980,9 +971,7 @@ kbd {
   background: var(--soft);
   box-shadow: none;
 }
-.dot.pulse-anim {
-  animation: glass-pulse 2.4s ease-in-out infinite;
-}
+/* The loading placeholders fade on this; a status dot never animates (#949). */
 @keyframes glass-pulse {
   0%,
   100% {

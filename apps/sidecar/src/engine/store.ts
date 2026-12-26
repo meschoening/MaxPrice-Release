@@ -129,6 +129,18 @@ export type StoredEvent = UsageRecord & {
   // This is a RAM-only field: `storedEventToWire` does not carry it, and the
   // fleet wire shape (`FleetEvent`) has no such member.
   ms: number;
+  // The row's rank in the event map's insertion order, which is the tie order of
+  // the store's stable timestamp sort: the report cache keeps its buckets in that
+  // order by (timestamp, rank) (`report-cache.ts`, THE RANK RULE). A row new to
+  // the map ranks last, a replacement INHERITS the displaced row's rank
+  // (`Map.set` keeps the key's place), and a key deleted and set again ranks last.
+  // The store sets it wherever it puts a row in the map, and nothing else writes
+  // it; a row only the contributions hold stays UNRANKED.
+  //
+  // It is on the row, never in a WeakMap keyed by the row: the collector walks a
+  // WeakMap's whole table on every collection, and with a key per row that walk
+  // was most of the daemon's CPU (ADR-0057). RAM-only like `ms`.
+  rank: number;
   // ADR-0141 §1: set only on a row this machine's own feeder tagged from a
   // matched Gateway record (the Gateway evidence store), never from its
   // transcript. RAM-only like `ms`: the wire, the archive and the replica
@@ -149,11 +161,15 @@ export type StoredEvent = UsageRecord & {
   reasoningTokens?: number;
 };
 
-// A `StoredEvent` as a FEEDER builds it — every field but the derived `ms`.
+// A `StoredEvent` as a FEEDER builds it — every field but the derived `ms` and
+// the store's own `rank`.
 // Both feeders (local scan/watcher and the fleet replica) hand this to
 // `upsert`, which derives `ms` and is the only producer of a real
 // `StoredEvent`.
-export type StoredEventInput = Omit<StoredEvent, "ms">;
+export type StoredEventInput = Omit<StoredEvent, "ms" | "rank">;
+
+// `StoredEvent.rank` of a row that is in no event map.
+export const UNRANKED = -1;
 
 // THE derivation of `ms`, and the only one. `upsert` calls it on the ingest
 // path; the engine suites' `ev()` fixtures call it so a test that overrides
@@ -161,8 +177,11 @@ export type StoredEventInput = Omit<StoredEvent, "ms">;
 // would catch, because every wire field would still look right. Any `ms`
 // already on `input` is overwritten, deliberately: the timestamp is the truth
 // and this field is a cache of it.
-export function withEventMs<T extends { timestamp: string }>(input: T): T & { ms: number } {
-  return { ...input, ms: Date.parse(input.timestamp) };
+// `rank` starts UNRANKED here, so every row has the field from the start.
+export function withEventMs<T extends { timestamp: string }>(
+  input: T,
+): T & { ms: number; rank: number } {
+  return { ...input, ms: Date.parse(input.timestamp), rank: UNRANKED };
 }
 
 // ---------------------------------------------------------------------------
@@ -750,18 +769,12 @@ export type EventStore = {
   // unsubscribe function.
   onChanged: (listener: (changes: readonly StoreChange[]) => void) => () => void;
   // READ-ONLY walk of every stored event in MAP-INSERTION order — the dedup
-  // map's `values()` verbatim. That order is exactly the tie order of the
-  // stable timestamp sort `query` returns (the sort's input is this walk), and
-  // `Map.set` on a replacement keeps the original position — so an event's
-  // rank here is its tie rank under EVERY future replacement, whatever
-  // timestamp the replacement carries. ONE consumer: the report cache's rebind
-  // pre-stamp (#113), whose replacement-inheritance rule needs seqs that
-  // encode map rank. `query()` cannot serve it: sorted order ranks ties
-  // correctly but ranks DIFFERENT timestamps by time, so a replacement that
-  // CHANGES its timestamp onto a tie would inherit a meaningless sorted-walk
-  // rank. The store drives the walk, so the iterator can never escape — a
+  // map's `values()` verbatim, so in ascending `rank`. That order is exactly the
+  // tie order of the stable timestamp sort `query` returns (the sort's input is
+  // this walk). Only tests walk it: they hold `query`, the snapshot and the
+  // ranks to it. The store drives the walk, so the iterator can never escape — a
   // consumer cannot retain it, mutate through it, or hold it across an append.
-  stampInsertionOrder: (visit: (e: StoredEvent) => void) => void;
+  walkInsertionOrder: (visit: (e: StoredEvent) => void) => void;
   // Total deduped event count — for tests and `/api/status`.
   size: () => number;
   // Every distinct raw `model` string this store has ever upserted (#110,
@@ -1041,6 +1054,8 @@ export function createEventStore(opts: {
   // keyed upsert — a duplicate key is resolved by `upsert`'s fullest-copy
   // rule, never blindly re-added.
   const events = new Map<string, StoredEvent>();
+  // The rank the next row new to `events` takes (`StoredEvent.rank`).
+  let nextRank = 0;
   const contributions = new Map<string, StoredEvent>();
 
   // Distinct raw model strings seen by `upsert` — see `EventStore.models` —
@@ -1553,6 +1568,7 @@ export function createEventStore(opts: {
     // stored, and parsing a timestamp only to discard the row is the exact
     // waste this change exists to remove.
     const event: StoredEvent = derived ?? withEventMs(input);
+    event.rank = existing === undefined ? nextRank++ : existing.rank;
     events.set(key, event);
     recordDerived(event);
     // A new key goes last in the map's order; a replacement keeps its key's place.
@@ -2440,8 +2456,11 @@ export function createEventStore(opts: {
         }
         const local = contributions.get(key);
         if (local !== undefined) {
-          events.set(key, local);
-          changes.push({ event: local, replaced: null });
+          // A row of its own: `previous` may be `local` itself, and the listener
+          // finds the row to take out by the rank it had.
+          const restored = { ...local, rank: nextRank++ };
+          events.set(key, restored);
+          changes.push({ event: restored, replaced: null });
         }
       }
       if (changes.length > 0) {
@@ -2456,7 +2475,7 @@ export function createEventStore(opts: {
       changeListeners.add(listener);
       return () => changeListeners.delete(listener);
     },
-    stampInsertionOrder: (visit) => {
+    walkInsertionOrder: (visit) => {
       for (const e of events.values()) visit(e);
     },
     size: () => events.size,

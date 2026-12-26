@@ -1,14 +1,7 @@
 // Exported via a package.json subpath for the fleet test rigs (the sidecar's test Hub, ADR-0141's fleet acceptance) — keep signatures stable, a cross-app test contract.
 import { randomBytes } from "node:crypto";
-import {
-  closeSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import type { Database } from "bun:sqlite";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
   GATEWAY_RECORDS_PAGE_MAX,
@@ -16,19 +9,22 @@ import {
   type GatewayRecordsFeed,
   type ReducedGatewayRecord,
 } from "@maxprice/shared";
+import { gatewayMeta, openGatewayDatabase, setGatewayMeta } from "@maxprice/usage-core";
 
 // The Hub's Gateway record feed (ADR-0141 §5, D9): the reduced records it
 // drained from its Gateways or a client pushed up, held 7 days from when the
 // Hub received each, and served oldest first to every client, which matches
 // only its own sessions.
 //
-// `gateway-records.json` beside hub.json, `{ version: 1, epoch, seq,
-// records: [{ seq, receivedAt, record }] }`, rewritten whole and atomically
-// (tmp + fsync + rename) at each change, the Membership assertion directory's
-// mechanics: loaded once at construction, a corrupt file kept as `.bak` and
-// the feed started empty under a new epoch, an unreadable entry skipped.
-// Written only once a record exists, so a Hub with no Gateway has no such
-// file; removed when the last record expires.
+// `gateway.sqlite` beside hub.json: one row per record (`seq`, when it was
+// received, the record as JSON), with the feed's epoch and its `seq`
+// high-water mark in `meta`. The feed is read once at construction and served
+// from memory; an add or a prune writes only the rows it adds and drops, in
+// one transaction (#940). The file's mechanics, an unreadable one kept as
+// `.bak` (the feed then starts empty under a new epoch) and the one-time import
+// of `gateway-records.json`, are usage-core's `gateway/database.ts`. Created
+// only once a record exists, so a Hub with no Gateway has no such file; it
+// stays, with its epoch and high-water mark, when the last record expires.
 //
 // - Deduplicated by `executionId`: a record drained twice, or drained here
 //   and pushed by a client, is held once, under its first `seq`.
@@ -47,7 +43,9 @@ import {
 // Never an email or an email hash: the record schema is strict and has no
 // field for either (ADR-0137 §1, ADR-0138 §9).
 
-export const GATEWAY_RECORDS_FILE = "gateway-records.json";
+export const GATEWAY_RECORDS_FILE = "gateway.sqlite";
+// The feed's file before #940, imported once from beside the new one.
+const OLD_RECORDS_FILE = "gateway-records.json";
 export const GATEWAY_RECORDS_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 // Far above a week of one person's Gateway traffic; bounds the file
 // (~450 bytes a record).
@@ -59,10 +57,12 @@ const entrySchema = z.object({
   record: reducedGatewayRecordSchema,
 });
 type Entry = z.infer<typeof entrySchema>;
-const fileSchema = z.object({
-  version: z.literal(1),
+const headSchema = z.object({
   epoch: z.string().regex(/^[0-9a-f]{16}$/),
   seq: z.number().int().nonnegative(),
+});
+const oldFileSchema = headSchema.extend({
+  version: z.literal(1),
   records: z.array(z.unknown()),
 });
 
@@ -86,6 +86,8 @@ export type GatewayRecordsStore = {
   // how many went. A write that fails keeps them, and throws.
   prune: () => number;
   size: () => number;
+  // Closes the file; every later write throws. The feed is still served.
+  close: () => void;
 };
 
 function newEpoch(): string {
@@ -97,7 +99,8 @@ export function createGatewayRecordsStore(opts: {
   now?: () => number;
   retentionMs?: number;
   max?: number;
-  writeFileImpl?: (path: string, data: string) => void;
+  // Test seam: runs in each write's transaction, before its commit.
+  beforeCommit?: () => void;
   warn?: (line: string) => void;
 }): GatewayRecordsStore {
   const { path } = opts;
@@ -111,79 +114,130 @@ export function createGatewayRecordsStore(opts: {
   // Ascending by seq.
   let entries: Entry[] = [];
   let byExecution = new Map<string, Entry>();
-
-  function write(nextEntries: readonly Entry[], nextSeq: number): void {
-    if (nextEntries.length === 0) {
-      rmSync(path, { force: true });
-      return;
-    }
-    const tmp = `${path}.tmp`;
-    (opts.writeFileImpl ?? writeFileSync)(
-      tmp,
-      `${JSON.stringify({ version: 1, epoch, seq: nextSeq, records: nextEntries })}\n`,
-    );
-    const fd = openSync(tmp, "r+");
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, path);
-  }
+  // The seqs the file holds, and what the write under way makes it hold.
+  let stored = new Set<number>();
+  let writing = { entries, seq };
 
   function adopt(nextEntries: Entry[], nextSeq: number): void {
     entries = nextEntries;
     seq = nextSeq;
+    writing = { entries, seq };
     byExecution = new Map(entries.map((e) => [e.record.executionId, e]));
   }
 
-  let raw: string | null = null;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch {
-    // Missing: no record yet, or every one expired.
+  // Each readable entry once, by seq; warns how many were not.
+  function readEntries(candidates: Iterable<unknown>, maxSeq: number, label: string): Entry[] {
+    const read: Entry[] = [];
+    const seen = new Set<string | number>();
+    let skipped = 0;
+    for (const candidate of candidates) {
+      const parsed = entrySchema.safeParse(candidate);
+      if (
+        !parsed.success ||
+        parsed.data.seq > maxSeq ||
+        seen.has(parsed.data.seq) ||
+        seen.has(parsed.data.record.executionId)
+      ) {
+        skipped += 1;
+        continue;
+      }
+      seen.add(parsed.data.seq).add(parsed.data.record.executionId);
+      read.push(parsed.data);
+    }
+    if (skipped > 0) {
+      warn(`[hub] ${label}: skipped ${skipped} unreadable ${skipped === 1 ? "record" : "records"}`);
+    }
+    return read.sort((a, b) => a.seq - b.seq);
   }
-  if (raw !== null) {
-    let file: z.infer<typeof fileSchema> | null = null;
+
+  function load(db: Database): void {
+    const head = headSchema.parse({
+      epoch: gatewayMeta(db, "epoch"),
+      seq: Number(gatewayMeta(db, "seq")),
+    });
+    const rows = db
+      .query<
+        { seq: number; received_at: number; record: string },
+        []
+      >("SELECT seq, received_at, record FROM records ORDER BY seq")
+      .all();
+    epoch = head.epoch;
+    // Never below a row the file holds, so a new record takes no held seq.
+    const mark = Math.max(head.seq, rows.at(-1)?.seq ?? 0);
+    // An unreadable row counts as stored, so the next write drops it.
+    stored = new Set(rows.map((row) => row.seq));
+    adopt(
+      readEntries(
+        rows.map((row) => ({
+          seq: row.seq,
+          receivedAt: row.received_at,
+          record: parseJson(row.record),
+        })),
+        mark,
+        GATEWAY_RECORDS_FILE,
+      ),
+      mark,
+    );
+  }
+
+  // gateway-records.json: the feed as it stood, its epoch, high-water mark and
+  // seqs kept, so a client's cursor still works. Beside a feed this file
+  // already holds (an older build ran in between), its unknown records follow
+  // that feed's own.
+  function takeOldFile(json: unknown): boolean {
+    const file = oldFileSchema.safeParse(json);
+    if (!file.success) return false;
+    const old = readEntries(file.data.records, file.data.seq, OLD_RECORDS_FILE);
+    if (seq === 0) {
+      epoch = file.data.epoch;
+      adopt(old, file.data.seq);
+      return true;
+    }
+    let nextSeq = seq;
+    const added = old
+      .filter((e) => !byExecution.has(e.record.executionId))
+      .map((e) => ({ ...e, seq: (nextSeq += 1) }));
+    adopt([...entries, ...added].slice(-max), nextSeq);
+    return true;
+  }
+
+  const file = openGatewayDatabase({
+    path,
+    tag: "[hub]",
+    schema:
+      "CREATE TABLE records(seq INTEGER PRIMARY KEY, received_at INTEGER NOT NULL, record TEXT NOT NULL)",
+    load,
+    write: (db) => {
+      const kept = new Set<number>();
+      const insert = db.query("INSERT INTO records(seq,received_at,record) VALUES (?,?,?)");
+      for (const e of writing.entries) {
+        kept.add(e.seq);
+        if (!stored.has(e.seq)) insert.run(e.seq, e.receivedAt, JSON.stringify(e.record));
+      }
+      const drop = db.query("DELETE FROM records WHERE seq=?");
+      for (const held of stored) if (!kept.has(held)) drop.run(held);
+      setGatewayMeta(db, "epoch", epoch);
+      setGatewayMeta(db, "seq", String(writing.seq));
+    },
+    committed: () => {
+      stored = new Set(writing.entries.map((e) => e.seq));
+    },
+    oldFiles: [{ path: join(dirname(path), OLD_RECORDS_FILE), take: takeOldFile }],
+    warn,
+    beforeCommit: opts.beforeCommit,
+  });
+
+  // Makes the file, then the feed, hold these entries. A write that fails
+  // throws and leaves both as they were.
+  function commit(nextEntries: Entry[], nextSeq: number): void {
+    writing = { entries: nextEntries, seq: nextSeq };
     try {
-      const parsed = fileSchema.safeParse(JSON.parse(raw));
-      if (parsed.success) file = parsed.data;
-    } catch {
-      // fall through to the recovery path
+      file.save();
+    } catch (err) {
+      writing = { entries, seq };
+      throw err;
     }
-    if (file === null) {
-      try {
-        writeFileSync(`${path}.bak`, raw);
-      } catch {
-        // best-effort — never block boot on the backup copy
-      }
-      warn(`[hub] ${GATEWAY_RECORDS_FILE} unreadable; starting an empty feed (kept ${path}.bak)`);
-    } else {
-      epoch = file.epoch;
-      const loaded: Entry[] = [];
-      const seen = new Set<string>();
-      let skipped = 0;
-      for (const candidate of file.records) {
-        const parsed = entrySchema.safeParse(candidate);
-        if (
-          !parsed.success ||
-          parsed.data.seq > file.seq ||
-          seen.has(parsed.data.record.executionId)
-        ) {
-          skipped += 1;
-          continue;
-        }
-        seen.add(parsed.data.record.executionId);
-        loaded.push(parsed.data);
-      }
-      loaded.sort((a, b) => a.seq - b.seq);
-      adopt(loaded, file.seq);
-      if (skipped > 0) {
-        warn(
-          `[hub] ${GATEWAY_RECORDS_FILE}: skipped ${skipped} unreadable ${skipped === 1 ? "record" : "records"}`,
-        );
-      }
-    }
+    adopt(nextEntries, nextSeq);
   }
 
   const live = (list: readonly Entry[], at: number) =>
@@ -198,6 +252,7 @@ export function createGatewayRecordsStore(opts: {
 
   return {
     add(records, addOpts = {}) {
+      file.ready();
       const at = now();
       const accepted: string[] = [];
       const fresh: Entry[] = [];
@@ -226,8 +281,7 @@ export function createGatewayRecordsStore(opts: {
         next = next.slice(over);
         warn(`[hub] Gateway record feed is full; dropped its ${over} oldest`);
       }
-      write(next, nextSeq);
-      adopt(next, nextSeq);
+      commit(next, nextSeq);
       const stored = fresh.filter((e) => byExecution.has(e.record.executionId)).length;
       return { stored, accepted };
     },
@@ -247,10 +301,18 @@ export function createGatewayRecordsStore(opts: {
       const next = live(entries, now());
       const gone = entries.length - next.length;
       if (gone === 0) return 0;
-      write(next, seq);
-      adopt(next, seq);
+      commit(next, seq);
       return gone;
     },
     size: () => entries.length,
+    close: file.close,
   };
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }

@@ -1,4 +1,4 @@
-import { constants, Database, SQLiteError } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
@@ -23,6 +23,7 @@ import {
   fleetFullnessPartsExceed,
   internRowStrings,
 } from "@maxprice/shared";
+import { dropWalOnClose, sqliteErrorNamesTheFile } from "./sqlite-file";
 
 // The ONE merge rule's key and token total (ADR-0103), defined once in
 // `@maxprice/shared` (fleet-dedup.ts) and shared byte-for-byte with the engine
@@ -542,7 +543,7 @@ function hubStore(opts: FleetStoreOptions) {
       cache = null;
     },
   );
-  const { database, get, number, set, transaction } = core;
+  const { database, get, number, set } = core;
   const snapshots = new Map<string, Snapshot>();
   // ADR-0139 §2: the distinct Account tags of the rows this Hub accepted, each
   // with the Organization tags it rode beside (an Account tagged with no
@@ -605,22 +606,48 @@ function hubStore(opts: FleetStoreOptions) {
   ): FleetEvent | undefined {
     return core.residentByKey(fleetEventKey(messageId, requestId, provider));
   }
+  // The change history's total bytes, held so that neither a prune nor a status
+  // reads every row of it: summed at the first use after a load, then kept by
+  // `appendChange` and `prune`. A transaction moves it before it commits, so a
+  // failed one drops it, and the next use sums what the database really holds.
+  let historyBytes: number | null = null;
+  function changeBytes(): number {
+    historyBytes ??= database()
+      .query<{ bytes: number }, []>("SELECT coalesce(sum(bytes),0) AS bytes FROM changes")
+      .get()!.bytes;
+    return historyBytes;
+  }
+  function transaction<R>(fn: () => R): R {
+    try {
+      return core.transaction(fn);
+    } catch (error) {
+      historyBytes = null;
+      throw error;
+    }
+  }
+  // Drops the oldest changes while they are past the retention window or the
+  // history is over its bytes. It runs on every accept and every pull, so it
+  // reads only the rows it drops and the first it keeps, and writes nothing
+  // when it drops none.
   function prune(): void {
-    const rows = database()
-      .query<
-        { cursor: number; at: number; bytes: number },
-        []
-      >("SELECT cursor,at,bytes FROM changes ORDER BY cursor")
-      .all();
-    let bytes = rows.reduce((sum, row) => sum + row.bytes, 0);
+    let bytes = changeBytes();
     let floor = number("floor");
-    for (const row of rows) {
-      if (row.at >= clock() - retentionMs && bytes <= retentionBytes) break;
+    const horizon = clock() - retentionMs;
+    const next = database().query<{ cursor: number; at: number; bytes: number }, [number]>(
+      "SELECT cursor,at,bytes FROM changes WHERE cursor>? ORDER BY cursor LIMIT 1",
+    );
+    let dropped = 0;
+    let row = next.get(0);
+    while (row !== null && (row.at < horizon || bytes > retentionBytes)) {
       floor = row.cursor;
       bytes -= row.bytes;
+      dropped++;
+      row = next.get(row.cursor);
     }
+    if (dropped === 0) return;
     database().query("DELETE FROM changes WHERE cursor<=?").run(floor);
     set("floor", floor);
+    historyBytes = bytes;
   }
   function appendChange(upserts: FleetEvent[], deletes: FleetChange["deletes"]): void {
     if (upserts.length === 0 && deletes.length === 0) return;
@@ -632,9 +659,11 @@ function hubStore(opts: FleetStoreOptions) {
       deletes,
     };
     const body = JSON.stringify(change);
+    const size = Buffer.byteLength(body);
     database()
       .query("INSERT INTO changes(cursor,at,bytes,body) VALUES (?,?,?,?)")
-      .run(change.cursor, clock(), Buffer.byteLength(body), body);
+      .run(change.cursor, clock(), size, body);
+    if (historyBytes !== null) historyBytes += size;
     set("cursor", change.cursor);
     set("lastAppend", now());
     prune();
@@ -827,10 +856,7 @@ function hubStore(opts: FleetStoreOptions) {
     codexOrganizations,
     get: event,
     getByKey: core.residentByKey,
-    changeBytes: () =>
-      database()
-        .query<{ bytes: number }, []>("SELECT coalesce(sum(bytes),0) AS bytes FROM changes")
-        .get()!.bytes,
+    changeBytes,
     lastAppendAt: () => get("lastAppend") || null,
     completeOperation: (id: string) =>
       transaction(() => database().query("UPDATE operations SET complete=1 WHERE id=?").run(id)),
@@ -848,6 +874,7 @@ function hubStore(opts: FleetStoreOptions) {
         >("SELECT id,scope FROM operations WHERE complete=0")
         .all(),
     close: async () => {
+      historyBytes = null;
       core.close();
       snapshots.clear();
       accountTagSet = null;
@@ -1092,14 +1119,6 @@ export type FleetEventStore = ReturnType<typeof hubStore>;
 export type FleetReplicaStore = ReturnType<typeof replicaStore>;
 export type LocalArchiveStore = ReturnType<typeof archiveStore>;
 
-// Deletes the WAL and its -shm when the last connection closes, or when the
-// journal leaves WAL mode. macOS's SQLite, which bun:sqlite uses there, keeps
-// them unless told not to (persistent WAL is Apple's default); elsewhere this
-// is the default already (ADR-0146 §1, §14).
-function dropWalOnClose(db: Database): void {
-  db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 0);
-}
-
 export function createFleetEventStore(opts: FleetStoreOptions & { mode: "hub" }): FleetEventStore;
 export function createFleetEventStore(
   opts: FleetStoreOptions & { mode: "replica" },
@@ -1131,13 +1150,6 @@ export type RestoredHubArchive = {
   epoch: string;
 };
 
-// SQLite's primary result codes (sqlite3.h) that describe the file: a SQL
-// error (a foreign schema's "no such column"), a schema change, a row too big,
-// a constraint, a datatype mismatch, corruption, not a database. Every other
-// code (I/O, a full disk, cannot open, read-only, no memory, permission, busy,
-// locked) is about the disk or the process.
-const SQLITE_FILE_CODES: ReadonlySet<number> = new Set([1, 11, 17, 18, 19, 20, 26]);
-
 // What a failed open, check or load says about the file rather than the disk:
 // told by the error's class (the store's FleetDatabaseInvalid, a SyntaxError),
 // a ZodError's name, and an SQLiteError's result code, never by a pattern over
@@ -1146,7 +1158,7 @@ const SQLITE_FILE_CODES: ReadonlySet<number> = new Set([1, 11, 17, 18, 19, 20, 2
 function unrestorableReason(error: unknown): string | null {
   const firstLine = (message: string) => message.split("\n")[0]!;
   if (error instanceof SQLiteError) {
-    return SQLITE_FILE_CODES.has(error.errno & 0xff) ? firstLine(error.message) : null;
+    return sqliteErrorNamesTheFile(error) ? firstLine(error.message) : null;
   }
   if (!(error instanceof Error)) return null;
   // A ZodError's message is its issues as indented JSON; name the first.

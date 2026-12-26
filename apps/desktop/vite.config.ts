@@ -32,6 +32,12 @@ export default defineConfig({
       ignored: ["**/src-tauri/**"],
     },
   },
+  // The dev server's dependency scan reads this app's pages alone. Its default,
+  // every `**/*.html`, also reads the copies each Rust build leaves under
+  // src-tauri/target, so the first page load slows with every build.
+  optimizeDeps: {
+    entries: ["*.html", "test/*.html"],
+  },
   envPrefix: ["VITE_", "TAURI_"],
   build: {
     // Local WebView assets have no network transfer cost. Keep a 1 MB warning

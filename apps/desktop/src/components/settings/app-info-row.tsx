@@ -53,12 +53,7 @@ function Row({ label, cell }: { label: string; cell: AppInfoCell }): React.React
       <dt>{label}</dt>
       <dd>
         <div className={cn("ai-val", cell.tone)} title={cell.title ?? undefined}>
-          {cell.dot === null ? null : (
-            <span
-              aria-hidden
-              className={cn("dot", cell.dot.variant, cell.dot.pulse && "pulse-anim")}
-            />
-          )}
+          {cell.dot === null ? null : <span aria-hidden className={cn("dot", cell.dot.variant)} />}
           {cell.value}
         </div>
         {cell.meta === null ? null : <div className="ai-meta">{cell.meta}</div>}

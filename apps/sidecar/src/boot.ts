@@ -165,6 +165,7 @@ import { startSaturationReporting } from "./saturation";
 import { createBootProgressReporter } from "./boot-progress";
 import { deferredShutdown } from "./sidecar-shutdown";
 import { whenBootResolves } from "./when-boot-resolves";
+import { openClientGatewayDatabase } from "./gateway-database";
 import { createGatewayEvidenceStore } from "./gateway-evidence";
 import { createGatewayMatcher } from "./gateway-matcher";
 import { createGatewayPendingStore } from "./gateway-pending";
@@ -1020,8 +1021,8 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
 
   // ADR-0141 (#651): the Gateway evidence store, the pending Gateway records
   // (with the fallback drain's outbox) and the matcher that joins them to this
-  // machine's lines. Neither file is written until a Gateway record is
-  // offered. Every store this process builds reads the evidence live and feeds
+  // machine's lines. Both stores' rows are gateway.sqlite's, which is not
+  // created until a Gateway record is offered. Every store this process builds reads the evidence live and feeds
   // its local lines to the matcher (`gatewayStore`), the boot walk's included,
   // so the index holds the boot's lines however the store is swapped later.
   // The matcher matches only from the boot's install on (`start` below),
@@ -1030,12 +1031,9 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
   // `gatewayMatcher.offer`, a fallback drain also puts them in
   // `gatewayPending.addOutbox`, and a push-up's ack drops them with
   // `gatewayPending.ack`.
-  const gatewayEvidence = createGatewayEvidenceStore({
-    path: join(appDataDir, STORAGE_FILE.gatewayEvidence),
-  });
-  const gatewayPending = createGatewayPendingStore({
-    path: join(appDataDir, STORAGE_FILE.gatewayPending),
-  });
+  const gatewayDatabase = openClientGatewayDatabase({ dir: appDataDir });
+  const gatewayEvidence = createGatewayEvidenceStore({ database: gatewayDatabase });
+  const gatewayPending = createGatewayPendingStore({ database: gatewayDatabase });
   let gatewayMatchingLive = false;
   const gatewayMatcher = createGatewayMatcher({
     getStore: () => (gatewayMatchingLive ? getEngineStore() : null),
@@ -2794,6 +2792,9 @@ export async function bootSidecar(options: BootOptions): Promise<void> {
         // and closes the file handle. Best-effort like every close above — the
         // shared catch keeps a failure from skipping process.exit.
         await localArchive.stop();
+        // After the drain and the watcher, whose lines are the matches' last
+        // writers.
+        gatewayDatabase.close();
         // Drain the pair table's queued writes (ADR-0137 §1), after the
         // watcher, its live feeder.
         await accountPairs.flushed();

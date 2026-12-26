@@ -13,9 +13,8 @@ import type { z } from "zod";
 
 // The sidecar's durable JSON files (#651): a whole-file replace that survives
 // a crash mid-write, and a load that keeps an unreadable file as `.bak` and
-// starts empty. Shared by the Gateway evidence, pending and relay files and
-// the fleet forget intent. The Hub keeps its own copies of the same mechanics
-// (gateway-registry.ts, gateway-records.ts), following its directory-file
+// starts empty. Shared by the Gateway relay file and the fleet forget intent. The Hub keeps its own copies of the same mechanics
+// (gateway-registry.ts), following its directory-file
 // pattern (the Membership assertion directory's), as the apps share no fs
 // helper.
 
@@ -41,7 +40,7 @@ export function writeDurably(path: string, text: string): void {
 // Reads `path` as JSON against `schema`. Null when the file is missing (said
 // nothing), cannot be read (warned), or does not parse (its bytes kept as
 // `<path>.bak`, best-effort, and warned). `label` names the file in the
-// warnings, e.g. `gateway-pending.json`.
+// warnings, e.g. `gateway-relay.json`.
 export function loadDurably<S extends z.ZodTypeAny>(
   path: string,
   schema: S,
